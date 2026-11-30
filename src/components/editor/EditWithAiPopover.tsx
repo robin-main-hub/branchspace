@@ -10,9 +10,9 @@ import { useBoardStore } from '../../store/board-store';
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
 const PRESETS: Array<{ id: EditPreset; label: string }> = [
-  { id: 'refine', label: 'Refine' },
-  { id: 'shorten', label: 'Shorten' },
-  { id: 'polish', label: 'Polish' },
+  { id: 'refine', label: '다듬기' },
+  { id: 'shorten', label: '줄이기' },
+  { id: 'polish', label: '매끄럽게' },
 ];
 
 const LANGUAGE_CLASS = /^language-[a-zA-Z0-9_-]+$/;
@@ -418,17 +418,17 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
       );
       const replacement = next.trim();
       if (!replacement) {
-        setError(failed || 'The edit returned no text.');
+        setError(failed || '편집 결과가 비어 있습니다.');
         return;
       }
       const size = editor.state.doc.content.size;
       if (range.from < 0 || range.to > size || range.from > range.to) {
-        setError('The selection changed before the edit finished.');
+        setError('편집이 끝나기 전에 선택 영역이 바뀌었습니다.');
         return;
       }
       const currentText = editor.state.doc.textBetween(range.from, range.to, '\n');
       if (currentText !== anchor.text) {
-        setError('The selection changed before the edit finished.');
+        setError('편집이 끝나기 전에 선택 영역이 바뀌었습니다.');
         return;
       }
       editor.chain().focus().insertContentAt({ from: range.from, to: range.to }, replacementContent(replacement)).run();
@@ -436,7 +436,7 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
       setAnchor(null);
       setInstruction('');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The edit failed.');
+      setError(reason instanceof Error ? reason.message : '편집에 실패했습니다.');
     } finally {
       setBusy(false);
     }
@@ -446,7 +446,7 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
     <div
       ref={rootRef}
       role="dialog"
-      aria-label="Edit with AI"
+      aria-label="AI로 다듬기"
       className="fixed z-[60] w-80 p-2"
       style={{
         top: anchor.top,
@@ -474,8 +474,8 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
       >
         <input
           value={instruction}
-          aria-label="Edit with AI"
-          placeholder="Edit with AI..."
+          aria-label="AI로 다듬기"
+          placeholder="AI로 다듬기…"
           disabled={busy}
           className="min-w-0 flex-1 bg-transparent px-1 py-1 outline-none"
           style={{ fontSize: 'var(--bs-ui-size)' }}
@@ -488,7 +488,7 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
           type="submit"
           className="inline-flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-40"
           style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
-          aria-label="Submit edit"
+          aria-label="편집 적용"
           disabled={busy || instruction.trim().length === 0}
         >
           <ArrowUp {...icon} />
@@ -510,7 +510,7 @@ export function EditWithAiPopover({ editor, boardId, nodeId }: EditWithAiPopover
       </div>
       {busy ? (
         <p className="px-1 pt-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-          Editing...
+          편집 중…
         </p>
       ) : null}
       {error ? (

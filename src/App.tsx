@@ -144,7 +144,7 @@ export function App() {
   }, [loadInitial, loadSettings, loadSync]);
 
   return (
-    <main className="bs-canvas flex h-screen overflow-hidden" aria-label="BranchSpace canvas">
+    <main className="bs-canvas flex h-screen overflow-hidden" aria-label="BranchSpace 캔버스">
       <div aria-hidden style={{ width: sidebarOpen ? 260 : 0, flex: 'none' }} />
       <div className="relative min-h-0 min-w-0 flex-1">
         {viewMode === 'linear' ? <LinearView /> : <BranchCanvas />}

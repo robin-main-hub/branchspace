@@ -42,7 +42,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
     void resizeNode(id, size === 'portrait' ? 340 : 420, size === 'portrait' ? 453 : 544, { ...data, size });
   }
 
-  const title = data.markdown.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '') || 'Note';
+  const title = data.markdown.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '') || '노트';
   const markdownLines = data.markdown.split('\n');
   const firstContentLine = markdownLines.findIndex((line) => line.trim());
   const firstLine = firstContentLine >= 0 ? markdownLines[firstContentLine] ?? '' : '';
@@ -57,15 +57,15 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
       id={id}
       selected={selected}
       title={title}
-      openLabel="Open"
+      openLabel="열기"
       minWidth={220}
       minHeight={280}
       onOpen={() => setActiveNoteId(id)}
       onTitleChange={(next) => void updateNodeData(id, { ...data, markdown: `# ${next}\n\n${data.markdown.replace(/^#+\s*.*\n*/, '')}`, version: data.version + 1 })}
       headerExtra={
         <span className="bs-card-actions nodrag nopan flex gap-1">
-          <SizeButton label="Portrait" pressed={data.size === 'portrait'} onClick={() => choose('portrait')} />
-          <SizeButton label="Letter" pressed={data.size === 'letter'} onClick={() => choose('letter')} />
+          <SizeButton label="세로" pressed={data.size === 'portrait'} onClick={() => choose('portrait')} />
+          <SizeButton label="레터" pressed={data.size === 'letter'} onClick={() => choose('letter')} />
         </span>
       }
     >
@@ -77,7 +77,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
         {editing ? (
           <textarea
             value={draft}
-            aria-label="Note markdown"
+            aria-label="노트 마크다운"
             autoFocus
             className="nodrag nopan nowheel h-full min-h-40 w-full resize-none bg-transparent outline-none"
             style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 15, lineHeight: '25px' }}
@@ -106,7 +106,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
             <SafeMarkdown text={previewMarkdown} />
           </div>
         ) : (
-          <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>Double-click to write</p>
+          <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>두 번 클릭하여 작성하세요</p>
         )}
       </div>
     </NodeShell>

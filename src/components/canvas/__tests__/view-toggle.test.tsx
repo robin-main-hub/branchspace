@@ -41,7 +41,8 @@ function installDomShims(): void {
 }
 
 function viewButton(mode: 'canvas' | 'linear'): HTMLButtonElement {
-  const match = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === mode);
+  const text = mode === 'linear' ? '목록 보기' : '캔버스';
+  const match = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === text);
   if (!(match instanceof HTMLButtonElement)) throw new Error(`Missing ${mode} view button`);
   return match;
 }
@@ -130,7 +131,7 @@ describe('linear to canvas view toggle', () => {
 
       expect(useBoardStore.getState().viewMode).toBe('canvas');
       expect(useBoardStore.getState().selectedNodeIds.length).toBeGreaterThan(0);
-      expect(document.querySelector('[aria-label="Infinite canvas"]')).toBeTruthy();
+      expect(document.querySelector('[aria-label="무한 캔버스"]')).toBeTruthy();
     } catch (error) {
       thrown = error;
     } finally {

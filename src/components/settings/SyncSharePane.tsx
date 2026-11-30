@@ -7,22 +7,22 @@ import { useSyncStore } from '../../store/sync-store';
 const icon = { strokeWidth: 1.75, size: 15 } as const;
 
 const MODES: Array<{ id: SyncMode; label: string }> = [
-  { id: 'off', label: 'Off' },
-  { id: 'relay', label: 'Self-Hosted Relay' },
-  { id: 'folder', label: 'Folder Mirror' },
+  { id: 'off', label: '끄기' },
+  { id: 'relay', label: '자체 릴레이' },
+  { id: 'folder', label: '폴더 미러' },
 ];
 
 const fieldClass = 'w-full rounded-lg px-2.5 py-1.5 outline-none';
 const fieldStyle = { background: 'var(--bs-well)', color: 'var(--bs-ink)', border: '1px solid transparent' } as const;
 
 const STATUS_LABEL: Record<SyncConnectionState, string> = {
-  off: 'Off',
-  idle: 'Idle',
-  syncing: 'Syncing',
-  live: 'Live',
-  conflict: 'Conflict',
-  offline: 'Offline',
-  error: 'Error',
+  off: '꺼짐',
+  idle: '대기 중',
+  syncing: '동기화 중',
+  live: '연결됨',
+  conflict: '충돌',
+  offline: '오프라인',
+  error: '오류',
 };
 
 const LOOPBACK_HOSTS = new Set(['localhost', '::1', '0:0:0:0:0:0:0:1']);
@@ -54,7 +54,7 @@ function loopbackHost(hostname: string): boolean {
 function RelayTlsNote() {
   return (
     <p className="mb-3" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
-      The built-in relay serves plain HTTP without TLS termination. Prefer Tailscale or WireGuard, or a reverse proxy that exposes an https:// URL.
+      내장 릴레이는 TLS 없이 HTTP로 동작합니다. Tailscale이나 WireGuard, 또는 https:// 주소를 제공하는 리버스 프록시 사용을 권장합니다.
     </p>
   );
 }
@@ -68,12 +68,12 @@ function statusColor(state: SyncConnectionState): string {
 }
 
 function formatSynced(at: number | undefined): string {
-  if (!at) return 'Not synced yet';
+  if (!at) return '아직 동기화하지 않음';
   return new Date(at).toLocaleString();
 }
 
 function displayFolder(name: string | undefined, linked: boolean): string {
-  if (!linked || !name) return 'No folder selected';
+  if (!linked || !name) return '선택한 폴더 없음';
   const parts = name.split(/[/\\]/).filter((part) => part.length > 0);
   return parts[parts.length - 1] || 'BranchSpaceSync';
 }
@@ -123,7 +123,7 @@ export function SyncSharePane() {
   return (
     <div>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="text-sm font-medium">Sync & Share</h2>
+        <h2 className="text-sm font-medium">동기화 · 공유</h2>
         <StatusBadge state={status.state} />
       </div>
       {error ? (
@@ -132,7 +132,7 @@ export function SyncSharePane() {
         </p>
       ) : null}
 
-      <div className="mb-4 flex flex-wrap gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="Sync mode">
+      <div className="mb-4 flex flex-wrap gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="동기화 방식">
         {MODES.map((mode) => {
           const selected = config.mode === mode.id;
           return (
@@ -140,7 +140,7 @@ export function SyncSharePane() {
               key={mode.id}
               type="button"
               aria-pressed={selected}
-              className="rounded-full px-3 py-1"
+              className="whitespace-nowrap rounded-full px-3 py-1"
               style={{ background: selected ? 'var(--bs-card)' : 'transparent', color: selected ? 'var(--bs-ink)' : 'var(--bs-muted)' }}
               onClick={() => void updateConfig({ mode: mode.id })}
             >
@@ -154,14 +154,14 @@ export function SyncSharePane() {
         <section className="mb-4 rounded-2xl p-4" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)' }}>
           <div className="mb-3 flex items-center gap-2">
             <Server {...icon} />
-            <h3 className="text-sm font-medium">Relay</h3>
+            <h3 className="text-sm font-medium">릴레이</h3>
           </div>
           <label className="mb-3 block">
             <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
-              Device name
+              기기 이름
             </span>
             <input
-              aria-label="Device name"
+              aria-label="기기 이름"
               className={fieldClass}
               style={fieldStyle}
               value={deviceName}
@@ -173,20 +173,20 @@ export function SyncSharePane() {
             />
           </label>
           <div className="mb-3 flex items-center gap-2">
-            <span style={{ color: 'var(--bs-secondary)' }}>Device ID</span>
+            <span style={{ color: 'var(--bs-secondary)' }}>기기 ID</span>
             <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-mono)', fontSize: 12 }}>
-              {config.deviceId || 'Pending'}
+              {config.deviceId || '대기 중'}
             </span>
           </div>
           {config.mode === 'relay' ? (
             <>
               <label className="mb-1 block">
                 <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
-                  Relay URL
+                  릴레이 주소
                 </span>
                 <div className="flex gap-2">
                   <input
-                    aria-label="Relay URL"
+                    aria-label="릴레이 주소"
                     className={fieldClass}
                     style={fieldStyle}
                     placeholder="http://127.0.0.1:47840"
@@ -203,12 +203,12 @@ export function SyncSharePane() {
                       void updateConfig({ relayUrl: next });
                     }}
                   >
-                    Save
+                    저장
                   </button>
                 </div>
               </label>
               <p className="mb-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-                Changing the Relay URL clears any stored token.
+                릴레이 주소를 변경하면 저장된 토큰이 지워집니다.
               </p>
             </>
           ) : null}
@@ -229,15 +229,15 @@ export function SyncSharePane() {
           <div className="rounded-xl p-3" style={{ background: 'var(--bs-well)' }}>
             <div className="mb-2 flex items-center gap-2">
               <Radio {...icon} />
-              <h4 className="text-sm font-medium">Built-in Local Relay</h4>
+              <h4 className="text-sm font-medium">내장 로컬 릴레이</h4>
             </div>
             <div className="mb-2 flex flex-wrap items-end gap-3">
               <label>
                 <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
-                  Port
+                  포트
                 </span>
                 <input
-                  aria-label="Relay port"
+                  aria-label="릴레이 포트"
                   className="w-28 rounded-lg px-2.5 py-1.5 outline-none"
                   style={{ ...fieldStyle, background: 'var(--bs-card)' }}
                   inputMode="numeric"
@@ -250,7 +250,7 @@ export function SyncSharePane() {
               </label>
               <label className="flex items-center gap-2 pb-2">
                 <input type="checkbox" checked={allowLan} onChange={(event) => setAllowLan(event.target.checked)} />
-                Allow LAN / VPN access (0.0.0.0)
+                LAN / VPN 접근 허용 (0.0.0.0)
               </label>
             </div>
             {plainHttpRelayHint(allowLan, relayUrl) ? <RelayTlsNote /> : null}
@@ -265,16 +265,16 @@ export function SyncSharePane() {
                 else void startLocalRelay(Number.isFinite(parsed) && parsed > 0 ? parsed : 47840, allowLan);
               }}
             >
-              {relay.running ? 'Stop Relay' : 'Start Built-in Relay'}
+              {relay.running ? '릴레이 중지' : '내장 릴레이 시작'}
             </button>
             {relay.running ? (
               <div className="mt-3 flex flex-col gap-2">
-                {relay.localUrl ? <RelayUrlRow label="Local URL" url={relay.localUrl} /> : null}
-                {relay.tailscaleUrl ? <RelayUrlRow label="VPN URL" url={relay.tailscaleUrl} /> : null}
+                {relay.localUrl ? <RelayUrlRow label="로컬 주소" url={relay.localUrl} /> : null}
+                {relay.tailscaleUrl ? <RelayUrlRow label="VPN 주소" url={relay.tailscaleUrl} /> : null}
               </div>
             ) : null}
             <p className="mt-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-              Set a shared passphrase in Sync Token above so other devices can pair with this relay using the same passphrase.
+              위 동기화 토큰에 공용 암호를 설정하면 다른 기기가 같은 암호로 이 릴레이에 연결할 수 있습니다.
             </p>
           </div>
 
@@ -282,7 +282,7 @@ export function SyncSharePane() {
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                aria-label="Test Connection"
+                aria-label="연결 테스트"
                 className="rounded-lg px-3 py-1.5"
                 style={{ border: '1px solid var(--bs-border)' }}
                 disabled={busy || effectiveRelayUrl.length === 0}
@@ -296,15 +296,15 @@ export function SyncSharePane() {
                   })();
                 }}
               >
-                Test Connection
+                연결 테스트
               </button>
               <button type="button" className="rounded-lg px-3 py-1.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} disabled={busy} onClick={() => void syncNow()}>
-                Sync Now
+                지금 동기화
               </button>
               <span style={{ color: 'var(--bs-muted)' }}>{formatSynced(status.lastSyncedAt)}</span>
               {relayUrlDirty ? (
                 <p className="mt-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-                  Testing saves the current URL first.
+                  테스트 시 현재 주소를 먼저 저장합니다.
                 </p>
               ) : null}
             </div>
@@ -319,19 +319,19 @@ export function SyncSharePane() {
 
       {config.mode === 'folder' ? (
         <section className="mb-4 rounded-2xl p-4" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)' }}>
-          <h3 className="mb-2 text-sm font-medium">Folder mirror</h3>
+          <h3 className="mb-2 text-sm font-medium">폴더 미러</h3>
           <p className="mb-3" style={{ color: 'var(--bs-ink)' }}>
             {displayFolder(config.folderDisplayName, config.hasFolderTarget)}
           </p>
           <p className="mb-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-            Choose a synced cloud folder or network share.
+            동기화된 클라우드 폴더나 네트워크 공유를 선택하세요.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="rounded-lg px-3 py-1.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} disabled={busy} onClick={() => void pickFolder()}>
-              Choose Sync Folder
+              동기화 폴더 선택
             </button>
             <button type="button" className="rounded-lg px-3 py-1.5" style={{ border: '1px solid var(--bs-border)' }} disabled={busy} onClick={() => void syncNow()}>
-              Sync Now
+              지금 동기화
             </button>
             <span style={{ color: 'var(--bs-muted)' }}>
               {STATUS_LABEL[status.state]} · {formatSynced(status.lastSyncedAt)}
@@ -346,7 +346,7 @@ export function SyncSharePane() {
           checked={config.autoSync}
           onChange={(event) => void updateConfig({ autoSync: event.target.checked })}
         />
-        Auto-sync boards on save
+        저장할 때 보드 자동 동기화
       </label>
     </div>
   );
@@ -371,15 +371,15 @@ function SyncTokenFields({
     <>
       <label className="mb-2 block">
         <span className="mb-1 flex items-center gap-2" style={{ color: 'var(--bs-secondary)' }}>
-          Sync token
+          동기화 토큰
           {hasToken ? (
             <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 11 }}>
-              Configured
+              설정됨
             </span>
           ) : null}
         </span>
         <input
-          aria-label="Sync token"
+          aria-label="동기화 토큰"
           type="password"
           autoComplete="off"
           className={fieldClass}
@@ -396,10 +396,10 @@ function SyncTokenFields({
           disabled={busy || token.trim().length === 0}
           onClick={onSave}
         >
-          Save to Keychain
+          키체인에 저장
         </button>
         <button type="button" className="rounded-lg px-3 py-1.5" style={{ border: '1px solid var(--bs-border)' }} disabled={busy} onClick={onClear}>
-          Clear Token
+          토큰 지우기
         </button>
       </div>
     </>
@@ -429,11 +429,11 @@ function RelayUrlRow({ label, url }: { label: string; url: string }) {
         {url}
       </code>
       <button type="button" className="rounded-lg px-2 py-1" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-card)' }} onClick={() => void updateConfig({ mode: 'relay', relayUrl: url })}>
-        Use as Relay URL
+        릴레이 주소로 사용
       </button>
       <button
         type="button"
-        aria-label={`Copy ${label}`}
+        aria-label={`${label} 복사`}
         className="inline-flex h-7 w-7 items-center justify-center rounded-lg"
         style={{ color: 'var(--bs-secondary)' }}
         onClick={() => {

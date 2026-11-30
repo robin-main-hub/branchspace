@@ -275,24 +275,24 @@ describe('PendingQueueBar', () => {
     render(props(), () => {
       bubbled += 1;
     });
-    const region = document.querySelector('[aria-label="Queued prompts"]');
+    const region = document.querySelector('[aria-label="대기 중인 프롬프트"]');
     expect(region?.className).toContain('nowheel');
     expect(region?.className).toContain('nopan');
     expect(region?.className).toContain('nodrag');
     expect(region?.textContent).not.toMatch(/#[0-9a-fA-F]{3,8}/);
 
-    button('Pause').click();
+    button('일시 중지').click();
     expect(calls).toContain('pause:node-1');
-    button('Clear').click();
+    button('지우기').click();
     expect(calls).toContain('clear:node-1');
-    button('Delete').click();
+    button('삭제').click();
     expect(calls).toContain('delete:a');
-    const moveButtons = [...document.querySelectorAll('button')].filter((entry) => entry.textContent?.trim() === 'Move up');
+    const moveButtons = [...document.querySelectorAll('button')].filter((entry) => entry.textContent?.trim() === '위로 이동');
     expect((moveButtons[0] as HTMLButtonElement).disabled).toBe(true);
     (moveButtons[1] as HTMLButtonElement).click();
     expect(calls).toContain('up:b');
 
-    const editButtons = [...document.querySelectorAll('button')].filter((entry) => entry.textContent?.trim() === 'Edit');
+    const editButtons = [...document.querySelectorAll('button')].filter((entry) => entry.textContent?.trim() === '편집');
     act(() => {
       (editButtons[0] as HTMLButtonElement).click();
     });
@@ -333,12 +333,12 @@ describe('PendingQueueBar', () => {
     );
     expect(document.querySelector('[role="status"]')?.textContent).toBe(autoDrainHaltCopy('error'));
     expect(document.body.textContent).not.toContain('auto-drain');
-    button('Resume').click();
+    button('계속').click();
     expect(calls).toContain('resume:node-1');
 
     act(() => {
       root?.render(createElement(PendingQueueBar, props({ haltReason: null, paused: false, items: [] })));
     });
-    expect(document.querySelector('[aria-label="Queued prompts"]')).toBeNull();
+    expect(document.querySelector('[aria-label="대기 중인 프롬프트"]')).toBeNull();
   });
 });

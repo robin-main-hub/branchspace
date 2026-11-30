@@ -56,6 +56,23 @@ function previewText(node: BoardNode, fold: boolean): string {
   return text;
 }
 
+const NODE_TYPE_LABELS: Record<string, string> = {
+  page: '문서',
+  chat: '대화',
+  note: '노트',
+  document: '파일',
+  webpage: '웹페이지',
+  mediaPost: '미디어',
+  image: '이미지',
+  group: '그룹',
+  deck: '덱',
+  sketch: '스케치',
+};
+
+function nodeTypeLabel(type: string): string {
+  return NODE_TYPE_LABELS[type] ?? type;
+}
+
 export function auditBoard(document: BoardDocument, choices: ShareChoices): ShareAssetAudit {
   const audit: ShareAssetAudit = {
     totalImages: 0,
@@ -185,7 +202,7 @@ export function ShareModal() {
       .then((saved) => {
         if (saved) setMarkdownFeedback(`Saved ${saved.fileName}`);
       })
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Export failed'));
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '내보내지 못했습니다.'));
   }
 
   const boardId = document?.id ?? null;
@@ -210,7 +227,7 @@ export function ShareModal() {
         setIndex(0);
       })
       .catch((reason: unknown) => {
-        if (alive) setError(reason instanceof Error ? reason.message : 'Could not prepare share');
+        if (alive) setError(reason instanceof Error ? reason.message : '공유를 준비하지 못했습니다.');
       });
     return () => {
       alive = false;
@@ -283,7 +300,7 @@ export function ShareModal() {
   if (!document || !choices || !audit) {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ background: 'rgba(0, 0, 0, 0.28)' }} onMouseDown={() => setShareOpen(false)}>
-        <p style={{ color: '#FAFAFA' }}>{error || 'Preparing share…'}</p>
+        <p style={{ color: '#FAFAFA' }}>{error || '공유 준비 중…'}</p>
       </div>
     );
   }
@@ -297,7 +314,7 @@ export function ShareModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Share board"
+        aria-label="보드 공유"
         className="flex min-h-0 flex-col overflow-hidden"
         style={{
           width: 1040,
@@ -313,46 +330,46 @@ export function ShareModal() {
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="flex items-center justify-between px-4 py-3" style={{ background: 'color-mix(in srgb, var(--bs-canvas) 82%, transparent)' }}>
-          <h2 className="text-sm font-medium">Share</h2>
-          <button type="button" aria-label="Close share" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" onClick={() => setShareOpen(false)}>
+          <h2 className="text-sm font-medium">공유</h2>
+          <button type="button" aria-label="공유 닫기" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" onClick={() => setShareOpen(false)}>
             <X {...icon} />
           </button>
         </header>
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-0 md:grid-cols-2">
-          <section className="flex min-h-0 flex-col gap-3 overflow-auto p-4" style={{ background: 'var(--bs-canvas)' }} aria-label="Replay preview">
+          <section className="flex min-h-0 flex-col gap-3 overflow-auto p-4" style={{ background: 'var(--bs-canvas)' }} aria-label="재생 미리보기">
             <div className="min-h-40 flex-1 rounded-2xl p-4" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', boxShadow: 'var(--bs-node-shadow)' }}>
               {active ? (
                 <>
-                  <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.type}</p>
+                  <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{nodeTypeLabel(active.type)}</p>
                   <h3 className="mb-2 text-sm font-medium">{canvasNodeLabel(active)}</h3>
                   <p className="whitespace-pre-wrap" style={{ color: 'var(--bs-secondary)' }}>
-                    {previewText(active, choices.foldLongMessages) || 'Empty node'}
+                    {previewText(active, choices.foldLongMessages) || '빈 카드'}
                   </p>
                 </>
               ) : (
-                <p style={{ color: 'var(--bs-muted)' }}>Every node is hidden.</p>
+                <p style={{ color: 'var(--bs-muted)' }}>모든 카드가 숨겨져 있습니다.</p>
               )}
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" aria-label="Previous step" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" style={{ border: '1px solid var(--bs-border)' }} onClick={() => { setPlaying(false); setIndex((current) => Math.max(0, current - 1)); }}>
+              <button type="button" aria-label="이전 단계" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" style={{ border: '1px solid var(--bs-border)' }} onClick={() => { setPlaying(false); setIndex((current) => Math.max(0, current - 1)); }}>
                 <SkipBack {...icon} />
               </button>
-              <button type="button" aria-label={playing ? 'Pause' : 'Play'} className="inline-flex h-8 items-center gap-1 rounded-lg px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => setPlaying((current) => !current)}>
+              <button type="button" aria-label={playing ? '일시정지' : '재생'} className="inline-flex h-8 items-center gap-1 rounded-lg px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => setPlaying((current) => !current)}>
                 {playing ? <Pause {...icon} /> : <Play {...icon} />}
-                {playing ? 'Pause' : 'Play'}
+                {playing ? '일시정지' : '재생'}
               </button>
-              <button type="button" aria-label="Next step" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" style={{ border: '1px solid var(--bs-border)' }} onClick={() => { setPlaying(false); setIndex((current) => Math.min(Math.max(0, visible.length - 1), current + 1)); }}>
+              <button type="button" aria-label="다음 단계" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" style={{ border: '1px solid var(--bs-border)' }} onClick={() => { setPlaying(false); setIndex((current) => Math.min(Math.max(0, visible.length - 1), current + 1)); }}>
                 <SkipForward {...icon} />
               </button>
               {active ? (
                 <button type="button" className="inline-flex h-8 items-center gap-1 rounded-lg px-2" style={{ border: '1px solid var(--bs-border)' }} onClick={() => toggleHidden(active.id)}>
                   {activeHidden ? <Eye {...icon} /> : <EyeOff {...icon} />}
-                  {activeHidden ? 'Show' : 'Hide'}
+                  {activeHidden ? '표시' : '숨기기'}
                 </button>
               ) : null}
             </div>
             <input
-              aria-label="Replay scrubber"
+              aria-label="재생 위치"
               type="range"
               min={0}
               max={Math.max(0, visible.length - 1)}
@@ -372,7 +389,7 @@ export function ShareModal() {
                       <span style={{ color: 'var(--bs-muted)' }}>{step + 1}. </span>
                       {canvasNodeLabel(node)}
                     </button>
-                    <button type="button" aria-label={concealed ? `Show ${canvasNodeLabel(node)}` : `Hide ${canvasNodeLabel(node)}`} onClick={() => toggleHidden(node.id)} style={{ color: concealed ? 'var(--bs-muted)' : 'var(--bs-accent-hex)' }}>
+                    <button type="button" aria-label={concealed ? `${canvasNodeLabel(node)} 표시` : `${canvasNodeLabel(node)} 숨기기`} onClick={() => toggleHidden(node.id)} style={{ color: concealed ? 'var(--bs-muted)' : 'var(--bs-accent-hex)' }}>
                       {concealed ? <EyeOff {...icon} /> : <Eye {...icon} />}
                     </button>
                   </li>
@@ -380,12 +397,12 @@ export function ShareModal() {
               })}
             </ol>
           </section>
-          <section className="min-h-0 overflow-auto p-4" aria-label="Share controls">
+          <section className="min-h-0 overflow-auto p-4" aria-label="공유 설정">
             {error ? <p className="mb-3" style={{ color: '#DC2626' }}>{error}</p> : null}
             <label className="mb-3 block">
-              <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Title</span>
+              <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>제목</span>
               <input
-                aria-label="Share title"
+                aria-label="공유 제목"
                 className="w-full rounded-lg px-2.5 py-1.5 outline-none"
                 style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
                 value={choices.title}
@@ -393,21 +410,21 @@ export function ShareModal() {
               />
             </label>
             <div className="mb-4 flex flex-col gap-2">
-              <Toggle label="Include deleted nodes" checked={choices.includeDeletedNodes} onChange={(includeDeletedNodes) => applyChoices({ ...choices, includeDeletedNodes })} />
-              <Toggle label="Fold long messages (>1,200 chars)" checked={choices.foldLongMessages} onChange={(foldLongMessages) => applyChoices({ ...choices, foldLongMessages })} />
-              <Toggle label="Allow Remix" checked={choices.allowRemix} onChange={(allowRemix) => applyChoices({ ...choices, allowRemix })} />
+              <Toggle label="삭제된 카드 포함" checked={choices.includeDeletedNodes} onChange={(includeDeletedNodes) => applyChoices({ ...choices, includeDeletedNodes })} />
+              <Toggle label="긴 메시지 접기 (1,200자 초과)" checked={choices.foldLongMessages} onChange={(foldLongMessages) => applyChoices({ ...choices, foldLongMessages })} />
+              <Toggle label="복제 허용" checked={choices.allowRemix} onChange={(allowRemix) => applyChoices({ ...choices, allowRemix })} />
             </div>
             <div className="mb-4 rounded-2xl p-3" style={{ background: 'var(--bs-well)' }}>
-              <h3 className="mb-2 text-sm font-medium">Privacy & Asset Audit</h3>
-              <AuditRow label="Ready images / Total images" value={`${audit.readyImages} / ${audit.totalImages}`} />
-              <AuditRow label="Skipped images" value={String(audit.skippedImages)} />
-              <AuditRow label="Redacted secrets" value={String(audit.redactedSecrets)} />
-              <AuditRow label="Stripped local paths" value={String(audit.strippedPaths)} />
-              <AuditRow label="Hidden nodes" value={String(choices.hiddenNodeIds.length)} />
-              {prepared ? <p className="mt-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{prepared.nodeCount} nodes · {prepared.stepCount} steps</p> : null}
+              <h3 className="mb-2 text-sm font-medium">개인정보 · 자산 점검</h3>
+              <AuditRow label="준비된 이미지 / 전체 이미지" value={`${audit.readyImages} / ${audit.totalImages}`} />
+              <AuditRow label="건너뛴 이미지" value={String(audit.skippedImages)} />
+              <AuditRow label="가린 비밀값" value={String(audit.redactedSecrets)} />
+              <AuditRow label="제거한 로컬 경로" value={String(audit.strippedPaths)} />
+              <AuditRow label="숨긴 카드" value={String(choices.hiddenNodeIds.length)} />
+              {prepared ? <p className="mt-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>카드 {prepared.nodeCount}개 · 단계 {prepared.stepCount}개</p> : null}
             </div>
             <div className="mb-4">
-              <h3 className="mb-2 text-sm font-medium">Remote link</h3>
+              <h3 className="mb-2 text-sm font-medium">원격 링크</h3>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -425,11 +442,11 @@ export function ShareModal() {
                         setRemixUrl(published.remixUrl ?? null);
                         setPublishedAllowRemix(published.allowRemix);
                       })
-                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not publish'))
+                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '게시하지 못했습니다.'))
                       .finally(() => setBusy(false));
                   }}
                 >
-                  {slug ? 'Update Published Link' : 'Publish Link'}
+                  {slug ? '게시 링크 업데이트' : '링크 게시'}
                 </button>
                 {slug ? (
                   <button
@@ -447,16 +464,16 @@ export function ShareModal() {
                           setRemixUrl(null);
                           setPublishedAllowRemix(false);
                         })
-                        .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not unpublish'))
+                        .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '게시를 취소하지 못했습니다.'))
                         .finally(() => setBusy(false));
                     }}
                   >
-                    Unpublish
+                    게시 취소
                   </button>
                 ) : null}
               </div>
-              {shareUrl ? <CopyLine label="Share URL" value={shareUrl} /> : null}
-              {publishedAllowRemix && remixUrl ? <CopyLine label="Remix URL" value={remixUrl} /> : null}
+              {shareUrl ? <CopyLine label="공유 주소" value={shareUrl} /> : null}
+              {publishedAllowRemix && remixUrl ? <CopyLine label="복제 주소" value={remixUrl} /> : null}
               {relayReady ? null : (
                 <button
                   type="button"
@@ -467,22 +484,22 @@ export function ShareModal() {
                     setSettingsOpen(true, 'syncShare');
                   }}
                 >
-                  Configure Relay in Settings → Sync & Share
+                  설정 → 동기화 · 공유에서 릴레이 구성
                 </button>
               )}
             </div>
             <div>
-              <h3 className="mb-1 text-sm font-medium">Export</h3>
-              <p className="mb-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Works offline. Share this file directly or archive locally.</p>
+              <h3 className="mb-1 text-sm font-medium">내보내기</h3>
+              <p className="mb-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>오프라인에서도 됩니다. 파일을 직접 공유하거나 로컬에 보관하세요.</p>
               <div className="flex flex-wrap gap-2">
                 {/* Build-time Refero: Tango export/copy feedback, 6045ad8a-137f-480b-94ff-542e101325f4.
                     Keep direct actions and brief feedback; omit upsell/wizard. Use existing --bs-* tokens. */}
                 <button type="button" className="rounded-lg px-3 py-1.5" style={{ border: '1px solid var(--bs-border)' }}
-                  onClick={() => { void copyText(markdown).then(() => setMarkdownFeedback('Copied Markdown')).catch(() => setMarkdownFeedback('복사하지 못했습니다. 파일로 내보내 주세요.')); }}>
-                  Copy Markdown
+                  onClick={() => { void copyText(markdown).then(() => setMarkdownFeedback('마크다운 복사됨')).catch(() => setMarkdownFeedback('복사하지 못했습니다. 파일로 내보내 주세요.')); }}>
+                  마크다운 복사
                 </button>
                 <button type="button" className="rounded-lg px-3 py-1.5" style={{ border: '1px solid var(--bs-border)' }} onClick={exportMarkdown}>
-                  Export Markdown (.md)
+                  마크다운 내보내기 (.md)
                 </button>
                 <button type="button" className="rounded-lg px-3 py-1.5" style={{ border: '1px solid var(--bs-border)' }} disabled={summaryBusy} onClick={() => void addSummary()}>
                   {summaryBusy ? '요약 중…' : 'AI 요약 추가'}
@@ -496,13 +513,13 @@ export function ShareModal() {
                     exportLock.current = true;
                     void api
                       .shareExportHtml(document.id, choices)
-                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Export failed'))
+                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '내보내지 못했습니다.'))
                       .finally(() => {
                         exportLock.current = false;
                       });
                   }}
                 >
-                  Export Standalone HTML
+                  독립 HTML 내보내기
                 </button>
                 <button
                   type="button"
@@ -513,13 +530,13 @@ export function ShareModal() {
                     exportLock.current = true;
                     void api
                       .shareExportBundle(document.id, choices)
-                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Export failed'))
+                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '내보내지 못했습니다.'))
                       .finally(() => {
                         exportLock.current = false;
                       });
                   }}
                 >
-                  Export .branchspace Bundle
+                  .branchspace 번들 내보내기
                 </button>
               </div>
               {markdownFeedback ? <p role="status" className="mt-2" style={{ color: 'var(--bs-muted)' }}>{markdownFeedback}</p> : null}
@@ -571,7 +588,7 @@ function CopyLine({ label, value }: { label: string; value: string }) {
       </button>
       <button
         type="button"
-        aria-label={`Copy ${label}`}
+        aria-label={`${label} 복사`}
         className="inline-flex h-7 w-7 items-center justify-center rounded-lg"
         onClick={() => {
           void copyText(value)

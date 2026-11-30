@@ -31,26 +31,26 @@ import { generateChatTitle } from '../../lib/generate-title';
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
 const ADDABLE: Array<{ type: NodeType; label: string; icon: typeof MessageSquare }> = [
-  { type: 'chat', label: 'Chat', icon: MessageSquare },
-  { type: 'image', label: 'Image', icon: ImageIcon },
-  { type: 'note', label: 'Note', icon: StickyNote },
-  { type: 'document', label: 'Document', icon: FileText },
-  { type: 'webpage', label: 'Web page', icon: Globe },
-  { type: 'mediaPost', label: 'Media', icon: Clapperboard },
-  { type: 'sketch', label: 'Sketch', icon: PenLine },
-  { type: 'group', label: 'Group', icon: Group },
-  { type: 'deck', label: 'Deck', icon: Layers },
+  { type: 'chat', label: 'AI 채팅', icon: MessageSquare },
+  { type: 'image', label: '이미지', icon: ImageIcon },
+  { type: 'note', label: '노트', icon: StickyNote },
+  { type: 'document', label: '첨부 파일', icon: FileText },
+  { type: 'webpage', label: '웹페이지', icon: Globe },
+  { type: 'mediaPost', label: '영상 · 미디어', icon: Clapperboard },
+  { type: 'sketch', label: '스케치', icon: PenLine },
+  { type: 'group', label: '그룹', icon: Group },
+  { type: 'deck', label: '카드 묶음', icon: Layers },
 ];
 
 const TINTS: Array<{ id: string; label: string; value: string | null }> = [
-  { id: 'none', label: 'Default', value: null },
-  { id: 'stone', label: 'Stone', value: '#F5F5F4' },
-  { id: 'paper', label: 'Paper', value: '#FFF7ED' },
-  { id: 'warm', label: 'Warm', value: '#FFEDD5' },
-  { id: 'sage', label: 'Sage', value: '#DCFCE7' },
-  { id: 'sky', label: 'Sky', value: '#E0F2FE' },
-  { id: 'lavender', label: 'Lavender', value: '#EDE9FE' },
-  { id: 'rose', label: 'Rose', value: '#FEE2E2' },
+  { id: 'none', label: '기본', value: null },
+  { id: 'stone', label: '스톤', value: '#F5F5F4' },
+  { id: 'paper', label: '페이퍼', value: '#FFF7ED' },
+  { id: 'warm', label: '따뜻한 색', value: '#FFEDD5' },
+  { id: 'sage', label: '세이지', value: '#DCFCE7' },
+  { id: 'sky', label: '하늘색', value: '#E0F2FE' },
+  { id: 'lavender', label: '라벤더', value: '#EDE9FE' },
+  { id: 'rose', label: '로즈', value: '#FEE2E2' },
 ];
 
 const itemClass =
@@ -122,7 +122,7 @@ function PaneMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind?: 'pane' }
         }}
       >
         <LayoutGrid {...icon} />
-        Tidy up
+        자동 정렬
       </button>
       <button
         type="button"
@@ -134,7 +134,7 @@ function PaneMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind?: 'pane' }
         }}
       >
         <Frame {...icon} />
-        Fit view
+        화면 맞춤
       </button>
     </>
   );
@@ -278,18 +278,18 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       {node.data.kind === 'chat' ? (
         <>
           <MenuItem
-            label="New branch"
+            label="새 분기"
             onClick={() => {
               void createBranch(menu.nodeId).catch(reportModuleError);
               closeContextMenu();
             }}
           />
-          <MenuItem label="Generate title" onClick={generateTitle} disabled={!hasUserMessage} title={hasUserMessage ? undefined : 'Send a message first'} />
+          <MenuItem label="제목 생성" onClick={generateTitle} disabled={!hasUserMessage} title={hasUserMessage ? undefined : '먼저 메시지를 보내세요'} />
         </>
       ) : null}
       {url ? (
         <MenuItem
-          label="Open link"
+          label="링크 열기"
           onClick={() => {
             void api.openExternalUrl(url).catch(reportModuleError);
             closeContextMenu();
@@ -298,7 +298,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       ) : null}
       {hasLocalFile ? (
         <MenuItem
-          label="Reveal in folder"
+          label="폴더에서 보기"
           onClick={() => {
             const boardId = useBoardStore.getState().document?.id;
             if (!boardId) {
@@ -313,14 +313,14 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       {node.data.kind === 'deck' ? (
         <>
           <MenuItem
-            label="Open deck"
+            label="카드 묶음 열기"
             onClick={() => {
               if (node.data.kind === 'deck' && !node.data.expanded) void toggleDeckExpanded(menu.nodeId).catch(reportModuleError);
               closeContextMenu();
             }}
           />
           <MenuItem
-            label="Unstack"
+            label="묶음 풀기"
             onClick={() => {
               void unstackDeck(menu.nodeId).catch(reportModuleError);
               closeContextMenu();
@@ -330,7 +330,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       ) : null}
       {node.data.kind === 'group' ? (
         <MenuItem
-          label="Ungroup"
+          label="그룹 풀기"
           onClick={() => {
             void ungroupNode(menu.nodeId).catch(reportModuleError);
             closeContextMenu();
@@ -340,7 +340,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       {node.data.kind === 'page' ? (
         <>
           <MenuItem
-            label="Open"
+            label="열기"
             onClick={() => {
               const pageId = node.data.kind === 'page' ? node.data.pageId : null;
               if (pageId) void useModulesStore.getState().openPage(pageId).catch(reportModuleError);
@@ -357,7 +357,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
         </>
       ) : null}
       <div className="my-1 h-px" style={{ background: 'var(--bs-border)' }} />
-      <div className="flex items-center gap-1.5 px-2 py-1" role="group" aria-label="Color">
+      <div className="flex items-center gap-1.5 px-2 py-1" role="group" aria-label="색상">
         {TINTS.map((swatch) => (
           <button
             key={swatch.id}
@@ -376,7 +376,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
       </div>
       {isPage ? null : (
         <MenuItem
-          label="Duplicate"
+          label="복제"
           onClick={() => {
             useBoardStore.setState({ selectedNodeIds: [menu.nodeId] });
             void duplicateSelected().catch(reportModuleError);
@@ -410,7 +410,7 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
           </span>
         </div>
       ) : (
-        <MenuItem label="Delete" danger onClick={() => setConfirmingDelete(true)} />
+        <MenuItem label="삭제" danger onClick={() => setConfirmingDelete(true)} />
       )}
     </>
   );
@@ -432,7 +432,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
   return (
     <>
       <MenuItem
-        label="Group"
+        label="그룹 묶기"
         onClick={() => {
           prepareSelection();
           void groupSelected().catch(reportModuleError);
@@ -440,7 +440,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       <MenuItem
-        label="Deck"
+        label="카드 묶기"
         onClick={() => {
           prepareSelection();
           void stackSelected().catch(reportModuleError);
@@ -448,7 +448,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       <MenuItem
-        label="Align Top"
+        label="위쪽 정렬"
         onClick={() => {
           prepareSelection();
           void alignTop().catch(reportModuleError);
@@ -456,7 +456,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       <MenuItem
-        label="Distribute Horizontal"
+        label="가로 간격 맞춤"
         onClick={() => {
           prepareSelection();
           void distributeHorizontal().catch(reportModuleError);
@@ -464,7 +464,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       <MenuItem
-        label="Distribute Vertical"
+        label="세로 간격 맞춤"
         onClick={() => {
           prepareSelection();
           void distributeVertical().catch(reportModuleError);
@@ -472,7 +472,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       <MenuItem
-        label="Tidy up"
+        label="자동 정렬"
         onClick={() => {
           prepareSelection();
           void tidyUpLayout(menu.nodeIds).catch(reportModuleError);
@@ -480,7 +480,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         }}
       />
       {canDuplicate ? <MenuItem
-        label="Duplicate"
+        label="복제"
         onClick={() => {
           prepareSelection();
           void duplicateSelected().catch(reportModuleError);
@@ -521,10 +521,10 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
 }
 
 const menuLabel: Record<string, string> = {
-  pane: 'Canvas menu',
+  pane: '캔버스 메뉴',
   edge: '연결선 메뉴',
-  node: 'Node menu',
-  selection: 'Selection menu',
+  node: '카드 메뉴',
+  selection: '선택 메뉴',
 };
 
 export function CanvasContextMenus({ menu, top, left }: { menu: CanvasContextMenu; top: number; left: number }) {
@@ -533,7 +533,7 @@ export function CanvasContextMenus({ menu, top, left }: { menu: CanvasContextMen
   return (
     <div
       role="menu"
-      aria-label={menuLabel[kind] ?? 'Canvas menu'}
+      aria-label={menuLabel[kind] ?? '캔버스 메뉴'}
       className="fixed z-50 w-52 p-1.5"
       style={{
         top,

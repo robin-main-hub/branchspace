@@ -26,7 +26,7 @@ export function RemixModal() {
       const board = await api.shareRemixFromUrl(target);
       await adopt(board.id);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : 'Could not remix this link');
+      setError(reason instanceof Error ? reason.message : '이 링크를 복제하지 못했습니다.');
     } finally {
       setBusy(false);
     }
@@ -40,7 +40,7 @@ export function RemixModal() {
       const board = await api.shareRemixFromFile();
       if (board) await adopt(board.id);
     } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : 'Could not import this file');
+      setError(reason instanceof Error ? reason.message : '이 파일을 가져오지 못했습니다.');
     } finally {
       setBusy(false);
     }
@@ -69,7 +69,7 @@ export function RemixModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Import or remix"
+        aria-label="가져오기 또는 복제"
         className="w-full max-w-lg p-5"
         style={{
           background: 'var(--bs-card)',
@@ -81,16 +81,16 @@ export function RemixModal() {
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-sm font-medium">Import / Remix</h2>
-          <button type="button" aria-label="Close import" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" onClick={() => setRemixOpen(false)}>
+          <h2 className="text-sm font-medium">가져오기 · 복제</h2>
+          <button type="button" aria-label="가져오기 닫기" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" onClick={() => setRemixOpen(false)}>
             <X strokeWidth={1.75} size={16} />
           </button>
         </div>
         {error ? <p className="mb-3" style={{ color: '#DC2626' }}>{error}</p> : null}
         <label className="mb-3 block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>BranchSpace share URL</span>
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>BranchSpace 공유 주소</span>
           <input
-            aria-label="Share URL"
+            aria-label="공유 주소"
             className="w-full rounded-lg px-2.5 py-1.5 outline-none"
             style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
             placeholder="http://127.0.0.1:47840/s/board"
@@ -106,7 +106,7 @@ export function RemixModal() {
             disabled={busy || url.trim().length === 0}
             onClick={() => void remixFromUrl()}
           >
-            Remix from URL
+            주소에서 복제
           </button>
           <button
             type="button"
@@ -115,7 +115,7 @@ export function RemixModal() {
             disabled={busy}
             onClick={() => void importFromFile()}
           >
-            Import .branchspace File
+            .branchspace 파일 가져오기
           </button>
         </div>
       </div>

@@ -19,7 +19,7 @@ const SESSION_TOOLS = new Set([
   'list_dir',
   'search_files',
 ]);
-export const READ_ONLY_TOOLTIP = 'Allow for this reply is only available for read-only tools';
+export const READ_ONLY_TOOLTIP = '이 답변에서 허용은 읽기 전용 도구에만 사용할 수 있습니다';
 
 export function sessionAllowBlocked(serverId: string, toolName: string): boolean {
   return !(SESSION_SERVERS.has(serverId.toLowerCase()) && SESSION_TOOLS.has(toolName.toLowerCase()));
@@ -72,7 +72,7 @@ export function ApprovalStackBar() {
     try {
       await resolveApproval(decision);
     } catch (error) {
-      setErrorText(error instanceof Error ? error.message : 'Could not resolve the approval');
+      setErrorText(error instanceof Error ? error.message : '승인을 처리하지 못했습니다');
     } finally {
       inFlightRef.current = false;
       setResolving(false);
@@ -89,13 +89,13 @@ export function ApprovalStackBar() {
           boxShadow: 'var(--bs-node-shadow)',
           color: 'var(--bs-ink)',
         }}
-        aria-label="Tool approval"
+        aria-label="도구 승인"
       >
         <div className="flex items-center gap-2">
           <button
             type="button"
             className="inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35"
-            aria-label="Previous approval"
+            aria-label="이전 승인"
             disabled={safeIndex <= 0}
             onClick={() => setIndex(safeIndex - 1)}
           >
@@ -107,7 +107,7 @@ export function ApprovalStackBar() {
           <button
             type="button"
             className="inline-flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35"
-            aria-label="Next approval"
+            aria-label="다음 승인"
             disabled={safeIndex >= pending.length - 1}
             onClick={() => setIndex(safeIndex + 1)}
           >
@@ -127,7 +127,7 @@ export function ApprovalStackBar() {
           {preview.safe}
         </pre>
         <p className="mt-1.5" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-          {preview.byteLength} bytes · {sha}
+          {preview.byteLength}바이트 · {sha}
         </p>
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {approval.nodeId ? (
@@ -140,7 +140,7 @@ export function ApprovalStackBar() {
               }}
             >
               <Crosshair {...icon} />
-              Focus node
+              노드 보기
             </button>
           ) : null}
           <span className="ml-auto flex flex-wrap justify-end gap-1.5">
@@ -151,9 +151,9 @@ export function ApprovalStackBar() {
               disabled={decisionLocked}
               onClick={() => void decide('accept')}
             >
-              Allow
+              승인
             </button>
-            <span title={sessionBlocked ? READ_ONLY_TOOLTIP : 'Allow for this reply'}>
+            <span title={sessionBlocked ? READ_ONLY_TOOLTIP : '이 답변에서 허용'}>
               <button
                 type="button"
                 className="rounded-full px-3 py-1 disabled:cursor-not-allowed disabled:opacity-40"
@@ -161,7 +161,7 @@ export function ApprovalStackBar() {
                 disabled={sessionBlocked || decisionLocked}
                 onClick={() => void decide('acceptForSession')}
               >
-                Allow for this reply
+                이 답변에서 허용
               </button>
             </span>
             <button
@@ -171,7 +171,7 @@ export function ApprovalStackBar() {
               disabled={decisionLocked}
               onClick={() => void decide('decline')}
             >
-              Deny
+              거절
             </button>
           </span>
         </div>

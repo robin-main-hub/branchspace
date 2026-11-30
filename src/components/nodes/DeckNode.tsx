@@ -86,7 +86,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
       variant="deck"
       fanned={fanned}
       onFannedChange={setFanned}
-      title={data.title.trim() || 'Deck'}
+      title={data.title.trim() || '카드 묶음'}
       minWidth={200}
       minHeight={240}
       onTitleChange={(title) => void updateNodeData(id, { ...data, title })}
@@ -99,7 +99,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
             className="nodrag nopan rounded-full px-2 py-0.5"
             style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 11 }}
           >
-            {data.memberOrder.length} cards
+            카드 {data.memberOrder.length}장
           </span>
           <button
             type="button"
@@ -109,7 +109,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
               void updateNodeData(id, { ...data, expanded: true });
             }}
           >
-            Open deck
+            카드 묶음 열기
           </button>
         </div>
       </div>
@@ -119,7 +119,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
               <div
                 role="dialog"
                 aria-modal="true"
-                aria-label="Deck"
+                aria-label="카드 묶음"
                 className="flex max-h-[80vh] w-full max-w-3xl flex-col gap-3 overflow-auto p-4"
                 style={{ background: 'var(--bs-card)', borderRadius: 16, boxShadow: 'var(--bs-node-shadow)' }}
               >
@@ -127,7 +127,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
                   <h2 style={{ color: 'var(--bs-ink)', fontSize: 13 }}>{data.title}</h2>
                   <div className="flex gap-2">
                     <button type="button" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={() => void unstackDeck(id)}>
-                      Unstack
+                      묶음 풀기
                     </button>
                     <button
                       type="button"
@@ -136,11 +136,11 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
                         void updateNodeData(id, { ...data, expanded: false });
                       }}
                     >
-                      Close
+                      닫기
                     </button>
                   </div>
                 </div>
-                {members.length === 0 ? <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>This deck is empty</p> : null}
+                {members.length === 0 ? <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>카드 묶음이 비어 있습니다</p> : null}
                 <div className="grid grid-cols-2 gap-2">
                   {members.map((member) => (
                     <article key={member.id} className="bs-node-card p-3">
@@ -149,10 +149,10 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
                         <MemberPreview node={member} boardId={boardId} />
                       </div>
                       <div className="mt-2 flex gap-1">
-                        <button type="button" aria-label="Move earlier" onClick={() => move(member.id, -1)}>
+                        <button type="button" aria-label="앞으로 이동" onClick={() => move(member.id, -1)}>
                           <ChevronUp {...icon} />
                         </button>
-                        <button type="button" aria-label="Move later" onClick={() => move(member.id, 1)}>
+                        <button type="button" aria-label="뒤로 이동" onClick={() => move(member.id, 1)}>
                           <ChevronDown {...icon} />
                         </button>
                       </div>
@@ -207,7 +207,7 @@ function MemberPreview({ node, boardId }: { node: BoardNode; boardId: string }) 
   return (
     <div className="p-3">
       <p className="truncate" style={{ color: 'var(--bs-ink)', fontSize: 12, fontWeight: 500 }}>{preview.title}</p>
-      <p className="mt-1 line-clamp-3" style={{ color: 'var(--bs-muted)', fontSize: 11, lineHeight: '15px' }}>{preview.excerpt || 'No preview yet'}</p>
+      <p className="mt-1 line-clamp-3" style={{ color: 'var(--bs-muted)', fontSize: 11, lineHeight: '15px' }}>{preview.excerpt || '미리보기 없음'}</p>
     </div>
   );
 }

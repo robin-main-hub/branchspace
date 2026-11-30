@@ -41,16 +41,16 @@ type ImageData = Extract<NodeData, { kind: 'image' }>;
 type IconComponent = ComponentType<{ strokeWidth?: number; size?: number; className?: string; color?: string }>;
 
 const TYPE_LABEL: Record<BoardNode['type'], string> = {
-  chat: 'Chat',
-  note: 'Note',
-  page: 'Page',
-  document: 'Document',
-  image: 'Image',
-  webpage: 'Web page',
-  mediaPost: 'Media',
-  sketch: 'Sketch',
-  group: 'Group',
-  deck: 'Deck',
+  chat: 'AI 채팅',
+  note: '노트',
+  page: '문서',
+  document: '첨부 파일',
+  image: '이미지',
+  webpage: '웹페이지',
+  mediaPost: '영상 · 미디어',
+  sketch: '스케치',
+  group: '그룹',
+  deck: '카드 묶음',
 };
 
 const TYPE_ICON: Record<BoardNode['type'], IconComponent> = {
@@ -67,9 +67,9 @@ const TYPE_ICON: Record<BoardNode['type'], IconComponent> = {
 };
 
 const TRANSCRIPT_LABEL: Record<TranscriptStatus, string> = {
-  ready: 'Transcript ready',
-  unavailable: 'Transcript unavailable',
-  failed: 'Transcript failed',
+  ready: '자막 준비됨',
+  unavailable: '자막 없음',
+  failed: '자막 추출 실패',
 };
 
 function imageSrc(boardId: string, storageName: string | undefined): string {
@@ -85,7 +85,7 @@ function imageSrc(boardId: string, storageName: string | undefined): string {
 
 function openExternal(href: string): void {
   void api.openExternalUrl(href).catch((error: unknown) => {
-    useBoardStore.getState().pushToast(error instanceof Error ? error.message : 'Could not open link', 'warning');
+    useBoardStore.getState().pushToast(error instanceof Error ? error.message : '링크를 열지 못했습니다', 'warning');
   });
 }
 
@@ -147,9 +147,9 @@ function readDataUrl(file: File): Promise<string> {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Could not read the file'));
+      else reject(new Error('파일을 읽지 못했습니다'));
     };
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+    reader.onerror = () => reject(reader.error ?? new Error('파일을 읽지 못했습니다'));
     reader.readAsDataURL(file);
   });
 }
@@ -183,9 +183,9 @@ function ActionButton({
 
 function FocusAction({ onClick }: { onClick: () => void }) {
   return (
-    <ActionButton onClick={onClick} ariaLabel="Focus on canvas">
+    <ActionButton onClick={onClick} ariaLabel="캔버스에서 보기">
       <Crosshair {...smallIcon} />
-      Focus on canvas
+      캔버스에서 보기
     </ActionButton>
   );
 }
@@ -392,7 +392,7 @@ export function LinearView() {
     if (busy) return;
     const target = httpUrl(rawUrl);
     if (!target) {
-      setError('Enter an http or https URL for the media post.');
+      setError('영상 · 미디어에는 http 또는 https URL을 입력하세요.');
       return;
     }
     const board = useBoardStore.getState().document;
@@ -408,7 +408,7 @@ export function LinearView() {
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
       if (!mountedRef.current || activeIdRef.current !== node.id) return;
-      setError(caught instanceof Error ? caught.message : 'Could not fetch the media post.');
+      setError(caught instanceof Error ? caught.message : '영상 · 미디어를 불러오지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -418,7 +418,7 @@ export function LinearView() {
     if (busy) return;
     const target = httpUrl(rawUrl);
     if (!target) {
-      setError('Enter an http or https URL for the web page.');
+      setError('웹페이지에는 http 또는 https URL을 입력하세요.');
       return;
     }
     const board = useBoardStore.getState().document;
@@ -434,7 +434,7 @@ export function LinearView() {
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
       if (!mountedRef.current || activeIdRef.current !== node.id) return;
-      setError(caught instanceof Error ? caught.message : 'Could not fetch the page.');
+      setError(caught instanceof Error ? caught.message : '페이지를 불러오지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -460,7 +460,7 @@ export function LinearView() {
       }
     } catch (caught) {
       if (!mountedRef.current || activeIdRef.current !== nodeId) return;
-      setError(caught instanceof Error ? caught.message : 'Could not upload the file.');
+      setError(caught instanceof Error ? caught.message : '파일을 올리지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -470,7 +470,7 @@ export function LinearView() {
     const board = useBoardStore.getState().document;
     if (!board || !active || active.data.kind !== 'image') return;
     if (file.size > 2 * 1024 * 1024 && !api.isTauriRuntime()) {
-      setError('Images over 2 MB require the desktop app.');
+      setError('2MB를 넘는 이미지는 데스크톱 앱에서 올려 주세요.');
       return;
     }
     setBusy('upload');
@@ -481,7 +481,7 @@ export function LinearView() {
       await updateNodeData(active.id, { ...active.data, alt: file.name, storageName: dataUrl });
     } catch (caught) {
       if (!mountedRef.current) return;
-      setError(caught instanceof Error ? caught.message : 'Could not upload the image.');
+      setError(caught instanceof Error ? caught.message : '이미지를 올리지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -509,7 +509,7 @@ export function LinearView() {
       });
     } catch (caught) {
       if (!mountedRef.current) return;
-      setError(caught instanceof Error ? caught.message : 'Could not upload the document.');
+      setError(caught instanceof Error ? caught.message : '첨부 파일을 올리지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -523,10 +523,10 @@ export function LinearView() {
     try {
       const savedName = await api.exportNodeAsset(board.id, node.id, image.alt?.trim() || 'image.png');
       if (!mountedRef.current) return;
-      if (!savedName) setNotice('Download is available in the desktop app.');
+      if (!savedName) setNotice('내려받기는 데스크톱 앱에서 사용할 수 있습니다.');
     } catch (caught) {
       if (!mountedRef.current) return;
-      setError(caught instanceof Error ? caught.message : 'Could not download the image.');
+      setError(caught instanceof Error ? caught.message : '이미지를 내려받지 못했습니다.');
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -538,10 +538,10 @@ export function LinearView() {
     try {
       const opened = await api.openNodeFile(board.id, node.id);
       if (!mountedRef.current) return;
-      if (!opened) setNotice('Opening the original file is available in the desktop app.');
+      if (!opened) setNotice('원본 파일 열기는 데스크톱 앱에서 사용할 수 있습니다.');
     } catch (caught) {
       if (!mountedRef.current) return;
-      setError(caught instanceof Error ? caught.message : 'Could not open the file.');
+      setError(caught instanceof Error ? caught.message : '파일을 열지 못했습니다.');
     }
   }
 
@@ -552,13 +552,13 @@ export function LinearView() {
       await api.revealNodeFile(board.id, node.id);
     } catch (caught) {
       if (!mountedRef.current) return;
-      setError(caught instanceof Error ? caught.message : 'Could not reveal the file.');
+      setError(caught instanceof Error ? caught.message : '파일 위치를 열지 못했습니다.');
     }
   }
 
   const page = activeKind === 'page' && active && active.data.kind === 'page' ? active.data : null;
   const livePage = page ? pageViews[page.pageId] : undefined;
-  const pageTitle = page ? livePage?.title.trim() || page.title?.trim() || 'Page' : '';
+  const pageTitle = page ? livePage?.title.trim() || page.title?.trim() || '문서' : '';
   const pageStatus = livePage?.statusId ? statuses.find((status) => status.id === livePage.statusId)?.name : undefined;
   const pageDone = livePage ? livePage.tasks.filter((task) => task.checked).length : 0;
 
@@ -567,17 +567,17 @@ export function LinearView() {
       <aside
         className="flex h-full w-64 shrink-0 flex-col"
         style={{ borderRight: '1px solid var(--bs-border)', background: 'var(--bs-canvas)' }}
-        aria-label="Reading list"
+        aria-label="카드 목록"
         onKeyDown={onRailKey}
       >
         <div className="flex items-center justify-between px-3 py-2.5">
-          <p className="bs-card-header uppercase tracking-wide">On this board</p>
+          <p className="bs-card-header uppercase tracking-wide">이 보드의 카드</p>
           <span className="flex gap-1">
             <button
               type="button"
               className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
               style={{ border: '1px solid var(--bs-border)', color: 'var(--bs-secondary)' }}
-              aria-label="New chat"
+              aria-label="새 AI 채팅"
               onClick={() => {
                 void addNode('chat').then((id) => {
                   if (!id) return;
@@ -592,7 +592,7 @@ export function LinearView() {
               type="button"
               className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
               style={{ border: '1px solid var(--bs-border)', color: 'var(--bs-secondary)' }}
-              aria-label="New note"
+              aria-label="새 노트"
               onClick={() => {
                 void addNode('note').then((id) => {
                   if (!id) return;
@@ -608,7 +608,7 @@ export function LinearView() {
         <div className="min-h-0 flex-1 overflow-auto px-2 pb-4">
           {items.length === 0 ? (
             <p className="px-2 py-2 text-xs" style={{ color: 'var(--bs-muted)' }}>
-              No nodes on this board yet.
+              이 보드에 아직 카드가 없습니다.
             </p>
           ) : (
             items.map((node) => {
@@ -638,7 +638,7 @@ export function LinearView() {
                         <input
                           autoFocus
                           value={renameDraft}
-                          aria-label="Rename node"
+                          aria-label="카드 이름 변경"
                           className="w-full rounded-md bg-transparent px-1 py-0.5 text-[13px] font-medium outline-none"
                           style={{ color: 'var(--bs-ink)', border: '1px solid var(--bs-border)' }}
                           onClick={(event) => event.stopPropagation()}
@@ -693,7 +693,7 @@ export function LinearView() {
                     {renamable && !renaming && !confirming ? (
                       <button
                         type="button"
-                        aria-label={`Rename ${canvasNodeLabel(node)}`}
+                        aria-label={`${canvasNodeLabel(node)} 이름 변경`}
                         className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ color: 'var(--bs-secondary)' }}
                         onClick={() => startRename(node)}
@@ -704,7 +704,7 @@ export function LinearView() {
                     {!confirming ? (
                       <button
                         type="button"
-                        aria-label={`Delete ${canvasNodeLabel(node)}`}
+                        aria-label={`${canvasNodeLabel(node)} 삭제`}
                         className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                         style={{ color: 'var(--bs-secondary)' }}
                         onClick={() => setDeletingId(node.id)}
@@ -715,7 +715,7 @@ export function LinearView() {
                       <>
                         <button
                           type="button"
-                          aria-label="Confirm delete"
+                          aria-label="삭제 확인"
                           className="inline-flex h-6 w-6 items-center justify-center rounded-md"
                           style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
                           onClick={() => confirmDelete(node.id)}
@@ -724,7 +724,7 @@ export function LinearView() {
                         </button>
                         <button
                           type="button"
-                          aria-label="Cancel delete"
+                          aria-label="삭제 취소"
                           className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
                           style={{ color: 'var(--bs-secondary)' }}
                           onClick={() => setDeletingId(null)}
@@ -743,7 +743,7 @@ export function LinearView() {
       <section
         className="flex min-w-0 flex-1 flex-col"
         style={{ background: 'var(--bs-card)' }}
-        aria-label="Linear reading"
+        aria-label="목록 보기"
       >
         {error ? (
           <div className="shrink-0 px-6 pt-3">
@@ -757,10 +757,10 @@ export function LinearView() {
         ) : null}
         {active && chat ? (
           <>
-            <WorkspaceHeader kind="chat" title={chat.title?.trim() || 'Chat'} subtitle="Conversation">
-              <ActionButton onClick={() => void createBranch(active.id)} ariaLabel="Branch chat">
+            <WorkspaceHeader kind="chat" title={chat.title?.trim() || 'AI 채팅'} subtitle="대화">
+              <ActionButton onClick={() => void createBranch(active.id)} ariaLabel="AI 채팅 분기">
                 <GitBranch {...smallIcon} />
-                Branch
+                분기 대화
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -768,14 +768,14 @@ export function LinearView() {
           </>
         ) : active && active.data.kind === 'note' ? (
           <>
-            <WorkspaceHeader kind="note" title={canvasNodeLabel(active)} subtitle="Note">
-              <ActionButton onClick={() => setActiveNoteId(active.id)} ariaLabel="Edit note">
+            <WorkspaceHeader kind="note" title={canvasNodeLabel(active)} subtitle="노트">
+              <ActionButton onClick={() => setActiveNoteId(active.id)} ariaLabel="노트 편집">
                 <Pencil {...smallIcon} />
-                Edit
+                편집
               </ActionButton>
-              <ActionButton onClick={() => void createBranch(active.id)} ariaLabel="Branch note">
+              <ActionButton onClick={() => void createBranch(active.id)} ariaLabel="노트 분기">
                 <GitBranch {...smallIcon} />
-                Branch
+                분기 대화
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -786,11 +786,11 @@ export function LinearView() {
                 </article>
               ) : (
                 <div className="mx-auto flex max-w-xl flex-col items-start gap-3 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
-                  <p className="text-sm font-medium">This note is empty.</p>
-                  <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>Start writing to give this note context on the board.</p>
+                  <p className="text-sm font-medium">비어 있는 노트입니다.</p>
+                  <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>글을 쓰면 보드에 노트 내용이 표시됩니다.</p>
                   <button type="button" className="bs-btn-cta font-medium inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs" onClick={() => setActiveNoteId(active.id)}>
                     <Pencil {...smallIcon} />
-                    Start writing
+                    글쓰기 시작
                   </button>
                 </div>
               )}
@@ -798,10 +798,10 @@ export function LinearView() {
           </>
         ) : active && page ? (
           <>
-            <WorkspaceHeader kind="page" title={pageTitle} subtitle={pageStatus ? `Status: ${pageStatus}` : 'Page'}>
-              <ActionButton onClick={() => void openPage(page.pageId)} ariaLabel="Open page">
+            <WorkspaceHeader kind="page" title={pageTitle} subtitle={pageStatus ? `상태: ${pageStatus}` : '문서'}>
+              <ActionButton onClick={() => void openPage(page.pageId)} ariaLabel="문서 열기">
                 <ExternalLink {...smallIcon} />
-                Open
+                열기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -825,23 +825,23 @@ export function LinearView() {
             <WorkspaceHeader
               kind="document"
               title={canvasNodeLabel(active)}
-              subtitle={active.data.meta.extension ?? active.data.meta.mime ?? 'Document'}
+              subtitle={active.data.meta.extension ?? active.data.meta.mime ?? '첨부 파일'}
             >
               {localAsset(active.data.meta.storageName) ? (
-                <ActionButton onClick={() => void openDocument(active)} ariaLabel="Open in default app">
+                <ActionButton onClick={() => void openDocument(active)} ariaLabel="기본 앱으로 열기">
                   <ExternalLink {...smallIcon} />
-                  Open in default app
+                  기본 앱으로 열기
                 </ActionButton>
               ) : null}
               {localAsset(active.data.meta.storageName) ? (
-                <ActionButton onClick={() => void revealFile(active)} ariaLabel="Reveal in folder">
+                <ActionButton onClick={() => void revealFile(active)} ariaLabel="폴더에서 보기">
                   <FolderOpen {...smallIcon} />
-                  Reveal in folder
+                  폴더에서 보기
                 </ActionButton>
               ) : null}
-              <ActionButton onClick={() => void importAsset(active.id, documentInputRef)} disabled={busy === 'upload'} ariaLabel="Upload file">
+              <ActionButton onClick={() => void importAsset(active.id, documentInputRef)} disabled={busy === 'upload'} ariaLabel="파일 올리기">
                 <Upload {...smallIcon} />
-                Upload file
+                파일 올리기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -871,16 +871,16 @@ export function LinearView() {
                   </div>
                 ) : null}
                 {active.data.spreadsheet && active.data.spreadsheet.rows.length > 50 ? (
-                  <p className="text-xs" style={{ color: 'var(--bs-muted)' }}>Showing the first 50 rows.</p>
+                  <p className="text-xs" style={{ color: 'var(--bs-muted)' }}>처음 50행만 표시합니다.</p>
                 ) : null}
                 {active.data.text?.trim() ? <SafeMarkdown text={active.data.text} /> : null}
                 {!active.data.spreadsheet && !active.data.text?.trim() ? (
                   <div className="flex max-w-xl flex-col items-start gap-3 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
-                    <p className="text-sm font-medium">No preview available.</p>
-                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>Upload a document to read its contents here.</p>
+                    <p className="text-sm font-medium">미리보기가 없습니다.</p>
+                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>문서를 올리면 여기에서 내용을 볼 수 있습니다.</p>
                     <button type="button" className="bs-btn-cta font-medium inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs" onClick={() => void importAsset(active.id, documentInputRef)} disabled={busy === 'upload'}>
                       <Upload {...smallIcon} />
-                      Upload file
+                      파일 올리기
                     </button>
                   </div>
                 ) : null}
@@ -899,22 +899,22 @@ export function LinearView() {
           </>
         ) : active && image ? (
           <>
-            <WorkspaceHeader kind="image" title={canvasNodeLabel(active)} subtitle={image.generation ? image.generation.status : 'Image'}>
+            <WorkspaceHeader kind="image" title={canvasNodeLabel(active)} subtitle={image.generation ? image.generation.status : '이미지'}>
               {imageSrc(boardId, image.storageName) ? (
-                <ActionButton onClick={() => void downloadImage(active, image)} disabled={busy === 'download'} ariaLabel="Download image">
+                <ActionButton onClick={() => void downloadImage(active, image)} disabled={busy === 'download'} ariaLabel="이미지 내려받기">
                   <Download {...smallIcon} />
-                  Download
+                  내려받기
                 </ActionButton>
               ) : null}
               {localAsset(image.storageName) ? (
-                <ActionButton onClick={() => void revealFile(active)} ariaLabel="Reveal in folder">
+                <ActionButton onClick={() => void revealFile(active)} ariaLabel="폴더에서 보기">
                   <FolderOpen {...smallIcon} />
-                  Reveal in folder
+                  폴더에서 보기
                 </ActionButton>
               ) : null}
-              <ActionButton onClick={() => void importAsset(active.id, imageInputRef)} disabled={busy === 'upload'} ariaLabel="Upload image">
+              <ActionButton onClick={() => void importAsset(active.id, imageInputRef)} disabled={busy === 'upload'} ariaLabel="이미지 올리기">
                 <Upload {...smallIcon} />
-                Upload image
+                이미지 올리기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -924,11 +924,11 @@ export function LinearView() {
                   <img src={imageSrc(boardId, image.storageName)} alt={image.alt ?? ''} className="w-full rounded-2xl" style={{ border: '1px solid var(--bs-border)' }} />
                 ) : (
                   <div className="flex flex-col items-start gap-3 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
-                    <p className="text-sm font-medium">No image yet.</p>
-                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>Upload an image or draw on the canvas to preview it here.</p>
+                    <p className="text-sm font-medium">아직 이미지가 없습니다.</p>
+                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>이미지를 올리거나 캔버스에 그리면 여기에서 미리 볼 수 있습니다.</p>
                     <button type="button" className="bs-btn-cta font-medium inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs" onClick={() => void importAsset(active.id, imageInputRef)} disabled={busy === 'upload'}>
                       <Upload {...smallIcon} />
-                      Upload image
+                      이미지 올리기
                     </button>
                   </div>
                 )}
@@ -951,17 +951,17 @@ export function LinearView() {
           </>
         ) : active && web ? (
           <>
-            <WorkspaceHeader kind="webpage" title={canvasNodeLabel(active)} subtitle={hostname(web.url) || 'Web page'}>
+            <WorkspaceHeader kind="webpage" title={canvasNodeLabel(active)} subtitle={hostname(web.url) || '웹페이지'}>
               <ActionButton
                 onClick={() => {
                   const href = httpUrl(web.url);
                   if (href) openExternal(href);
                 }}
                 disabled={!httpUrl(web.url)}
-                ariaLabel="Open in browser"
+                ariaLabel="브라우저에서 열기"
               >
                 <ExternalLink {...smallIcon} />
-                Open in browser
+                브라우저에서 열기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -971,7 +971,7 @@ export function LinearView() {
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <input
                       value={webUrl}
-                      aria-label="Web page URL"
+                      aria-label="웹페이지 URL"
                       placeholder="https://example.com/article"
                       className="min-w-0 flex-1 rounded-lg bg-transparent px-3 py-1.5 text-[13px] outline-none"
                       style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-card)', color: 'var(--bs-ink)' }}
@@ -988,7 +988,7 @@ export function LinearView() {
                       onClick={() => void scrapePage(active, web, webUrl)}
                     >
                       {busy === 'web' ? <Loader2 {...smallIcon} className="bs-spin" /> : <Globe {...smallIcon} />}
-                      {busy === 'web' ? 'Fetching…' : 'Fetch page'}
+                      {busy === 'web' ? '불러오는 중…' : '페이지 불러오기'}
                     </button>
                   </div>
                 </div>
@@ -997,8 +997,8 @@ export function LinearView() {
                   <article className="bs-prose max-w-none"><SafeMarkdown text={web.markdown} /></article>
                 ) : (
                   <div className="flex flex-col items-start gap-2 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
-                    <p className="text-sm font-medium">Nothing captured yet.</p>
-                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>Paste a URL above and fetch the page to read it here.</p>
+                    <p className="text-sm font-medium">아직 불러온 내용이 없습니다.</p>
+                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>위에 URL을 붙여 넣고 페이지를 불러오면 여기에서 읽을 수 있습니다.</p>
                   </div>
                 )}
               </div>
@@ -1017,10 +1017,10 @@ export function LinearView() {
                   if (href) openExternal(href);
                 }}
                 disabled={!httpUrl(media.url)}
-                ariaLabel="Open media link"
+                ariaLabel="미디어 링크 열기"
               >
                 <ExternalLink {...smallIcon} />
-                Open link
+                링크 열기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
@@ -1030,7 +1030,7 @@ export function LinearView() {
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <input
                       value={mediaUrl}
-                      aria-label="Media URL"
+                      aria-label="미디어 URL"
                       placeholder="https://youtube.com/..."
                       className="min-w-0 flex-1 rounded-lg bg-transparent px-3 py-1.5 text-[13px] outline-none"
                       style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-card)', color: 'var(--bs-ink)' }}
@@ -1047,7 +1047,7 @@ export function LinearView() {
                       onClick={() => void resolveMedia(active, media, mediaUrl)}
                     >
                       {busy === 'media' ? <Loader2 {...smallIcon} className="bs-spin" /> : <Clapperboard {...smallIcon} />}
-                      {busy === 'media' ? 'Transcribing…' : 'Fetch & Transcribe'}
+                      {busy === 'media' ? '추출 중…' : '불러오기 · 자막 추출'}
                     </button>
                   </div>
                 </div>
@@ -1061,10 +1061,10 @@ export function LinearView() {
                 ) : (
                   <div className="flex flex-col items-start gap-2 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
                     <p className="text-sm font-medium">
-                      {media.transcriptStatus === 'failed' ? 'Transcript failed' : media.transcriptStatus === 'unavailable' ? 'No transcript available' : 'No transcript yet'}
+                      {media.transcriptStatus === 'failed' ? '자막 추출에 실패했습니다' : media.transcriptStatus === 'unavailable' ? '사용할 수 있는 자막이 없습니다' : '아직 추출된 자막이 없습니다'}
                     </p>
                     <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>
-                      {media.transcriptError ?? 'Paste a media URL above and click Fetch & Transcribe. Supports YouTube, X, TikTok, Instagram, Facebook, and LinkedIn.'}
+                      {media.transcriptError ?? '위에 미디어 URL을 붙여 넣고 ‘불러오기 · 자막 추출’을 누르세요. YouTube, X, TikTok, Instagram, Facebook, LinkedIn을 지원합니다.'}
                     </p>
                   </div>
                 )}
@@ -1073,24 +1073,24 @@ export function LinearView() {
           </>
         ) : active && active.data.kind === 'sketch' ? (
           <>
-            <WorkspaceHeader kind="sketch" title={canvasNodeLabel(active)} subtitle={`${active.data.strokes.length} strokes`}>
-              <ActionButton onClick={() => focusOnCanvas(active.id)} ariaLabel="Draw on canvas">
+            <WorkspaceHeader kind="sketch" title={canvasNodeLabel(active)} subtitle={`획 ${active.data.strokes.length}개`}>
+              <ActionButton onClick={() => focusOnCanvas(active.id)} ariaLabel="캔버스에서 그리기">
                 <PenLine {...smallIcon} />
-                Draw on canvas
+                캔버스에서 그리기
               </ActionButton>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
             <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
               <div className="mx-auto flex max-w-3xl flex-col gap-3">
                 {imageSrc(boardId, active.data.storageName) ? (
-                  <img src={imageSrc(boardId, active.data.storageName)} alt="Sketch" className="w-full rounded-2xl" style={{ border: '1px solid var(--bs-border)' }} />
+                  <img src={imageSrc(boardId, active.data.storageName)} alt="스케치" className="w-full rounded-2xl" style={{ border: '1px solid var(--bs-border)' }} />
                 ) : (
                   <div className="flex flex-col items-start gap-3 rounded-2xl p-6" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)' }}>
-                    <p className="text-sm font-medium">No sketch strokes yet.</p>
-                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>Open the canvas and draw to see the sketch here.</p>
+                    <p className="text-sm font-medium">아직 그린 스케치가 없습니다.</p>
+                    <p className="text-xs" style={{ color: 'var(--bs-secondary)' }}>캔버스를 열어 그리면 여기에 스케치가 표시됩니다.</p>
                     <button type="button" className="bs-btn-cta font-medium inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs" onClick={() => focusOnCanvas(active.id)}>
                       <PenLine {...smallIcon} />
-                      Draw on canvas
+                      캔버스에서 그리기
                     </button>
                   </div>
                 )}
@@ -1099,7 +1099,7 @@ export function LinearView() {
           </>
         ) : active && active.data.kind === 'group' ? (
           <>
-            <WorkspaceHeader kind="group" title={canvasNodeLabel(active)} subtitle="Group">
+            <WorkspaceHeader kind="group" title={canvasNodeLabel(active)} subtitle="그룹">
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
             <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
@@ -1119,14 +1119,14 @@ export function LinearView() {
                     </button>
                   ))}
                 {(document?.nodes ?? []).filter((node) => node.parentId === active.id).length === 0 ? (
-                  <p style={{ color: 'var(--bs-muted)' }}>Empty group.</p>
+                  <p style={{ color: 'var(--bs-muted)' }}>비어 있는 그룹입니다.</p>
                 ) : null}
               </div>
             </div>
           </>
         ) : active && active.data.kind === 'deck' ? (
           <>
-            <WorkspaceHeader kind="deck" title={canvasNodeLabel(active)} subtitle={`${active.data.memberOrder.length} cards`}>
+            <WorkspaceHeader kind="deck" title={canvasNodeLabel(active)} subtitle={`카드 ${active.data.memberOrder.length}개`}>
               <FocusAction onClick={() => focusOnCanvas(active.id)} />
             </WorkspaceHeader>
             <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
@@ -1141,20 +1141,20 @@ export function LinearView() {
                       style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
                       onClick={() => choose(memberId)}
                     >
-                      <span className="truncate">{index + 1}. {member ? canvasNodeLabel(member) : 'Missing card'}</span>
-                      <span className="text-[11px]" style={{ color: 'var(--bs-muted)' }}>{member ? TYPE_LABEL[member.type] : 'Missing'}</span>
+                      <span className="truncate">{index + 1}. {member ? canvasNodeLabel(member) : '없는 카드'}</span>
+                      <span className="text-[11px]" style={{ color: 'var(--bs-muted)' }}>{member ? TYPE_LABEL[member.type] : '없음'}</span>
                     </button>
                   );
                 })}
                 {active.data.memberOrder.length === 0 ? (
-                  <p style={{ color: 'var(--bs-muted)' }}>Empty deck.</p>
+                  <p style={{ color: 'var(--bs-muted)' }}>비어 있는 카드 묶음입니다.</p>
                 ) : null}
               </div>
             </div>
           </>
         ) : (
           <div className="flex flex-1 items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-            Select a node to read it here.
+            왼쪽에서 카드를 선택하면 여기에 표시됩니다.
           </div>
         )}
       </section>

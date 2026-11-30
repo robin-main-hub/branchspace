@@ -35,7 +35,7 @@ export function MultiSelectBar() {
           color: 'var(--bs-ink)',
         }}
         role="toolbar"
-        aria-label="Selection"
+        aria-label="선택"
       >
         <span
           className="mx-1 inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2"
@@ -43,25 +43,25 @@ export function MultiSelectBar() {
         >
           {selected.length}
         </span>
-        <BarButton label="Align top" onClick={() => void alignTop()}>
+        <BarButton label="위쪽 정렬" onClick={() => void alignTop()}>
           <AlignVerticalJustifyStart {...icon} />
         </BarButton>
-        <BarButton label="Distribute horizontally" disabled={!canDistribute} onClick={() => void distributeHorizontal()}>
+        <BarButton label="가로 간격 맞춤" disabled={!canDistribute} onClick={() => void distributeHorizontal()}>
           <AlignHorizontalSpaceBetween {...icon} />
         </BarButton>
-        <BarButton label="Distribute vertically" disabled={!canDistribute} onClick={() => void distributeVertical()}>
+        <BarButton label="세로 간격 맞춤" disabled={!canDistribute} onClick={() => void distributeVertical()}>
           <AlignVerticalSpaceBetween {...icon} />
         </BarButton>
-        <BarButton label="Group" onClick={() => void groupSelected()}>
+        <BarButton label="그룹 묶기" onClick={() => void groupSelected()}>
           <Group {...icon} />
         </BarButton>
-        <BarButton label="Deck" onClick={() => void stackSelected()}>
+        <BarButton label="카드 묶기" onClick={() => void stackSelected()}>
           <Layers {...icon} />
         </BarButton>
-        <BarButton label="Duplicate" onClick={() => void duplicateSelected()}>
+        <BarButton label="복제" onClick={() => void duplicateSelected()}>
           <Copy {...icon} />
         </BarButton>
-        <BarButton label="Delete" onClick={() => void deleteNodes(selected)}>
+        <BarButton label="삭제" onClick={() => void deleteNodes(selected)}>
           <Trash2 {...icon} />
         </BarButton>
       </div>
@@ -91,7 +91,7 @@ function BarButton({
       style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)' }}
     >
       {children}
-      <span className="hidden md:inline" style={{ color: 'var(--bs-ink)', fontSize: 12 }}>
+      <span className="hidden whitespace-nowrap md:inline" style={{ color: 'var(--bs-ink)', fontSize: 12 }}>
         {label}
       </span>
     </button>

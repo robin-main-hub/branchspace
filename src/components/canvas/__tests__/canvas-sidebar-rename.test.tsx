@@ -72,18 +72,18 @@ describe('CanvasSidebar board rename after Esc', () => {
     if (!nameButton) throw new Error('Missing board button');
 
     doubleClick(nameButton);
-    const editor = container.querySelector('input[aria-label="Rename Board A"]');
+    const editor = container.querySelector('input[aria-label="Board A 이름 변경"]');
     if (!(editor instanceof HTMLInputElement)) throw new Error('Missing rename editor');
     keyDown(editor, 'Escape');
     expect(renameBoard).not.toHaveBeenCalled();
-    expect(container.querySelector('input[aria-label="Rename Board A"]')).toBeNull();
+    expect(container.querySelector('input[aria-label="Board A 이름 변경"]')).toBeNull();
 
     const nameButtonAgain = [...container.querySelectorAll('button')].find(
       (button) => button.textContent?.trim() === 'Board A',
     );
     if (!nameButtonAgain) throw new Error('Missing board button after Esc');
     doubleClick(nameButtonAgain);
-    const retry = container.querySelector('input[aria-label="Rename Board A"]');
+    const retry = container.querySelector('input[aria-label="Board A 이름 변경"]');
     if (!(retry instanceof HTMLInputElement)) throw new Error('Missing retry editor');
     changeValue(retry, 'Board B');
     act(() => {

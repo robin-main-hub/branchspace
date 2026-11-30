@@ -38,34 +38,34 @@ function configureAi() {
   useSettingsStore.setState({config:{...originalConfig,defaultChatModel:{providerId:'test',modelId:'model'},providers:[{id:'test',kind:'openAi',displayName:'Test',enabled:true}]}});
 }
 it('copies immediately without AI, with honest brief confirmation',async () => {
-  await click('Copy Markdown');
+  await click('마크다운 복사');
   expect(copied).toHaveBeenCalledWith('# My Board\n\n## Findings\n\nOriginal finding\n');
-  expect(host.textContent).toContain('Copied Markdown');expect(api.editTextAi).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('마크다운 복사됨');expect(api.editTextAi).not.toHaveBeenCalled();
 });
 it('keeps export available when AI has no configured provider',async () => {
   await click('AI 요약 추가');expect(host.textContent).toContain('AI 모델을 설정하면');
-  await click('Copy Markdown');expect(copied).toHaveBeenCalledTimes(1);expect(api.editTextAi).not.toHaveBeenCalled();
+  await click('마크다운 복사');expect(copied).toHaveBeenCalledTimes(1);expect(api.editTextAi).not.toHaveBeenCalled();
 });
 it('downloads a Markdown file directly without AI',async () => {
   const create=vi.fn().mockReturnValue('blob:test');const revoke=vi.fn();
   vi.stubGlobal('URL', {createObjectURL:create,revokeObjectURL:revoke});
   let filename='';
   vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(function(this:HTMLAnchorElement){filename=this.download;});
-  await click('Export Markdown (.md)');
+  await click('마크다운 내보내기 (.md)');
   expect(filename).toBe('my-board.md');expect(create.mock.calls[0]?.[0]).toBeInstanceOf(Blob);expect(api.editTextAi).not.toHaveBeenCalled();
 });
 it('adds an optional streamed summary and discards it after board content changes',async () => {
   configureAi();
   vi.mocked(api.editTextAi).mockImplementation(async (_request,onEvent)=>{onEvent({type:'textDelta',text:'A concise finding.'});});
-  await click('AI 요약 추가');await click('Copy Markdown');
+  await click('AI 요약 추가');await click('마크다운 복사');
   expect(copied.mock.calls[0]?.[0]).toContain('## 핵심 요약\n\nA concise finding.');
   await act(async () => useBoardStore.setState({document:{...board,name:'Changed board'}}));
-  await click('Copy Markdown');expect(copied.mock.calls[1]?.[0]).not.toContain('핵심 요약');
+  await click('마크다운 복사');expect(copied.mock.calls[1]?.[0]).not.toContain('핵심 요약');
 });
 it('does not export partial failed summaries or block plain copying',async () => {
   configureAi();
   vi.mocked(api.editTextAi).mockImplementation(async (_request,onEvent)=>{onEvent({type:'textDelta',text:'Partial'});onEvent({type:'error',message:'Provider unavailable'});});
-  await click('AI 요약 추가');await click('Copy Markdown');
+  await click('AI 요약 추가');await click('마크다운 복사');
   expect(copied.mock.calls[0]?.[0]).not.toContain('Partial');expect(host.textContent).toContain('Markdown은 그대로 내보낼 수 있습니다.');
 });
 it('summarizes visible nested cards, but never hidden container contents',async () => {
@@ -75,8 +75,8 @@ it('summarizes visible nested cards, but never hidden container contents',async 
   await act(async () => useBoardStore.setState({document:nested}));
   vi.mocked(api.editTextAi).mockImplementation(async (_request,onEvent)=>{onEvent({type:'textDelta',text:'Nested summary'});});
   await click('AI 요약 추가');expect(api.editTextAi).toHaveBeenCalledTimes(1);
-  const hide=[...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Hide Card"]')].at(-1);
+  const hide=[...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Card 숨기기"]')].at(-1);
   if(!hide) throw new Error('Missing hide control');
   await act(async () => hide.click());
-  await click('Copy Markdown');expect(copied.mock.calls[0]?.[0]).not.toContain('Nested summary');
+  await click('마크다운 복사');expect(copied.mock.calls[0]?.[0]).not.toContain('Nested summary');
 });

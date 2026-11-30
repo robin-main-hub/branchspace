@@ -35,7 +35,7 @@ export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
   const relatedCount = getRelatedCandidates(pageId, document?.nodes ?? [], relevance, pageViews).filter((entry) => entry.alreadyPlacedNodeId === null).length;
 
   return (
-    <NodeShell id={id} selected={selected} title={title} hideDuplicate openLabel="Open" minWidth={260} minHeight={180}
+    <NodeShell id={id} selected={selected} title={title} hideDuplicate openLabel="열기" minWidth={260} minHeight={180}
       onOpen={open}
       onTitleChange={page ? (next) => {
         const state = useModulesStore.getState();

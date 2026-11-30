@@ -58,7 +58,7 @@ it('keeps the editor open and its draft dirty until save succeeds', async () => 
   let finish!: (result: { status: 'saved' }) => void;
   const save = vi.spyOn(useBoardStore.getState(), 'updateNoteMarkdownSafe').mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   const { note } = await openNote();
-  await act(async () => button('Close note editor').click());
+  await act(async () => button('노트 편집기 닫기').click());
   expect(useBoardStore.getState().activeNoteId).toBe(note.id);
   expect(save).toHaveBeenCalledTimes(1);
   await act(async () => { finish({ status: 'saved' }); });
@@ -70,10 +70,10 @@ it('preserves local draft and shows conflict choices after a rejected rebase', a
     .mockResolvedValueOnce({ status: 'conflict', remoteMarkdown: 'Remote text' })
     .mockResolvedValueOnce({ status: 'saved' });
   const { board, note } = await openNote();
-  await act(async () => button('Close note editor').click());
-  expect(host.textContent).toContain('This note changed remotely');
+  await act(async () => button('노트 편집기 닫기').click());
+  expect(host.textContent).toContain('편집 중인 내용이 있는 동안 이 노트가 다른 곳에서 변경되었습니다.');
   expect(editorMock.setContent).not.toHaveBeenCalled();
-  await act(async () => button('Keep mine').click());
+  await act(async () => button('내 편집 유지').click());
   expect(save).toHaveBeenLastCalledWith(board.id, note.id, 'Remote text', 'Unsaved local text');
 });
 
@@ -82,9 +82,9 @@ it('keeps failed saves dirty so closing retries the same local draft', async () 
     .mockRejectedValueOnce(new Error('Offline'))
     .mockResolvedValueOnce({ status: 'saved' });
   const { board, note } = await openNote();
-  await act(async () => button('Close note editor').click());
+  await act(async () => button('노트 편집기 닫기').click());
   expect(useBoardStore.getState().activeNoteId).toBe(note.id);
-  await act(async () => button('Close note editor').click());
+  await act(async () => button('노트 편집기 닫기').click());
   expect(save).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenLastCalledWith(board.id, note.id, expect.any(String), 'Unsaved local text');
   expect(useBoardStore.getState().activeNoteId).toBeNull();
@@ -96,7 +96,7 @@ it('saves edits made during an in-flight save before closing', async () => {
     .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
     .mockResolvedValueOnce({ status: 'saved' });
   const { board, note } = await openNote();
-  await act(async () => button('Close note editor').click());
+  await act(async () => button('노트 편집기 닫기').click());
   await act(async () => { editorMock.html = 'Newer draft'; editorMock.update(); });
   await act(async () => { finish({ status: 'saved' }); });
   expect(save).toHaveBeenLastCalledWith(board.id, note.id, 'Unsaved local text', 'Newer draft');

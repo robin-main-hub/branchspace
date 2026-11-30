@@ -181,14 +181,14 @@ function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; valu
     <div ref={rootRef} className="relative max-w-[280px]">
       <button
         type="button"
-        aria-label="Target board"
+        aria-label="대상 보드"
         aria-haspopup="listbox"
         aria-expanded={open}
         className="flex max-w-full items-center gap-1 truncate bg-transparent outline-none"
         style={{ color: 'var(--bs-secondary)' }}
         onClick={() => setOpen((next) => !next)}
       >
-        <span className="truncate">{current ? boardLabel(current) : 'New canvas'}</span>
+        <span className="truncate">{current ? boardLabel(current) : '새 캔버스'}</span>
         <ChevronDown strokeWidth={1.75} size={13} />
       </button>
       {open ? (
@@ -197,18 +197,18 @@ function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; valu
             <Search strokeWidth={1.75} size={13} style={{ color: 'var(--bs-muted)' }} />
             <input
               autoFocus
-              aria-label="Search boards"
+              aria-label="보드 검색"
               className="min-w-0 flex-1 bg-transparent py-1 outline-none"
-              placeholder="Search boards"
+              placeholder="보드 검색"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={onSearchKeyDown}
             />
           </div>
-          <ul role="listbox" aria-label="Boards" className="max-h-40 overflow-auto">
+          <ul role="listbox" aria-label="보드" className="max-h-40 overflow-auto">
             <li>
               <button type="button" role="option" aria-selected={value === 'new'} className="w-full rounded-lg px-2 py-1 text-left" style={{ background: value === 'new' || activeIndex === 0 ? 'var(--bs-well)' : 'transparent' }} onClick={() => choose('new')}>
-                New canvas
+                새 캔버스
               </button>
             </li>
             {filtered.map((board, index) => (
@@ -218,7 +218,7 @@ function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; valu
                 </button>
               </li>
             ))}
-            {filtered.length === 0 ? <li className="px-2 py-1" style={{ color: 'var(--bs-muted)' }}>No boards found.</li> : null}
+            {filtered.length === 0 ? <li className="px-2 py-1" style={{ color: 'var(--bs-muted)' }}>보드를 찾을 수 없습니다.</li> : null}
           </ul>
         </div>
       ) : null}
@@ -375,7 +375,7 @@ export function QuickWindowApp() {
           .map((turn) => api.chatCancel(turn.turnId)),
       );
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not cancel');
+      setError(reason instanceof Error ? reason.message : '취소하지 못했습니다');
     }
   }
 
@@ -435,7 +435,7 @@ export function QuickWindowApp() {
         // Quick captures board.
         const existing = await api.boardList();
         setBoards(existing);
-        const created = await api.boardCreate({ name: uniqueBoardName(safeName(body, 'Quick note'), undefined, existing) });
+        const created = await api.boardCreate({ name: uniqueBoardName(safeName(body, '빠른 메모'), undefined, existing) });
         const blank = await api.boardLoad(created.id);
         const noteId = newId('n');
         const savedBoard = await api.boardSave(
@@ -489,7 +489,7 @@ export function QuickWindowApp() {
       }
       return true;
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save the note');
+      setError(reason instanceof Error ? reason.message : '노트를 저장하지 못했습니다');
       return false;
     } finally {
       setBusy(false);
@@ -508,7 +508,7 @@ export function QuickWindowApp() {
     let seededNodeId: string | null = null;
     try {
       const model = chosenModel();
-      const boardId = await resolveBoard(safeName(prompt, 'Quick ask'));
+      const boardId = await resolveBoard(safeName(prompt, '빠른 질문'));
       setTarget(boardId);
       targetTouchedRef.current = true;
       const document = await api.boardLoad(boardId);
@@ -538,7 +538,7 @@ export function QuickWindowApp() {
           chatMode: 'chat',
           contextMode: 'isolated',
           isStreaming: true,
-          title: safeName(prompt, 'Quick ask'),
+          title: safeName(prompt, '빠른 질문'),
           providerId: model.providerId,
           modelId: model.modelId,
           messages: [user, assistant],
@@ -597,7 +597,7 @@ export function QuickWindowApp() {
         }
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'The answer stopped');
+      setError(reason instanceof Error ? reason.message : '응답이 중지되었습니다');
       // A failed stream must not leave the created/target chat node stuck on isStreaming.
       if (seededBoardId && seededNodeId) {
         const stuckBoardId = seededBoardId;
@@ -650,7 +650,7 @@ export function QuickWindowApp() {
       await api.approvalsResolve(approval.approvalId, decision, approval.inputSha256);
       setApprovals((current) => current.filter((item) => item.approvalId !== approval.approvalId));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not resolve approval');
+      setError(reason instanceof Error ? reason.message : '승인을 처리하지 못했습니다');
     }
   }
 
@@ -658,14 +658,14 @@ export function QuickWindowApp() {
     try {
       await navigator.clipboard.writeText(answer);
     } catch {
-      setError('Could not copy');
+      setError('복사하지 못했습니다');
     }
   }
 
   return (
     <main
       className="bs-quick-window flex flex-col"
-      aria-label="BranchSpace quick window"
+      aria-label="BranchSpace 빠른 창"
       style={{
         width: '100vw',
         height: '100vh',
@@ -698,8 +698,8 @@ export function QuickWindowApp() {
           <textarea
             ref={areaRef}
             value={text}
-            aria-label="Ask anything, or jot a note"
-            placeholder="Ask anything, or jot a note"
+            aria-label="질문하거나 메모를 입력하세요"
+            placeholder="질문하거나 메모를 입력하세요…"
             className="h-full w-full resize-none bg-transparent outline-none"
             style={{ color: 'var(--bs-ink)', fontSize: 16, lineHeight: '24px' }}
             onChange={(event) => setText(event.target.value)}
@@ -719,13 +719,13 @@ export function QuickWindowApp() {
           />
         ) : mode === 'saved' ? (
           <div className="flex h-full flex-col justify-center gap-2">
-            <p className="font-medium">Saved as a note</p>
-            <p style={{ color: 'var(--bs-muted)' }}>The note is on the target canvas.</p>
+            <p className="font-medium">노트로 저장됨</p>
+            <p style={{ color: 'var(--bs-muted)' }}>노트가 대상 캔버스에 저장되었습니다.</p>
           </div>
         ) : (
           <div className="flex h-full min-h-0 flex-col gap-2">
             {approvals.length > 0 ? (
-              <div className="flex max-h-16 flex-col gap-1 overflow-auto" aria-label="Tool approval">
+              <div className="flex max-h-16 flex-col gap-1 overflow-auto" aria-label="도구 승인">
                 {approvals.map((approval) => (
                   <div key={approval.approvalId} className="flex items-center gap-2" style={{ fontSize: 12 }}>
                     <span className="truncate font-medium">{approval.toolName}</span>
@@ -738,7 +738,7 @@ export function QuickWindowApp() {
                       style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
                       onClick={() => void decideApproval(approval, 'accept')}
                     >
-                      Allow
+                      승인
                     </button>
                     <button
                       type="button"
@@ -746,27 +746,27 @@ export function QuickWindowApp() {
                       style={{ border: '1px solid var(--bs-border)', color: 'var(--bs-secondary)' }}
                       onClick={() => void decideApproval(approval, 'decline')}
                     >
-                      Deny
+                      거절
                     </button>
                   </div>
                 ))}
               </div>
             ) : null}
             <div className="bs-prose min-h-0 flex-1 overflow-auto" aria-live="polite">
-              {answer ? <SafeMarkdown text={answer} /> : busy ? 'Writing...' : ''}
+              {answer ? <SafeMarkdown text={answer} /> : busy ? '작성 중…' : ''}
             </div>
           </div>
         )}
       </div>
       <div className="flex items-center justify-between gap-2">
         <select
-          aria-label="Model"
+          aria-label="모델"
           value={modelKey}
           className="max-w-[220px] truncate bg-transparent outline-none"
           style={{ color: 'var(--bs-secondary)' }}
           onChange={(event) => setModelKey(event.target.value)}
         >
-          <option value="auto">Auto</option>
+          <option value="auto">자동</option>
           {models.map((model) => (
             <option key={encode(model)} value={encode(model)}>
               {model.displayName}
@@ -789,7 +789,7 @@ export function QuickWindowApp() {
                   });
                 }}
               >
-                Save as note
+                노트로 저장
               </button>
               <button
                 type="button"
@@ -798,7 +798,7 @@ export function QuickWindowApp() {
                 disabled={text.trim().length === 0 || busy}
                 onClick={() => void ask()}
               >
-                Ask
+                질문
                 <ArrowUp {...icon} />
               </button>
             </>
@@ -813,7 +813,7 @@ export function QuickWindowApp() {
                   onClick={() => void copyAnswer()}
                 >
                   <Copy strokeWidth={1.75} size={14} />
-                  Copy
+                  복사
                 </button>
               ) : null}
               <button
@@ -826,18 +826,18 @@ export function QuickWindowApp() {
                   void api.quickOpenBoard(openTarget.boardId, openTarget.nodeId);
                 }}
               >
-                Open in canvas
+                캔버스에서 열기
               </button>
               <button type="button" className="inline-flex items-center gap-1 rounded-full px-2.5 py-1" style={{ background: 'var(--bs-well)' }} onClick={reset}>
                 <Plus strokeWidth={1.75} size={14} />
-                New
+                새로 만들기
               </button>
               {busy ? (
                 <button
                   type="button"
                   className="inline-flex h-8 w-8 items-center justify-center rounded-full"
                   style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
-                  aria-label="Stop"
+                  aria-label="중지"
                   onClick={() => void cancelActive()}
                 >
                   <Square strokeWidth={1.75} size={13} />

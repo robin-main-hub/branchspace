@@ -27,7 +27,8 @@ import { shouldClearStreamingForBoard, shouldClearStreamingOnFinish } from '../.
 
 const EMPTY_QUEUE: QueueItem[] = [];
 
-const PROMPTS = ['Summarize the connected context', 'List open questions', 'Draft the next step'];
+const PROMPTS = ['연결된 컨텍스트 요약하기', '미해결 질문 나열하기', '다음 단계 초안 작성하기'];
+const STOPPED_TEXT = '응답이 중지되었습니다.';
 
 type ChatData = Extract<NodeData, { kind: 'chat' }>;
 
@@ -446,7 +447,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       if (!isActive() || !readChat(nodeIdCaptured)) return;
       if (cancelled.current) {
         terminal = 'cancelled';
-        draft.text = draft.text.length > 0 ? draft.text : 'The response stopped.';
+        draft.text = draft.text.length > 0 ? draft.text : STOPPED_TEXT;
       } else if (imageError) {
         terminal = 'error';
         if (draft.images.length === 0) draft.text = imageError;
@@ -571,7 +572,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
     const chat = readChat(targetId);
     if (!chat) return;
     if (!chat.messages.some((message) => message.role === 'user')) {
-      if (!auto) useBoardStore.getState().pushToast('Send a message first', 'warning');
+      if (!auto) useBoardStore.getState().pushToast('먼저 메시지를 보내세요', 'warning');
       return;
     }
     titleBusyRef.current = true;
@@ -585,7 +586,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       });
     } catch (error) {
       if (token === titleTokenRef.current && mountedRef.current && !auto) {
-        useBoardStore.getState().pushToast(error instanceof Error ? error.message : 'Could not generate a title', 'warning');
+        useBoardStore.getState().pushToast(error instanceof Error ? error.message : '제목을 생성하지 못했습니다', 'warning');
       }
     } finally {
       if (token === titleTokenRef.current) {
@@ -630,7 +631,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
         if (assistant) {
           const text = active.draft.text.trim().length > 0 || active.draft.images.length > 0
             ? active.draft.text
-            : 'The response stopped.';
+            : STOPPED_TEXT;
           const partial = active.draft.text.trim().length > 0 || active.draft.images.length > 0;
           const finished = finishedChat(latest, { ...active.draft, text }, active.history, assistant.id);
           const messages = partial
@@ -684,7 +685,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
         {data.chatMode === 'image' ? (
           <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5" style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-border)' }}>
             <span className="truncate" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
-              Image: This chat makes images from what you write.
+              이미지: 입력한 내용으로 이미지를 만듭니다.
             </span>
             <button
               type="button"
@@ -692,19 +693,19 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 11 }}
               onClick={() => void updateNodeData(id, returnToRestingChat(data))}
             >
-              Return to chat
+              대화로 돌아가기
             </button>
           </div>
         ) : data.chatMode === 'agent' && !toolsSupported ? (
           <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5" role="status" style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-border)' }}>
             <span className="truncate" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
-              This model can&apos;t use tools
+              이 모델은 도구를 사용할 수 없습니다
             </span>
           </div>
         ) : data.chatMode !== 'agent' ? (
           <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5" style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-border)' }}>
             <span className="truncate" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
-              {data.chatMode === 'chat' ? 'Chat only — answers without tools' : 'Canvas agent — builds, connects, and updates nodes'}
+              {data.chatMode === 'chat' ? '일반 대화 — 도구 없이 답변합니다' : '캔버스 에이전트 — 노드를 만들고 연결하고 업데이트합니다'}
             </span>
             <button
               type="button"
@@ -712,13 +713,13 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 11 }}
               onClick={() => void updateNodeData(id, { ...data, chatMode: data.chatMode === 'chat' ? 'agent' : 'chat' })}
             >
-              {data.chatMode === 'chat' ? 'Turn tools on' : 'Return to chat'}
+              {data.chatMode === 'chat' ? '도구 켜기' : '대화로 돌아가기'}
             </button>
           </div>
         ) : null}
         {data.messages.length === 0 ? (
           <div className="flex flex-1 flex-col justify-center gap-2">
-            <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>Start a branch</p>
+            <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>분기 대화를 시작하세요</p>
             {PROMPTS.map((prompt) => (
               <button
                 key={prompt}
@@ -777,11 +778,11 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             <div className="min-w-0 flex-1">
               {attachmentNotices.map((notice) => (
                 <p key={`${notice.label}:${notice.reason}`} className="truncate" style={{ color: 'var(--bs-ink)', fontSize: 12 }}>
-                  <strong>{notice.label}</strong> was skipped: {notice.reason}
+                  <strong>{notice.label}</strong> 첨부를 건너뛰었습니다: {notice.reason}
                 </p>
               ))}
             </div>
-            <button type="button" className="nodrag nopan shrink-0" aria-label="Dismiss skipped attachment notice" onClick={() => setAttachmentNotices([])}>×</button>
+            <button type="button" className="nodrag nopan shrink-0" aria-label="건너뛴 첨부 알림 닫기" onClick={() => setAttachmentNotices([])}>×</button>
           </div>
         </div>
       ) : null}
@@ -821,13 +822,13 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
         <div className="flex items-center justify-end px-3 pt-2">
           <button
             type="button"
-            aria-label="Generate Title"
-            title={hasUserMessages ? (generatingTitle ? 'Generating title…' : 'Generate title') : 'Send a message first'}
+            aria-label="제목 생성"
+            title={hasUserMessages ? (generatingTitle ? '제목 생성 중…' : '제목 생성') : '먼저 메시지를 보내세요'}
             disabled={!hasUserMessages || generatingTitle}
             style={{ color: 'var(--bs-secondary)', fontSize: 12, opacity: !hasUserMessages || generatingTitle ? 0.5 : 1 }}
             onClick={() => void generateTitleNow(false, id)}
           >
-            {generatingTitle ? 'Generating title…' : 'Generate title'}
+            {generatingTitle ? '제목 생성 중…' : '제목 생성'}
           </button>
         </div>
         {chatContent}
@@ -842,13 +843,13 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       streaming={streaming}
       pendingApproval={pending}
       bottomHandle
-      title={data.title?.trim() || 'Chat'}
+      title={data.title?.trim() || 'AI 채팅'}
       menuItems={[
         {
-          label: 'Generate title',
+          label: '제목 생성',
           onClick: () => void generateTitleNow(false, id),
           disabled: !hasUserMessages || generatingTitle,
-          title: !hasUserMessages ? 'Send a message first' : generatingTitle ? 'Generating title…' : 'Generate title',
+          title: !hasUserMessages ? '먼저 메시지를 보내세요' : generatingTitle ? '제목 생성 중…' : '제목 생성',
         },
       ]}
       minWidth={420}
@@ -860,8 +861,8 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             <button
               type="button"
               className="inline-flex h-6 w-6 items-center justify-center"
-              aria-label="Generate Title"
-              title={hasUserMessages ? (generatingTitle ? 'Generating title…' : 'Generate title') : 'Send a message first'}
+              aria-label="제목 생성"
+              title={hasUserMessages ? (generatingTitle ? '제목 생성 중…' : '제목 생성') : '먼저 메시지를 보내세요'}
               disabled={!hasUserMessages || generatingTitle}
               style={{ color: 'var(--bs-secondary)', opacity: !hasUserMessages || generatingTitle ? 0.5 : 1 }}
               onClick={() => void generateTitleNow(false, id)}
@@ -872,7 +873,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
           <button
             type="button"
             className="inline-flex h-6 w-6 items-center justify-center"
-            aria-label="Branch right"
+            aria-label="오른쪽으로 분기"
             style={{ color: 'var(--bs-secondary)' }}
             onClick={() => void createBranch(id)}
           >
@@ -934,9 +935,9 @@ function finishedChat(latest: ChatData, draft: StreamDraft, history: ChatMessage
 }
 
 function stoppedText(streamed: string, error: unknown): string {
-  const message = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : 'The response stopped.';
+  const message = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : STOPPED_TEXT;
   if (streamed.trim().length === 0) return message;
-  if (message === 'The response stopped.') return streamed;
+  if (message === STOPPED_TEXT) return streamed;
   if (streamed.includes(message)) return streamed;
   return `${streamed.trimEnd()}\n\n${message}`;
 }
@@ -1064,5 +1065,5 @@ export function modelSupportsTools(groups: ModelGroup[], model: ModelConfig): bo
 
 function isDefaultTitle(title: string | undefined): boolean {
   const normalized = title?.trim() ?? '';
-  return normalized.length === 0 || normalized === 'Chat' || normalized === 'Untitled';
+  return normalized.length === 0 || normalized === 'Chat' || normalized === 'AI 채팅' || normalized === 'Untitled' || normalized === '제목 없음';
 }

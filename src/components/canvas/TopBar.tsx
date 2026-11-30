@@ -137,9 +137,9 @@ export function TopBar() {
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: 'var(--bs-secondary)' }}
-          aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+          aria-label={sidebarOpen ? '사이드바 닫기' : '사이드바 열기'}
           aria-pressed={sidebarOpen}
-          title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+          title={sidebarOpen ? '사이드바 닫기' : '사이드바 열기'}
           onClick={() => setSidebarOpen(!sidebarOpen)}
         >
           <PanelLeft {...icon} />
@@ -154,7 +154,7 @@ export function TopBar() {
           }}
         >
           <input
-            aria-label="Folder"
+            aria-label="폴더"
             value={folder}
             disabled={!document}
             onChange={(event) => {
@@ -163,7 +163,7 @@ export function TopBar() {
             }}
             onKeyDown={commitOnEnter}
             onBlur={commitOnBlur}
-            placeholder="Studio"
+            placeholder="폴더"
             className="w-20 min-w-0 truncate bg-transparent text-right font-normal outline-none"
             style={{ color: 'var(--bs-muted)' }}
           />
@@ -171,7 +171,7 @@ export function TopBar() {
             /
           </span>
           <input
-            aria-label="Board name"
+            aria-label="보드 이름"
             value={name}
             disabled={!document}
             onChange={(event) => {
@@ -184,7 +184,7 @@ export function TopBar() {
             style={{ color: 'var(--bs-ink)' }}
           />
           <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true">
-            Save
+            저장
           </button>
         </form>
       </div>
@@ -195,36 +195,36 @@ export function TopBar() {
           className="flex h-7 items-center rounded-full p-0.5"
           style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-border)' }}
           role="group"
-          aria-label="View mode"
+          aria-label="보기 방식"
         >
           {(['canvas', 'linear'] as const).map((mode) => (
             <button
               key={mode}
               type="button"
               aria-pressed={viewMode === mode}
-              className={`h-6 rounded-full px-3 text-xs capitalize transition-colors ${viewMode === mode ? 'font-medium text-[var(--bs-ink)]' : 'text-[var(--bs-muted)] hover:text-[var(--bs-ink)]'}`}
+              className={`h-6 whitespace-nowrap rounded-full px-3 text-xs transition-colors ${viewMode === mode ? 'font-medium text-[var(--bs-ink)]' : 'text-[var(--bs-muted)] hover:text-[var(--bs-ink)]'}`}
               style={{
                 background: viewMode === mode ? 'var(--bs-card)' : 'transparent',
                 boxShadow: viewMode === mode ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
               }}
               onClick={() => void setViewMode(mode)}
             >
-              {mode}
+              {mode === 'canvas' ? '캔버스' : '목록 보기'}
             </button>
           ))}
         </div>
 
-        <button type="button" aria-label="Undo" title={`Undo (${modifier}+Z)`} disabled={undoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void undo()}>
+        <button type="button" aria-label="실행 취소" title={`실행 취소 (${modifier}+Z)`} disabled={undoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void undo()}>
           <Undo2 {...icon} />
         </button>
-        <button type="button" aria-label="Redo" title={`Redo (Shift+${modifier}+Z)`} disabled={redoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void redo()}>
+        <button type="button" aria-label="다시 실행" title={`다시 실행 (Shift+${modifier}+Z)`} disabled={redoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void redo()}>
           <Redo2 {...icon} />
         </button>
         <button
           type="button"
-          aria-label="Replay history"
+          aria-label="작업 기록"
           aria-pressed={replayOpen}
-          title="Replay history"
+          title="작업 기록"
           className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: replayOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
           onClick={() => setReplayOpen(!replayOpen)}
@@ -233,9 +233,9 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          aria-label="Share"
+          aria-label="공유"
           aria-pressed={shareOpen}
-          title="Share"
+          title="공유"
           disabled={!document}
           className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: shareOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
@@ -245,9 +245,9 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          aria-label="Settings"
+          aria-label="설정"
           aria-pressed={settingsOpen}
-          title="Settings"
+          title="설정"
           className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: settingsOpen ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}
           onClick={() => setSettingsOpen(!settingsOpen)}
@@ -256,9 +256,9 @@ export function TopBar() {
         </button>
         <button
           type="button"
-          aria-label={noteOpen ? 'Close note drawer' : 'Open note drawer'}
+          aria-label={noteOpen ? '노트 편집기 닫기' : '노트 편집기 열기'}
           aria-pressed={noteOpen}
-          title={noteOpen ? 'Close note editor' : 'Create a note first'}
+          title={noteOpen ? '노트 편집기 닫기' : '먼저 노트를 만드세요'}
           disabled={!noteExists}
           className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: noteOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
@@ -272,13 +272,13 @@ export function TopBar() {
 }
 
 const SYNC_LABEL: Record<SyncConnectionState, string> = {
-  off: 'Off',
-  idle: 'Idle',
-  syncing: 'Syncing',
-  live: 'Live',
-  conflict: 'Conflict',
-  offline: 'Offline',
-  error: 'Error',
+  off: '사용 안 함',
+  idle: '대기',
+  syncing: '동기화 중',
+  live: '연결됨',
+  conflict: '충돌',
+  offline: '오프라인',
+  error: '오류',
 };
 
 function SyncPill({ state }: { state: SyncConnectionState }) {
@@ -290,7 +290,7 @@ function SyncPill({ state }: { state: SyncConnectionState }) {
       type="button"
       className="inline-flex h-7 items-center gap-1.5 rounded-full px-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
       style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
-      aria-label={`Sync status ${SYNC_LABEL[state]}`}
+      aria-label={`동기화 상태: ${SYNC_LABEL[state]}`}
       onClick={() => {
         if (state === 'offline' || state === 'error' || state === 'conflict') setSettingsOpen(true, 'syncShare');
         else void syncNow();

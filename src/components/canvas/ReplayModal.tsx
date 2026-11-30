@@ -8,6 +8,18 @@ import { canvasNodeLabel } from '../nodes/NodeShell';
 const icon = { strokeWidth: 1.75, size: 16 } as const;
 const SPEEDS = [1, 2, 4] as const;
 type Speed = (typeof SPEEDS)[number];
+const TYPE_LABEL: Record<BoardNode['type'], string> = {
+  chat: 'AI 채팅',
+  note: '노트',
+  page: '문서',
+  document: '첨부 파일',
+  image: '이미지',
+  webpage: '웹페이지',
+  mediaPost: '영상 · 미디어',
+  sketch: '스케치',
+  group: '그룹',
+  deck: '카드 묶음',
+};
 
 type Frame = { document: BoardDocument; label: string; at: number };
 
@@ -103,27 +115,27 @@ function upsertMessage(messages: ChatMessage[], message: ChatMessage): ChatMessa
 function eventLabel(event: HistoryEvent): string {
   switch (event.op) {
     case 'baseline':
-      return 'Baseline';
+      return '기준 상태';
     case 'nodeAdd':
-      return 'Node added';
+      return '카드 추가';
     case 'nodeRemove':
-      return 'Node removed';
+      return '카드 삭제';
     case 'nodeMove':
-      return 'Node moved';
+      return '카드 이동';
     case 'nodeResize':
-      return 'Node resized';
+      return '카드 크기 변경';
     case 'nodeUpdate':
-      return 'Node updated';
+      return '카드 수정';
     case 'messageAdd':
-      return 'Message added';
+      return '메시지 추가';
     case 'messageUpdate':
-      return 'Message updated';
+      return '메시지 수정';
     case 'messageRemove':
-      return 'Message removed';
+      return '메시지 삭제';
     case 'edgeAdd':
-      return 'Edge added';
+      return '연결선 추가';
     case 'edgeRemove':
-      return 'Edge removed';
+      return '연결선 삭제';
     default: {
       const exhaustive: never = event;
       return exhaustive;
@@ -133,7 +145,7 @@ function eventLabel(event: HistoryEvent): string {
 
 function framesFrom(entries: HistoryEntry[], fallback: BoardDocument | null): Frame[] {
   if (entries.length === 0 && fallback) {
-    return [{ document: clone(fallback), label: 'Current board', at: fallback.updatedAt }];
+    return [{ document: clone(fallback), label: '현재 보드', at: fallback.updatedAt }];
   }
   let current = blank(fallback ?? undefined);
   const frames: Frame[] = [];
@@ -161,7 +173,7 @@ function Stage({ frame }: { frame: BoardDocument }) {
   if (placed.length === 0) {
     return (
       <div className="flex h-full items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-        Empty canvas
+        빈 캔버스
       </div>
     );
   }
@@ -223,7 +235,7 @@ function Stage({ frame }: { frame: BoardDocument }) {
             {canvasNodeLabel(item.node)}
           </p>
           <p className="truncate" style={{ fontSize: 11, color: 'var(--bs-muted)' }}>
-            {item.node.type}
+            {TYPE_LABEL[item.node.type]}
           </p>
         </div>
       ))}
@@ -262,7 +274,7 @@ export function ReplayModal() {
       })
       .catch((reason: unknown) => {
         if (!alive) return;
-        setError(reason instanceof Error ? reason.message : 'Could not load history');
+        setError(reason instanceof Error ? reason.message : '기록을 불러오지 못했습니다');
         setFrames([]);
         setLoading(false);
       });
@@ -308,7 +320,7 @@ export function ReplayModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Replay history"
+        aria-label="작업 기록"
         className="flex w-[860px] max-w-full flex-col overflow-hidden"
         style={{
           height: 560,
@@ -323,15 +335,15 @@ export function ReplayModal() {
       >
         <header className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
           <div>
-            <h2 className="text-sm font-medium">Replay</h2>
+            <h2 className="text-sm font-medium">작업 기록</h2>
             <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-              {frame ? `${frame.label} · ${new Date(frame.at).toLocaleString()}` : 'Board history'}
+              {frame ? `${frame.label} · ${new Date(frame.at).toLocaleString()}` : '보드 기록'}
             </p>
           </div>
           <button
             type="button"
             className="inline-flex h-8 w-8 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-            aria-label="Close replay"
+            aria-label="작업 기록 닫기"
             onClick={() => setReplayOpen(false)}
           >
             <X {...icon} />
@@ -340,7 +352,7 @@ export function ReplayModal() {
         <div className="min-h-0 flex-1" style={{ borderBottom: '1px solid var(--bs-border)' }}>
           {loading ? (
             <div className="flex h-full items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-              Loading history
+              기록 불러오는 중
             </div>
           ) : error ? (
             <div className="flex h-full items-center justify-center px-6 text-center" style={{ color: 'var(--bs-secondary)' }}>
@@ -350,7 +362,7 @@ export function ReplayModal() {
             <Stage frame={frame.document} />
           ) : (
             <div className="flex h-full items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-              No history yet
+              아직 기록이 없습니다
             </div>
           )}
         </div>
@@ -358,7 +370,7 @@ export function ReplayModal() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              aria-label="Previous step"
+              aria-label="이전 단계"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg"
               style={{ border: '1px solid var(--bs-border)' }}
               disabled={frames.length === 0}
@@ -373,7 +385,7 @@ export function ReplayModal() {
               type="button"
               className="inline-flex h-8 items-center gap-1.5 rounded-full px-3"
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
-              aria-label={playing ? 'Pause' : 'Play'}
+              aria-label={playing ? '일시정지' : '재생'}
               disabled={frames.length === 0}
               onClick={() => {
                 if (playing) {
@@ -385,11 +397,11 @@ export function ReplayModal() {
               }}
             >
               {playing ? <Pause {...icon} /> : <Play {...icon} />}
-              {playing ? 'Pause' : 'Play'}
+              {playing ? '일시정지' : '재생'}
             </button>
             <button
               type="button"
-              aria-label="Next step"
+              aria-label="다음 단계"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg"
               style={{ border: '1px solid var(--bs-border)' }}
               disabled={frames.length === 0}
@@ -400,7 +412,7 @@ export function ReplayModal() {
             >
               <SkipForward {...icon} />
             </button>
-            <div className="flex items-center rounded-full p-0.5" style={{ background: 'var(--bs-well)' }} role="group" aria-label="Playback speed">
+            <div className="flex items-center rounded-full p-0.5" style={{ background: 'var(--bs-well)' }} role="group" aria-label="재생 속도">
               {SPEEDS.map((value) => (
                 <button
                   key={value}
@@ -422,7 +434,7 @@ export function ReplayModal() {
             </span>
           </div>
           <input
-            aria-label="Timeline"
+            aria-label="타임라인"
             type="range"
             min={0}
             max={Math.max(0, frames.length - 1)}

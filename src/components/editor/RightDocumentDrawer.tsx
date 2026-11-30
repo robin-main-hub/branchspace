@@ -125,14 +125,14 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
         heading: { levels: [1, 2, 3] },
         link: { openOnClick: false, protocols: ['node', 'page'] },
       }),
-      Placeholder.configure({ placeholder: 'Start writing...' }),
+      Placeholder.configure({ placeholder: '작성을 시작하세요…' }),
     ],
     content: markdownToHtml(seeded.current),
     shouldRerenderOnTransaction: true,
     editorProps: {
       attributes: {
         class: 'bs-prose',
-        'aria-label': 'Note document',
+        'aria-label': '노트 문서',
       },
     },
     onUpdate: ({ editor: instance }) => {
@@ -243,7 +243,7 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
   return (
     <aside
       className="bs-editor"
-      aria-label="Note editor"
+      aria-label="노트 편집기"
       style={{
         position: 'fixed',
         right: 12,
@@ -270,47 +270,47 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
         className="flex items-center gap-0.5 px-2 py-2"
         style={{ borderBottom: '1px solid var(--bs-border)' }}
         role="toolbar"
-        aria-label="Formatting"
+        aria-label="서식"
       >
         <HeadingButtons editor={editor} />
         <Divider />
-        <ToolbarButton label="Bold" pressed={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
+        <ToolbarButton label="굵게" pressed={editor.isActive('bold')} onClick={() => editor.chain().focus().toggleBold().run()}>
           <Bold {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Italic" pressed={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
+        <ToolbarButton label="기울임" pressed={editor.isActive('italic')} onClick={() => editor.chain().focus().toggleItalic().run()}>
           <Italic {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Strike" pressed={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
+        <ToolbarButton label="취소선" pressed={editor.isActive('strike')} onClick={() => editor.chain().focus().toggleStrike().run()}>
           <Strikethrough {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Code" pressed={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
+        <ToolbarButton label="코드" pressed={editor.isActive('code')} onClick={() => editor.chain().focus().toggleCode().run()}>
           <Code {...icon} />
         </ToolbarButton>
         <Divider />
-        <ToolbarButton label="Bullet list" pressed={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
+        <ToolbarButton label="글머리 기호 목록" pressed={editor.isActive('bulletList')} onClick={() => editor.chain().focus().toggleBulletList().run()}>
           <List {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Ordered list" pressed={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
+        <ToolbarButton label="번호 매기기 목록" pressed={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
           <ListOrdered {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="To-do list" pressed={lineHasTodo(editor)} onClick={() => toggleTodo(editor)}>
+        <ToolbarButton label="할 일 목록" pressed={lineHasTodo(editor)} onClick={() => toggleTodo(editor)}>
           <ListTodo {...icon} />
         </ToolbarButton>
         <Divider />
-        <ToolbarButton label="Blockquote" pressed={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
+        <ToolbarButton label="인용" pressed={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
           <Quote {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Code block" pressed={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()}>
+        <ToolbarButton label="코드 블록" pressed={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()}>
           <SquareCode {...icon} />
         </ToolbarButton>
-        <ToolbarButton label="Divider" pressed={false} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
+        <ToolbarButton label="구분선" pressed={false} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
           <Minus {...icon} />
         </ToolbarButton>
         <button
           type="button"
           className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md"
           style={{ color: 'var(--bs-secondary)' }}
-          aria-label="Close note editor"
+          aria-label="노트 편집기 닫기"
           onClick={close}
         >
           <X {...icon} />
@@ -319,11 +319,11 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
       <div className="min-h-0 flex-1 overflow-auto px-5 py-4">
         {conflict ? (
           <div className="mb-3 rounded-xl p-3" style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-running)' }} role="alert">
-            <p className="mb-2 text-xs" style={{ color: 'var(--bs-running)' }}>{closeWarning ? '미저장 충돌이 있어요 — Keep mine / Load remote / Copy mine 중 선택하거나 "충돌 무시하고 닫기"를 눌러주세요' : 'This note changed remotely while you have unsaved edits.'}</p>
+            <p className="mb-2 text-xs" style={{ color: 'var(--bs-running)' }}>{closeWarning ? '미저장 충돌이 있습니다. “내 편집 유지”, “원격 불러오기”, “내 편집 복사” 중 선택하거나 “충돌 무시하고 닫기”를 눌러주세요.' : '편집 중인 내용이 있는 동안 이 노트가 다른 곳에서 변경되었습니다.'}</p>
             <div className="flex flex-wrap gap-1.5">
-              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void keepMine().catch(reportModuleError)}>Keep mine</button>
-              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ border: '1px solid var(--bs-border)' }} onClick={() => loadRemote()}>Load remote</button>
-              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ border: '1px solid var(--bs-border)' }} onClick={() => void copyMineAndLoadRemote().catch(reportModuleError)}>Copy mine &amp; load remote</button>
+              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void keepMine().catch(reportModuleError)}>내 편집 유지</button>
+              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ border: '1px solid var(--bs-border)' }} onClick={() => loadRemote()}>원격 불러오기</button>
+              <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ border: '1px solid var(--bs-border)' }} onClick={() => void copyMineAndLoadRemote().catch(reportModuleError)}>내 편집 복사 후 원격 불러오기</button>
               {closeWarning ? <button type="button" className="rounded-lg px-2 py-1 text-xs" style={{ border: '1px solid var(--bs-running)' }} onClick={() => setActiveNoteId(null)}>충돌 무시하고 닫기</button> : null}
             </div>
           </div>
@@ -339,13 +339,13 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
 function HeadingButtons({ editor }: { editor: Editor }) {
   return (
     <>
-      <ToolbarButton label="Heading 1" pressed={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
+      <ToolbarButton label="제목 1" pressed={editor.isActive('heading', { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
         <Heading1 {...icon} />
       </ToolbarButton>
-      <ToolbarButton label="Heading 2" pressed={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
+      <ToolbarButton label="제목 2" pressed={editor.isActive('heading', { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
         <Heading2 {...icon} />
       </ToolbarButton>
-      <ToolbarButton label="Heading 3" pressed={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
+      <ToolbarButton label="제목 3" pressed={editor.isActive('heading', { level: 3 })} onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}>
         <Heading3 {...icon} />
       </ToolbarButton>
     </>
@@ -406,7 +406,7 @@ function DocumentBacklinks({ uri }: { uri: string }) {
   const pages = useModulesStore((state) => state.pageViews);
   const sources: LinkSource[] = (board?.nodes ?? []).map((node) => ({
     kind: 'node', id: node.id,
-    title: node.data.kind === 'page' ? pages[node.data.pageId]?.title ?? node.data.title ?? '문서' : node.data.kind === 'chat' ? node.data.title ?? '대화' : node.data.kind === 'document' ? node.data.meta.displayName : node.data.kind === 'note' ? node.data.markdown.split('\n')[0] ?? '노트' : node.type,
+    title: node.data.kind === 'page' ? pages[node.data.pageId]?.title ?? node.data.title ?? '문서' : node.data.kind === 'chat' ? node.data.title ?? 'AI 채팅' : node.data.kind === 'document' ? node.data.meta.displayName || '첨부 파일' : node.data.kind === 'note' ? node.data.markdown.split('\n')[0] ?? '노트' : node.data.kind === 'image' ? '이미지' : node.data.kind === 'sketch' ? '스케치' : node.data.kind === 'webpage' ? '웹페이지' : node.data.kind === 'mediaPost' ? '영상 · 미디어' : node.data.kind === 'group' ? '그룹' : node.data.kind === 'deck' ? '카드 묶음' : '노드',
     text: node.data.kind === 'page' ? pages[node.data.pageId]?.markdown ?? '' : node.data.kind === 'note' ? node.data.markdown : node.data.kind === 'document' ? node.data.text ?? '' : node.data.kind === 'chat' ? node.data.messages.flatMap((message) => message.parts.flatMap((part) => part.kind === 'text' ? [part.text] : [])).join('\n') : '',
   }));
   for (const value of Object.values(pages)) sources.push({ kind: 'page', id: value.pageId, title: value.title, text: value.markdown });
@@ -458,12 +458,12 @@ function PageEditor({ page }: { page: PageView }) {
     window.addEventListener('branchspace:close-document', onClose);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('branchspace:close-document', onClose); };
   }, []);
-  return <aside aria-label="Page editor" className="fixed bottom-3 right-3 top-14 z-[35] flex flex-col overflow-hidden rounded-2xl" style={{ width: mode === 'drawer' ? 460 : mode === 'half' ? '50vw' : '92vw', maxWidth: 'calc(100vw - 24px)', background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', boxShadow: 'var(--bs-node-shadow)' }}>
-    <div className="flex flex-wrap gap-3 p-3 text-xs"><DrawerWidthButton /><button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>기록</button><button type="button" disabled={saving || !dirty || conflict} onClick={() => void save().catch(reportModuleError)}>저장</button><button type="button" className="ml-auto" aria-label="Close page editor" onClick={close}><X size={16} /></button></div>
-    {warning || conflict ? <div role="alert" className="mx-3 rounded-lg p-2 text-xs" style={{ background: 'var(--bs-well)' }}><p>{conflict ? '미저장 충돌이 있어요 — Keep mine / Load remote / Copy mine 중 선택하거나 "충돌 무시하고 닫기"를 눌러주세요' : '미저장 변경이 있어요. 저장하거나 변경을 버리고 닫아주세요.'}</p><div className="mt-2 flex flex-wrap gap-3">
-      <button type="button" disabled={saving} onClick={() => { setSaving(true); void useModulesStore.getState().savePage(page.pageId, draft, page.revision, title).then(() => setWarning(false)).catch(reportModuleError).finally(() => setSaving(false)); }}>Keep mine</button>
-      <button type="button" disabled={saving} onClick={discard}>Load remote</button>
-      <button type="button" disabled={saving} onClick={() => void copyText(draft).then(discard).catch(reportModuleError)}>Copy mine</button>
+  return <aside aria-label="문서 편집기" className="fixed bottom-3 right-3 top-14 z-[35] flex flex-col overflow-hidden rounded-2xl" style={{ width: mode === 'drawer' ? 460 : mode === 'half' ? '50vw' : '92vw', maxWidth: 'calc(100vw - 24px)', background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', boxShadow: 'var(--bs-node-shadow)' }}>
+    <div className="flex flex-wrap gap-3 p-3 text-xs"><DrawerWidthButton /><button type="button" aria-expanded={history} onClick={() => setHistory(!history)}>기록</button><button type="button" disabled={saving || !dirty || conflict} onClick={() => void save().catch(reportModuleError)}>저장</button><button type="button" className="ml-auto" aria-label="문서 편집기 닫기" onClick={close}><X size={16} /></button></div>
+    {warning || conflict ? <div role="alert" className="mx-3 rounded-lg p-2 text-xs" style={{ background: 'var(--bs-well)' }}><p>{conflict ? '미저장 충돌이 있습니다. “내 편집 유지”, “원격 불러오기”, “내 편집 복사” 중 선택하거나 “충돌 무시하고 닫기”를 눌러주세요.' : '미저장 변경이 있어요. 저장하거나 변경을 버리고 닫아주세요.'}</p><div className="mt-2 flex flex-wrap gap-3">
+      <button type="button" disabled={saving} onClick={() => { setSaving(true); void useModulesStore.getState().savePage(page.pageId, draft, page.revision, title).then(() => setWarning(false)).catch(reportModuleError).finally(() => setSaving(false)); }}>내 편집 유지</button>
+      <button type="button" disabled={saving} onClick={discard}>원격 불러오기</button>
+      <button type="button" disabled={saving} onClick={() => void copyText(draft).then(discard).catch(reportModuleError)}>내 편집 복사</button>
       <button type="button" disabled={saving} onClick={() => { discard(); void useModulesStore.getState().openPage(null); }}>{conflict ? '충돌 무시하고 닫기' : '변경을 버리고 닫기'}</button>
     </div></div> : null}
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2">

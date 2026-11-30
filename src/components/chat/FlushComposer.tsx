@@ -33,10 +33,10 @@ const EMPTY_NODES: BoardNode[] = [];
 const EMPTY_EDGES: BoardEdge[] = [];
 
 const MODES: Array<{ id: ChatMode; label: string; icon: typeof MessageSquare }> = [
-  { id: 'chat', label: 'Chat', icon: MessageSquare },
-  { id: 'agent', label: 'Agent', icon: Bot },
-  { id: 'image', label: 'Image', icon: ImageIcon },
-  { id: 'orchestrator', label: 'Canvas Agent', icon: Layers },
+  { id: 'chat', label: '일반 대화', icon: MessageSquare },
+  { id: 'agent', label: '에이전트', icon: Bot },
+  { id: 'image', label: '이미지', icon: ImageIcon },
+  { id: 'orchestrator', label: '캔버스 에이전트', icon: Layers },
 ];
 
 export const IMAGE_RATIOS = ['1:1', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16'] as const;
@@ -406,7 +406,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
         dictationSessionRef.current = null;
         cleanupDictation();
         if (!aliveRef.current) return;
-        setDictationError('Dictation stopped unexpectedly.');
+        setDictationError('음성 입력이 예기치 않게 중지되었습니다.');
         setRecording(false);
       };
       recorder.onstop = () => {
@@ -443,7 +443,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
       dictationSessionRef.current = null;
       if (!aliveRef.current) return;
       setRecording(false);
-      setDictationError('Microphone access was denied.');
+      setDictationError('마이크 접근이 거부되었습니다.');
     }
   }
 
@@ -527,7 +527,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
       setDraft((current) => `${current}${current.length > 0 && !current.endsWith(' ') ? ' ' : ''}${text}`);
     } catch (error) {
       if (token !== transcribeTokenRef.current || !aliveRef.current || capturedNode !== nodeId) return;
-      setDictationError(error instanceof Error ? error.message : 'Could not transcribe audio.');
+      setDictationError(error instanceof Error ? error.message : '오디오를 변환하지 못했습니다.');
     }
   }
 
@@ -540,7 +540,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
       if (!grant) return;
       patch((chat) => ({ ...chat, workspaceGrant: grant.grant }));
     } catch (error) {
-      useBoardStore.getState().pushToast(error instanceof Error ? error.message : 'Could not open a workspace folder', 'warning');
+      useBoardStore.getState().pushToast(error instanceof Error ? error.message : '작업 폴더를 열지 못했습니다', 'warning');
     } finally {
       pickDirectoryLockRef.current = false;
       setPickingDirectory(false);
@@ -615,8 +615,8 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           ref={areaRef}
           value={draft}
           rows={1}
-          placeholder={isImageMode ? 'Describe the image you want' : data.messages.length > 0 ? 'Ask a follow up…' : 'Message, @ to mention, / for skills'}
-          aria-label="Message"
+          placeholder={isImageMode ? '원하는 이미지를 설명하세요' : data.messages.length > 0 ? '후속 메시지를 입력하세요…' : '메시지를 입력하세요… @로 멘션, /로 스킬'}
+          aria-label="메시지"
           className="nowheel nodrag nopan w-full resize-none bg-transparent outline-none"
           style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 15, lineHeight: '22px', minHeight: 24, maxHeight: 160 }}
           onChange={(event) => { setDraft(event.target.value); grow(event.target); }}
@@ -629,13 +629,13 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
       {recording || transcribing || dictationError ? (
         <div role="status" className="mx-3 mt-2 flex items-center gap-2 rounded-xl px-2.5 py-1.5" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', fontSize: 12 }}>
           <span className="min-w-0 flex-1 truncate" style={{ color: dictationError ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}>
-            {dictationError || (transcribing ? 'Transcribing…' : 'Listening…')}
+            {dictationError || (transcribing ? '변환 중…' : '듣는 중…')}
           </span>
           <button type="button" className="rounded-full px-2 py-0.5" style={{ color: 'var(--bs-secondary)', border: '1px solid var(--bs-border)' }} onClick={cancelDictation}>
-            Cancel
+            취소
           </button>
           <button type="button" className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} disabled={transcribing} onClick={finishDictation}>
-            Transcribe
+            자막 추출
           </button>
           <span aria-hidden style={{ color: 'var(--bs-muted)', fontSize: 11 }}>Esc / Enter</span>
         </div>
@@ -660,7 +660,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           <button
             type="button"
             className="bs-icon-chip inline-flex h-7 w-7 items-center justify-center"
-            aria-label="Tools and options"
+            aria-label="도구 및 옵션"
             aria-expanded={menuOpen}
             style={{ color: 'var(--bs-ink)' }}
             onClick={() => setMenuOpen((current) => !current)}
@@ -668,38 +668,38 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
             <Plus {...icon} />
           </button>
           {menuOpen ? (
-            <div role="menu" aria-label="Composer options" onWheel={(event) => event.stopPropagation()} className="nowheel nopan nodrag overscroll-contain absolute bottom-full left-0 z-30 mb-1 max-h-80 w-72 overflow-y-auto p-2" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}>
-              <MenuLabel icon={<Layers {...icon} size={14} />}>Mode</MenuLabel>
+            <div role="menu" aria-label="작성기 옵션" onWheel={(event) => event.stopPropagation()} className="nowheel nopan nodrag overscroll-contain absolute bottom-full left-0 z-30 mb-1 max-h-80 w-72 overflow-y-auto p-2" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}>
+              <MenuLabel icon={<Layers {...icon} size={14} />}>모드</MenuLabel>
               {MODES.map((mode) => (
                 <CheckRow key={mode.id} label={mode.label} checked={data.chatMode === mode.id} onClick={() => changeChatMode(mode.id)} icon={<mode.icon {...icon} size={14} />} />
               ))}
-              <MenuLabel icon={<Box {...icon} size={14} />}>Context scope</MenuLabel>
-              <CheckRow label="Summarized" disabled={streaming} checked={data.contextMode === 'smart'} onClick={() => patch((chat) => ({ ...chat, contextMode: 'smart' }))} />
-              <CheckRow label="Isolated" disabled={streaming} checked={data.contextMode === 'isolated'} onClick={() => patch((chat) => ({ ...chat, contextMode: 'isolated' }))} />
-              <MenuLabel icon={<Wrench {...icon} size={14} />}>Tools</MenuLabel>
-              <CheckRow label="Web Search" checked={activeTools.has('webSearch')} onClick={() => toggleTool('webSearch')} icon={<Globe {...icon} size={14} />} />
-              <CheckRow label="Image Gen" checked={activeTools.has('imageGen')} onClick={() => toggleTool('imageGen')} icon={<ImageIcon {...icon} size={14} />} />
-              <CheckRow label="Code Exec" checked={activeTools.has('codeExec')} onClick={() => toggleTool('codeExec')} icon={<Code {...icon} size={14} />} />
-              <MenuLabel icon={<UserRound {...icon} size={14} />}>Connectors</MenuLabel>
-              {servers.filter((server) => server.enabled).length === 0 ? <EmptyRow>No connectors</EmptyRow> : null}
+              <MenuLabel icon={<Box {...icon} size={14} />}>컨텍스트 범위</MenuLabel>
+              <CheckRow label="요약" disabled={streaming} checked={data.contextMode === 'smart'} onClick={() => patch((chat) => ({ ...chat, contextMode: 'smart' }))} />
+              <CheckRow label="분리" disabled={streaming} checked={data.contextMode === 'isolated'} onClick={() => patch((chat) => ({ ...chat, contextMode: 'isolated' }))} />
+              <MenuLabel icon={<Wrench {...icon} size={14} />}>도구</MenuLabel>
+              <CheckRow label="웹 검색" checked={activeTools.has('webSearch')} onClick={() => toggleTool('webSearch')} icon={<Globe {...icon} size={14} />} />
+              <CheckRow label="이미지 생성" checked={activeTools.has('imageGen')} onClick={() => toggleTool('imageGen')} icon={<ImageIcon {...icon} size={14} />} />
+              <CheckRow label="코드 실행" checked={activeTools.has('codeExec')} onClick={() => toggleTool('codeExec')} icon={<Code {...icon} size={14} />} />
+              <MenuLabel icon={<UserRound {...icon} size={14} />}>연동 도구</MenuLabel>
+              {servers.filter((server) => server.enabled).length === 0 ? <EmptyRow>연결된 도구 없음</EmptyRow> : null}
               {servers
                 .filter((server) => server.enabled)
                 .map((server) => (
                   <CheckRow key={server.id} label={server.name} checked={!disabledConnectors.has(server.id)} onClick={() => toggleConnector(server.id)} />
                 ))}
-              <MenuLabel icon={<UserRound {...icon} size={14} />}>Personas</MenuLabel>
-              <CheckRow label="No personality" checked={!personaId} onClick={() => patch((chat) => {
+              <MenuLabel icon={<UserRound {...icon} size={14} />}>페르소나</MenuLabel>
+              <CheckRow label="페르소나 없음" checked={!personaId} onClick={() => patch((chat) => {
                 const next: ChatData & ChatNodeExtras = { ...chat };
                 delete next.personaId;
                 return next;
               })} />
-              {personas.length === 0 ? <EmptyRow>No personas</EmptyRow> : null}
+              {personas.length === 0 ? <EmptyRow>저장된 페르소나 없음</EmptyRow> : null}
               {personas.map((persona) => (
                 <CheckRow key={persona.id} label={persona.name} checked={personaId === persona.id} onClick={() => choosePersona(persona.id)} />
               ))}
               <button type="button" className="bs-btn-subtle mt-1 flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left" style={{ color: 'var(--bs-ink)', fontSize: 13 }} disabled={pickingDirectory} onClick={() => void pickWorkspace()}>
                 <FolderOpen {...icon} size={14} />
-                {data.workspaceGrant ? 'Workspace folder linked' : 'Workspace folder'}
+                {data.workspaceGrant ? '작업 폴더 연결됨' : '작업 폴더'}
               </button>
             </div>
           ) : null}
@@ -708,28 +708,28 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           <button
             type="button"
             className="inline-flex h-7 items-center rounded-full px-2"
-            aria-label={`${incomingCount} incoming context, ${data.contextMode === 'smart' ? 'Summarized context' : 'Isolated context'}`}
+            aria-label={`들어오는 컨텍스트 ${incomingCount}개, ${data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}`}
             aria-pressed={data.contextMode === 'isolated'}
             disabled={streaming}
-            title={streaming ? 'Wait for the response to finish' : data.contextMode === 'smart' ? 'Summarized context' : 'Isolated context'}
+            title={streaming ? '응답이 끝날 때까지 기다려 주세요' : data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}
             style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 11, border: '1px solid var(--bs-border)', opacity: streaming ? 0.6 : 1 }}
             onClick={() => patch((chat) => ({ ...chat, contextMode: chat.contextMode === 'smart' ? 'isolated' : 'smart' }))}
           >
-            <span>{incomingCount} incoming</span>
-            <span aria-hidden style={{ color: 'var(--bs-muted)', marginLeft: 4 }}>{data.contextMode === 'smart' ? 'Summarized context' : 'Isolated context'}</span>
+            <span>{incomingCount}개 연결</span>
+            <span aria-hidden style={{ color: 'var(--bs-muted)', marginLeft: 4 }}>{data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}</span>
           </button>
         </span>
         {(activeTools.has('webSearch') || activeTools.has('imageGen') || activeTools.has('codeExec')) ? (
           <div className="flex items-center gap-1">
-            {activeTools.has('webSearch') ? <ToolPill label="Web Search" onTurnOff={() => toggleTool('webSearch')} /> : null}
-            {activeTools.has('imageGen') ? <ToolPill label="Image Gen" onTurnOff={() => toggleTool('imageGen')} /> : null}
-            {activeTools.has('codeExec') ? <ToolPill label="Code Exec" onTurnOff={() => toggleTool('codeExec')} /> : null}
+            {activeTools.has('webSearch') ? <ToolPill label="웹 검색" onTurnOff={() => toggleTool('webSearch')} /> : null}
+            {activeTools.has('imageGen') ? <ToolPill label="이미지 생성" onTurnOff={() => toggleTool('imageGen')} /> : null}
+            {activeTools.has('codeExec') ? <ToolPill label="코드 실행" onTurnOff={() => toggleTool('codeExec')} /> : null}
           </div>
         ) : null}
         <button
           type="button"
           className="bs-icon-chip inline-flex h-7 w-7 items-center justify-center"
-          aria-label={recording ? 'Stop dictation' : 'Voice dictation'}
+          aria-label={recording ? '음성 입력 중지' : '음성 입력'}
           aria-pressed={recording}
           style={{ color: recording ? 'var(--bs-cta-text)' : 'var(--bs-secondary)', background: recording ? 'var(--bs-cta)' : 'transparent' }}
           onClick={() => void toggleMic()}
@@ -740,11 +740,11 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           type="button"
           className="bs-send-button ml-auto inline-flex items-center justify-center gap-1.5"
           style={{ background: streaming ? 'var(--bs-well)' : 'var(--bs-cta)', color: streaming ? 'var(--bs-ink)' : 'var(--bs-cta-text)', border: streaming ? '1px solid var(--bs-border)' : '1px solid transparent' }}
-          aria-label={streaming ? 'Stop' : 'Send'}
+          aria-label={streaming ? '중지' : '전송'}
           onClick={() => { if (streaming) onStop(); else submit(); }}
         >
           {streaming ? <Square {...icon} size={14} /> : <ArrowUp {...icon} size={14} />}
-          <span className="bs-send-caption">{streaming ? 'Stop' : 'Send'}</span>
+          <span className="bs-send-caption">{streaming ? '중지' : '전송'}</span>
           {streaming ? null : <span aria-hidden className="hidden bs-send-caption opacity-70 sm:inline">{isMacPlatform() ? '⌘↩' : 'Ctrl↩'}</span>}
         </button>
       </div>
@@ -871,16 +871,16 @@ function ImageModelPicker({
         style={{ color: 'var(--bs-ink)', fontSize: 12 }}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label="Image model"
+        aria-label="이미지 모델"
         onClick={onToggle}
       >
         <ProviderMark kind={selected?.kind ?? 'fal'} />
-        <span className="truncate">{selected?.displayName ?? 'No image model'}</span>
+        <span className="truncate">{selected?.displayName ?? '연결된 이미지 모델 없음'}</span>
         <ChevronDown {...icon} size={14} color="var(--bs-muted)" />
       </button>
       {open ? (
-        <div role="listbox" aria-label="Image models" className="nowheel nopan nodrag overscroll-contain absolute bottom-full left-0 z-30 mb-1 max-h-64 w-64 overflow-y-auto p-1" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}>
-          {options.length === 0 ? <EmptyRow>No image models configured</EmptyRow> : null}
+        <div role="listbox" aria-label="이미지 모델" className="nowheel nopan nodrag overscroll-contain absolute bottom-full left-0 z-30 mb-1 max-h-64 w-64 overflow-y-auto p-1" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}>
+          {options.length === 0 ? <EmptyRow>설정된 이미지 모델이 없습니다</EmptyRow> : null}
           {options.map((option) => (
             <button
               key={`${option.providerId}:${option.modelId}`}
@@ -898,7 +898,7 @@ function ImageModelPicker({
         </div>
       ) : null}
       <select
-        aria-label="Aspect ratio"
+        aria-label="가로세로 비율"
         value={aspectRatio}
         onChange={(event) => onRatioChange(event.target.value)}
         className="h-7 rounded-full px-2"
@@ -916,7 +916,7 @@ function ToolPill({ label, onTurnOff }: { label: string; onTurnOff: () => void }
       type="button"
       className="rounded-full px-2 py-0.5"
       style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 11, lineHeight: '16px' }}
-      aria-label={`Turn off ${label}`}
+      aria-label={`${label} 끄기`}
       onClick={onTurnOff}
     >
       {label}
@@ -980,7 +980,7 @@ function CheckRow({
       aria-label={label}
       aria-checked={checked}
       disabled={disabled}
-      title={disabled ? 'Wait for the response to finish' : undefined}
+      title={disabled ? '응답이 끝날 때까지 기다려 주세요' : undefined}
       className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
       style={{ color: 'var(--bs-ink)', fontSize: 13 }}
       onClick={onClick}
@@ -1024,7 +1024,7 @@ function mentionPills(value: string): Array<{ title: string; id: string; start: 
   const pattern = /\[@([^\]]+)\]\(node:\/\/([^)\s]+)\)/g;
   for (const match of value.matchAll(pattern)) {
     pills.push({
-      title: match[1] ?? 'Node',
+      title: match[1] ?? '노드',
       id: match[2] ?? '',
       start: match.index ?? 0,
       length: match[0].length,

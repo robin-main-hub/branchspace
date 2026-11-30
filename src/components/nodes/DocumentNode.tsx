@@ -163,7 +163,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
           canvas.width = Math.max(1, Math.ceil(viewport.width));
           canvas.height = Math.max(1, Math.ceil(viewport.height));
           const context = canvas.getContext('2d');
-          if (!context) throw new Error('Canvas is unavailable');
+          if (!context) throw new Error('캔버스를 사용할 수 없습니다');
           renderTask = page.render({ canvasContext: context, viewport });
           if (cancelled) {
             renderTask.cancel();
@@ -218,7 +218,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
 
   async function extract() {
     if (!bytes || !data) {
-      setStatus('Upload a file first');
+      setStatus('먼저 파일을 올려주세요');
       return;
     }
     if (extractLockRef.current || extracting) return;
@@ -230,14 +230,14 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         const result = await extractPdfTextAndPages(bytes);
         setPageCount(result.pageCount);
         await updateNodeData(id, { ...data, text: result.markdown });
-        setStatus(`${result.pageCount} pages extracted`);
+        setStatus(`페이지 ${result.pageCount}개를 추출했습니다`);
         return;
       }
       const text = await runLocalOcr(bytes);
       await updateNodeData(id, { ...data, text });
-      setStatus('OCR complete');
+      setStatus('OCR 완료');
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Extract failed');
+      setStatus(error instanceof Error ? error.message : '추출 실패');
     } finally {
       extractLockRef.current = false;
       setExtracting(false);
@@ -248,7 +248,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     if (uploadLockRef.current || uploading) return;
     uploadLockRef.current = true;
     setUploading(true);
-    setStatus('Opening...');
+    setStatus('여는 중…');
     try {
       if (api.isTauriRuntime()) {
         const grants = await api.pickFiles();
@@ -264,9 +264,9 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         fileRef.current?.click();
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Upload failed');
+      setStatus(error instanceof Error ? error.message : '업로드 실패');
     } finally {
-      setStatus((current) => (current === 'Opening...' ? '' : current));
+      setStatus((current) => (current === '여는 중…' ? '' : current));
       uploadLockRef.current = false;
       setUploading(false);
     }
@@ -276,7 +276,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     if (revealLockRef.current || revealing) return;
     revealLockRef.current = true;
     setRevealing(true);
-    setStatus('Opening...');
+    setStatus('여는 중…');
     try {
       const board = useBoardStore.getState().document;
       if (!board) {
@@ -286,7 +286,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
       await api.revealNodeFile(board.id, id);
       setStatus('');
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Open failed');
+      setStatus(error instanceof Error ? error.message : '열기 실패');
     } finally {
       revealLockRef.current = false;
       setRevealing(false);
@@ -297,7 +297,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     if (openLockRef.current || opening) return;
     openLockRef.current = true;
     setOpening(true);
-    setStatus('Opening...');
+    setStatus('여는 중…');
     const requestBoardId = useBoardStore.getState().document?.id ?? '';
     const controller = new AbortController();
     openControllersRef.current.add(controller);
@@ -313,7 +313,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
           if (mountedRef.current) setStatus('');
           return;
         }
-        if (mountedRef.current) setStatus('Preview cannot open this file');
+        if (mountedRef.current) setStatus('이 파일은 미리보기로 열 수 없습니다');
         return;
       }
       const board = useBoardStore.getState().document;
@@ -327,7 +327,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     } catch (error) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      setStatus(error instanceof Error ? error.message : 'Open failed');
+      setStatus(error instanceof Error ? error.message : '열기 실패');
     } finally {
       openControllersRef.current.delete(controller);
       openLockRef.current = false;
@@ -420,7 +420,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     });
     if (gridIdentityRef.current !== identity) return;
     setCleanGridFingerprint(savedFingerprint);
-    setStatus('Saved');
+    setStatus('저장됨');
   }
 
   const showCanvas = pdf && bytes !== null && !previewFailed;
@@ -452,17 +452,17 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
       className="bs-dog-ear"
       menuItems={[
         {
-          label: 'Open file',
+          label: '파일 열기',
           disabled: !hasFile || opening || revealing,
           onClick: () => void openFile(),
         },
         {
-          label: 'Open in default app',
+          label: '기본 앱으로 열기',
           disabled: !hasFile || opening || revealing,
           onClick: () => void openFile(),
         },
       ]}
-      title={data.meta.displayName || 'Document'}
+      title={data.meta.displayName || '첨부 파일'}
       minWidth={296}
       minHeight={320}
       onTitleChange={(title) => void updateNodeData(id, { ...data, meta: { ...data.meta, displayName: title } })}
@@ -475,8 +475,8 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
               type="button"
               className="bs-doc-badge nodrag nopan inline-flex cursor-pointer items-center gap-2 rounded-xl px-3 py-2 transition-[filter,transform,box-shadow] duration-100 hover:brightness-110 hover:shadow-md active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-45"
               style={{ background: fileBadge(extension, data.meta.mime).color, color: '#FFFFFF', boxShadow: '0 1px 2px rgba(0,0,0,0.12)' }}
-              title={hasFile ? 'Open or extract file' : 'Upload file'}
-              aria-label={hasFile ? 'Open or extract file' : 'Upload file'}
+              title={hasFile ? '파일 열기 또는 추출' : '파일 올리기'}
+              aria-label={hasFile ? '파일 열기 또는 추출' : '파일 올리기'}
               disabled={uploading || extracting || revealing}
               onClick={() => void openFileBadge()}
             >
@@ -484,15 +484,15 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
               <span className="whitespace-nowrap" style={{ fontSize: 13 }}>{fileBadge(extension, data.meta.mime).label}</span>
             </button>
             <p className="max-w-[92%] line-clamp-2" style={{ color: 'var(--bs-secondary)', fontSize: 12, lineHeight: '17px' }}>
-              {hasText ? data.text : 'Click to upload a file'}
+              {hasText ? data.text : '클릭하여 파일 올리기'}
             </p>
           </div>
         ) : null}
         {showCanvas && pageCount !== null && pageCount > 1 ? (
           <div className="nodrag nopan flex items-center justify-center gap-2" style={{ fontSize: 12, color: 'var(--bs-secondary)' }}>
-            <button type="button" aria-label="Previous page" disabled={currentPage <= 1} onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}>←</button>
+            <button type="button" aria-label="이전 페이지" disabled={currentPage <= 1} onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}>←</button>
             <span>{activePage} / {pageCount}</span>
-            <button type="button" aria-label="Next page" disabled={currentPage >= pageCount} onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))}>→</button>
+            <button type="button" aria-label="다음 페이지" disabled={currentPage >= pageCount} onClick={() => setCurrentPage((page) => Math.min(pageCount, page + 1))}>→</button>
           </div>
         ) : null}
         {sheet && grid ? (
@@ -503,7 +503,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
                   {grid.headers.map((header, index) => (
                     <th key={`h-${index}`} style={{ borderBottom: '1px solid var(--bs-border)' }}>
                       <input
-                        aria-label={`Header ${index + 1}`}
+                        aria-label={`헤더 ${index + 1}`}
                         value={header}
                         className="nodrag nopan nowheel w-full bg-transparent px-1 py-1 outline-none"
                         style={{ color: 'var(--bs-secondary)' }}
@@ -523,7 +523,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
                     {grid.headers.map((_header, column) => (
                       <td key={`c-${rowIndex}-${column}`} style={{ borderBottom: '1px solid var(--bs-border)' }}>
                         <input
-                          aria-label={`Row ${rowIndex + 1} column ${column + 1}`}
+                          aria-label={`행 ${rowIndex + 1} 열 ${column + 1}`}
                           value={row[column] ?? ''}
                           onFocus={() => setActiveCell({ row: rowIndex, column })}
                           className="nodrag nopan nowheel w-full bg-transparent px-1 py-1 outline-none"
@@ -546,7 +546,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
                             event.preventDefault();
                             const nextRow = rowIndex + direction;
                             const nextColumn = column + horizontal;
-                            const target = event.currentTarget.closest('table')?.querySelector<HTMLInputElement>(`input[aria-label="Row ${nextRow + 1} column ${nextColumn + 1}"]`);
+                            const target = event.currentTarget.closest('table')?.querySelector<HTMLInputElement>(`input[aria-label="행 ${nextRow + 1} 열 ${nextColumn + 1}"]`);
                             target?.focus();
                           }}
                         />
@@ -557,11 +557,11 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
               </tbody>
             </table>
             <div className="nodrag nopan mt-2 flex flex-wrap gap-1">
-              <button type="button" onClick={() => insertGridRow(activeCell?.row)}>+ Row</button>
-              <button type="button" onClick={() => deleteGridRow(activeCell?.row)}>Delete row</button>
-              <button type="button" onClick={() => insertGridColumn(activeCell?.column)}>+ Col</button>
-              <button type="button" onClick={() => deleteGridColumn(activeCell?.column)}>Delete col</button>
-              <button type="button" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void saveGrid()}>Save</button>
+              <button type="button" onClick={() => insertGridRow(activeCell?.row)}>행 추가</button>
+              <button type="button" onClick={() => deleteGridRow(activeCell?.row)}>행 삭제</button>
+              <button type="button" onClick={() => insertGridColumn(activeCell?.column)}>열 추가</button>
+              <button type="button" onClick={() => deleteGridColumn(activeCell?.column)}>열 삭제</button>
+              <button type="button" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void saveGrid()}>저장</button>
             </div>
           </div>
         ) : null}
@@ -578,16 +578,16 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         {status ? <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{status}</p> : null}
       </div>
       <div className="bs-card-actions nodrag nopan flex gap-1 px-2 pb-2">
-        <Action label="Extract" onClick={() => void extract()} disabled={extracting}>
+        <Action label="추출" onClick={() => void extract()} disabled={extracting}>
           <ScanText {...icon} />
         </Action>
-        <Action label={uploading ? 'Opening...' : 'Upload'} onClick={() => void triggerUpload()} disabled={uploading}>
+        <Action label={uploading ? '여는 중…' : '파일 올리기'} onClick={() => void triggerUpload()} disabled={uploading}>
           <Upload {...icon} />
         </Action>
-        <Action label={opening ? 'Opening...' : api.isTauriRuntime() ? 'Open in default app' : 'Open'} onClick={() => void openFile()} disabled={opening || revealing || !hasFile}>
+        <Action label={opening ? '여는 중…' : api.isTauriRuntime() ? '기본 앱으로 열기' : '열기'} onClick={() => void openFile()} disabled={opening || revealing || !hasFile}>
           <FileText {...icon} />
         </Action>
-        <Action label={revealing ? 'Opening...' : revealLabel()} onClick={() => void reveal()} disabled={revealing || opening || !hasFile}>
+        <Action label={revealing ? '여는 중…' : revealLabel()} onClick={() => void reveal()} disabled={revealing || opening || !hasFile}>
           <FolderOpen {...icon} />
         </Action>
         <input
@@ -605,7 +605,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
             }
             void onFile(file)
               .catch((error) => {
-                setStatus(error instanceof Error ? error.message : 'Upload failed');
+                setStatus(error instanceof Error ? error.message : '업로드 실패');
               })
               .finally(() => {
                 uploadLockRef.current = false;
@@ -635,13 +635,6 @@ function Action({ label, onClick, children, disabled = false, title }: { label: 
   );
 }
 
-function isWindowsPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const data = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
-  if (data?.platform) return /windows/i.test(data.platform);
-  return /windows/i.test(navigator.platform ?? '') || /windows/i.test(navigator.userAgent);
-}
-
 function extensionOf(meta: DocumentMeta): string {
   if (meta.extension) return meta.extension.toLowerCase().replace(/^\./, '');
   const index = meta.displayName.lastIndexOf('.');
@@ -659,11 +652,11 @@ function isTextual(extension: string, mime: string): boolean {
 function fileBadge(extension: string, mime?: string): { label: string; color: string } {
   if (extension === 'pdf' || (mime ?? '').includes('pdf')) return { label: 'PDF', color: '#EF4444' };
   if (['doc', 'docx'].includes(extension)) return { label: 'DOC', color: '#3B82F6' };
-  if (['xlsx', 'csv', 'tsv'].includes(extension) || isSheet(extension, mime)) return { label: 'SHEET', color: '#10B981' };
+  if (['xlsx', 'csv', 'tsv'].includes(extension) || isSheet(extension, mime)) return { label: '시트', color: '#10B981' };
   if (extension === 'pptx') return { label: 'PPT', color: '#F97316' };
   if (['json', 'xml'].includes(extension)) return { label: extension.toUpperCase(), color: '#EAB308' };
   if (extension === 'epub') return { label: 'EPUB', color: '#14B8A6' };
-  return { label: extension.toUpperCase() || 'FILE', color: '#52525B' };
+  return { label: extension.toUpperCase() || '파일', color: '#52525B' };
 }
 
 function isPdfCancel(error: unknown): boolean {
@@ -672,7 +665,7 @@ function isPdfCancel(error: unknown): boolean {
 }
 
 function revealLabel(): string {
-  return isWindowsPlatform() ? 'Show in Explorer' : 'Reveal in Finder';
+  return '폴더에서 보기';
 }
 
 function gridFrom(data: Extract<NodeData, { kind: 'document' }>, extension: string): Grid {
@@ -688,7 +681,7 @@ function sheetPreview(text: string, delimiter: string): { headers: string[]; row
 }
 
 function rowsToGrid(rows: string[][]): Grid {
-  if (rows.length === 0) return { headers: ['Column 1'], rows: [['']] };
+  if (rows.length === 0) return { headers: ['열 1'], rows: [['']] };
   const [headers, ...body] = rows;
   return { headers: headers ?? [], rows: body };
 }

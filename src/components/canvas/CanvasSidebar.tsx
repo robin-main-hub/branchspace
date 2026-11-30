@@ -85,7 +85,7 @@ export function CanvasSidebar() {
     setConfirmDeleteBoardId(null);
     setError('');
     void deleteBoard(boardId).catch((deleteError: unknown) => {
-      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete board');
+      setError(deleteError instanceof Error ? deleteError.message : '보드를 삭제하지 못했습니다');
     });
   };
   const requestRemoveFolder = (folder: string): void => {
@@ -96,7 +96,7 @@ export function CanvasSidebar() {
     setConfirmDeleteFolder(null);
     setError('');
     void deleteFolder(folder).catch((deleteError: unknown) => {
-      setError(deleteError instanceof Error ? deleteError.message : 'Could not delete folder');
+      setError(deleteError instanceof Error ? deleteError.message : '폴더를 삭제하지 못했습니다');
     });
   };
 
@@ -111,7 +111,7 @@ export function CanvasSidebar() {
       useBoardStore.setState({ boards: nextBoards });
       await selectBoard(entry.id);
     } catch (pullError: unknown) {
-      pushToast(pullError instanceof Error ? pullError.message : 'Could not pull board', 'error');
+      pushToast(pullError instanceof Error ? pullError.message : '보드를 가져오지 못했습니다', 'error');
     } finally {
       pullLock.current = false;
     }
@@ -136,7 +136,7 @@ export function CanvasSidebar() {
         borderRight: '1px solid var(--bs-border)',
         color: 'var(--bs-ink)',
       }}
-      aria-label="Boards"
+      aria-label="보드 목록"
     >
       <div className="p-3">
         <label className="flex items-center gap-2 rounded-xl px-2 py-1.5" style={{ background: 'var(--bs-well)' }}>
@@ -144,8 +144,8 @@ export function CanvasSidebar() {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search boards"
-            aria-label="Search boards"
+            placeholder="보드 검색"
+            aria-label="보드 검색"
             className="w-full bg-transparent outline-none"
             style={{ color: 'var(--bs-ink)' }}
           />
@@ -164,7 +164,7 @@ export function CanvasSidebar() {
             }}
           >
             <Plus {...icon} />
-            New Board
+            새 보드
           </button>
           <button
             type="button"
@@ -184,7 +184,7 @@ export function CanvasSidebar() {
             }}
           >
             <FolderPlus {...icon} />
-            Folder
+            새 폴더
           </button>
         </div>
         <button
@@ -194,7 +194,7 @@ export function CanvasSidebar() {
           onClick={() => setRemixOpen(true)}
         >
           <Download {...icon} />
-          Import / Remix
+          가져오기 · 복제
         </button>
       </div>
       {error ? (
@@ -213,7 +213,7 @@ export function CanvasSidebar() {
           >
             <input
               autoFocus
-              aria-label="New folder name"
+              aria-label="새 폴더 이름"
               value={draftFolder}
               onChange={(event) => {
                 draftFolderRef.current = event.target.value;
@@ -241,7 +241,7 @@ export function CanvasSidebar() {
             <div className="flex items-center gap-1 px-2 py-1">
               {editing?.kind === 'folder' && editing.id === folder ? (
                 <input
-                  aria-label={`Rename folder ${folder}`}
+                  aria-label={`${folder} 폴더 이름 변경`}
                   value={editing.value}
                   autoFocus
                   onChange={(event) => setEditing({ kind: 'folder', id: folder, value: event.target.value })}
@@ -250,7 +250,7 @@ export function CanvasSidebar() {
                     const next = editing.value.trim();
                     if (next && next !== folder) {
                       void renameFolder(folder, next).catch((renameError: unknown) => {
-                        pushToast(renameError instanceof Error ? renameError.message : 'Could not rename folder', 'error');
+                        pushToast(renameError instanceof Error ? renameError.message : '폴더 이름을 변경하지 못했습니다', 'error');
                       });
                     }
                     setEditing(null);
@@ -281,8 +281,8 @@ export function CanvasSidebar() {
                   {syncEnabled ? (
                     <button
                       type="button"
-                      aria-label={syncedFolders.includes(folder) ? `Unsync folder ${folder}` : `Sync folder ${folder}`}
-                      title={syncedFolders.includes(folder) ? 'Unsync folder' : 'Sync folder'}
+                      aria-label={syncedFolders.includes(folder) ? `${folder} 폴더 동기화 해제` : `${folder} 폴더 동기화`}
+                      title={syncedFolders.includes(folder) ? '폴더 동기화 해제' : '폴더 동기화'}
                       className="ml-auto"
                       style={{ color: syncedFolders.includes(folder) ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
                       onClick={() => toggleFolder(folder)}
@@ -290,7 +290,7 @@ export function CanvasSidebar() {
                       {syncedFolders.includes(folder) ? <Cloud {...icon} /> : <CloudOff {...icon} />}
                     </button>
                   ) : null}
-                  <button type="button" aria-label={`Delete folder ${folder}`} className={syncEnabled ? '' : 'ml-auto'} style={{ color: 'var(--bs-muted)' }} onClick={() => requestRemoveFolder(folder)}>
+                  <button type="button" aria-label={`${folder} 폴더 삭제`} className={syncEnabled ? '' : 'ml-auto'} style={{ color: 'var(--bs-muted)' }} onClick={() => requestRemoveFolder(folder)}>
                     <Trash2 {...icon} />
                   </button>
                 </>
@@ -328,7 +328,7 @@ export function CanvasSidebar() {
         {unfiled.length > 0 ? (
           <section>
             <div className="px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-              Boards
+              미분류
             </div>
             {unfiled.map((board) => (
               <BoardRow
@@ -359,8 +359,8 @@ export function CanvasSidebar() {
             ))}
           </section>
         ) : null}
-        <section className="mt-3" aria-label="문서 (Pages)">
-          <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>문서 (Pages)</span><button type="button" aria-label="새 문서" onClick={() => void modules.createPage().catch(reportModuleError)}>+ 새 문서</button></div>
+        <section className="mt-3" aria-label="문서">
+          <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>문서</span><button type="button" aria-label="새 문서" onClick={() => void modules.createPage().catch(reportModuleError)}>+ 새 문서</button></div>
           {modules.pages.map((page) => {
             const status = modules.statusCatalog.statuses.find((entry) => entry.id === page.statusId);
             return <div key={page.pageId} className="bs-page-row flex items-center gap-1 rounded-lg px-2 py-1" draggable
@@ -373,14 +373,14 @@ export function CanvasSidebar() {
             </div>;
           })}
         </section>
-        <section className="mt-3" aria-label="표 · 칸반 (Tables)">
-          <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>표 · 칸반 (Tables)</span><button type="button" aria-label="새 표" onClick={() => void modules.createTable().catch(reportModuleError)}>+ 새 표</button></div>
+        <section className="mt-3" aria-label="표 · 칸반">
+          <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>표 · 칸반</span><button type="button" aria-label="새 표" onClick={() => void modules.createTable().catch(reportModuleError)}>+ 새 표</button></div>
           {modules.tables.map((table) => <button type="button" key={table.schema.id} className="block w-full truncate rounded-lg px-2 py-1.5 text-left" onClick={() => useModulesStore.setState({ activeTableId: table.schema.id })}>{table.schema.title}</button>)}
         </section>
         {syncEnabled && remoteOnly.length > 0 ? (
           <section className="mt-3">
             <div className="px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-              Remote boards
+              원격 보드
             </div>
             {remoteOnly.map((entry) => (
               <div key={entry.id} className="flex items-center gap-1 rounded-lg px-2 py-1.5">
@@ -392,7 +392,7 @@ export function CanvasSidebar() {
                   style={{ border: '1px solid var(--bs-border)', color: 'var(--bs-secondary)' }}
                   onClick={() => void pullRemote(entry)}
                 >
-                  Pull
+                  가져오기
                 </button>
               </div>
             ))}
@@ -451,7 +451,7 @@ function BoardRow({
     >
       {editing !== null ? (
         <input
-          aria-label={`Rename ${board.name}`}
+          aria-label={`${board.name} 이름 변경`}
           autoFocus
           value={editing}
           onChange={(event) => onEdit(event.target.value)}
@@ -470,7 +470,7 @@ function BoardRow({
         />
       ) : (
         <button type="button" className="flex min-w-0 flex-1 items-center gap-1 truncate text-left" onClick={onOpen} onDoubleClick={() => onEdit(board.name)}>
-          {synced ? <Cloud {...icon} color="var(--bs-accent-hex)" aria-label="Synced" /> : null}
+          {synced ? <Cloud {...icon} color="var(--bs-accent-hex)" aria-label="동기화됨" /> : null}
           <span className="truncate">{board.name}</span>
         </button>
       )}
@@ -485,8 +485,8 @@ function BoardRow({
           {syncEnabled ? (
             <button
               type="button"
-              aria-label={explicit ? `Unsync ${board.name}` : `Sync ${board.name}`}
-              title={explicit ? 'Unsync board' : 'Sync board'}
+              aria-label={explicit ? `${board.name} 동기화 해제` : `${board.name} 동기화`}
+              title={explicit ? '보드 동기화 해제' : '보드 동기화'}
               className="opacity-0 group-hover:opacity-100"
               style={{ color: explicit ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
               onClick={onToggleSync}
@@ -494,10 +494,10 @@ function BoardRow({
               {explicit ? <Cloud {...icon} /> : <CloudOff {...icon} />}
             </button>
           ) : null}
-          <button type="button" aria-label={`Duplicate ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDuplicate}>
+          <button type="button" aria-label={`${board.name} 복제`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDuplicate}>
             <Copy {...icon} />
           </button>
-          <button type="button" aria-label={`Delete ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDelete}>
+          <button type="button" aria-label={`${board.name} 삭제`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDelete}>
             <Trash2 {...icon} />
           </button>
         </>

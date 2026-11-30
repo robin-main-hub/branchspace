@@ -214,30 +214,30 @@ export function MessageItem({
         className="nodrag nopan absolute top-0 right-0 z-10 flex gap-0.5 rounded-full p-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
         style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)' }}
       >
-        <IconButton label={copied ? 'Copied' : 'Copy'} onClick={onCopy}>
+        <IconButton label={copied ? '복사됨' : '복사'} onClick={onCopy}>
           {copied ? <Check {...icon} /> : <Copy {...icon} />}
         </IconButton>
         {copied ? (
           <span className="px-1" style={{ color: 'var(--bs-secondary)', fontSize: 11 }}>
-            Copied
+            복사됨
           </span>
         ) : null}
-        <IconButton label="Edit" onClick={openEdit}>
+        <IconButton label="편집" onClick={openEdit}>
           <Pencil {...icon} />
         </IconButton>
-        <IconButton label="Regenerate (Alt+R)" onClick={() => onRegenerate(message.id)}>
+        <IconButton label="다시 생성 (Alt+R)" onClick={() => onRegenerate(message.id)}>
           <RefreshCw {...icon} />
         </IconButton>
-        <IconButton label="Edit in new branch (Alt+E)" onClick={() => onEditInBranch(message.id)}>
+        <IconButton label="새 분기에서 편집 (Alt+E)" onClick={() => onEditInBranch(message.id)}>
           <GitBranch {...icon} />
         </IconButton>
-        <IconButton label="Branch right (Cmd+B)" onClick={onBranchRight}>
+        <IconButton label="오른쪽으로 분기 (Cmd+B)" onClick={onBranchRight}>
           <CornerDownRight {...icon} />
         </IconButton>
       </div>
       {message.role === 'assistant' && !message.isStreaming ? <div className="nodrag nopan mt-1 flex flex-wrap gap-1" style={{ color: 'var(--bs-secondary)', fontSize: 11 }}>
-        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'advisor').catch(reportModuleError)}>Advisor 반박</button>
-        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'committee').catch(reportModuleError)}>Committee 2인검토</button>
+        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'advisor').catch(reportModuleError)}>어드바이저 반박</button>
+        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'committee').catch(reportModuleError)}>위원회 2인 검토</button>
       </div> : null}
       {editing
         ? createPortal(
@@ -286,7 +286,7 @@ export function MessageItem({
                   setPill(null);
                 }}
               >
-                Ask here
+                여기서 질문
               </button>
               <button
                 type="button"
@@ -296,7 +296,7 @@ export function MessageItem({
                   setPill(null);
                 }}
               >
-                Ask in new branch
+                새 분기에서 질문
               </button>
             </div>,
             document.body,
@@ -316,7 +316,7 @@ function PartView({ nodeId, part }: { nodeId: string; part: MessagePart }) {
 function ReasoningChip({ text }: { text: string }) {
   return (
     <details className="my-1 rounded-xl px-2 py-1" style={{ background: 'var(--bs-well)', fontSize: 12 }}>
-      <summary style={{ color: 'var(--bs-secondary)', cursor: 'pointer' }}>Reasoning</summary>
+      <summary style={{ color: 'var(--bs-secondary)', cursor: 'pointer' }}>추론</summary>
       <p className="mt-1 whitespace-pre-wrap" style={{ color: 'var(--bs-ink)' }}>
         {text}
       </p>
@@ -333,7 +333,7 @@ function ToolChip({ nodeId, invocation }: { nodeId: string; invocation: ToolInvo
   const label = formatToolLabel(invocation.toolName, invocation.serverId);
   const awaiting = approval !== undefined && (invocation.status === 'running' || invocation.status === 'pending');
   const tone = toolTone(invocation.status, awaiting);
-  const statusLabel = tone === 'running' ? 'Running…' : tone === 'pending' ? 'Review' : tone === 'failed' ? 'Failed' : 'Completed';
+  const statusLabel = tone === 'running' ? '실행 중…' : tone === 'pending' ? '검토' : tone === 'failed' ? '실패' : '완료';
 
   return (
     <div
@@ -371,7 +371,7 @@ function ToolChip({ nodeId, invocation }: { nodeId: string; invocation: ToolInvo
         {approval ? (
           <button
             type="button"
-            aria-label="Review tool call"
+            aria-label="도구 호출 검토"
             className="bs-tool-review nodrag mt-2 mr-2 shrink-0 self-start rounded-full px-2 py-0.5"
             style={{ background: 'var(--bs-approval)', color: '#FFFFFF', fontSize: 11, lineHeight: '16px' }}
             onClick={(event) => {
@@ -380,7 +380,7 @@ function ToolChip({ nodeId, invocation }: { nodeId: string; invocation: ToolInvo
               setReview(true);
             }}
           >
-            Review
+            검토
           </button>
         ) : null}
       </div>
@@ -419,13 +419,13 @@ function ReviewDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Review tool call"
+        aria-label="도구 호출 검토"
         className="w-full max-w-md p-4"
         style={{ background: 'var(--bs-card)', borderRadius: 16, boxShadow: 'var(--bs-node-shadow)' }}
       >
-        <h2 style={{ fontSize: 13, color: 'var(--bs-ink)' }}>Review {toolName}</h2>
+        <h2 style={{ fontSize: 13, color: 'var(--bs-ink)' }}>{toolName} 검토</h2>
         <p className="mt-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-          {preview.byteLength} bytes
+          {preview.byteLength}바이트
         </p>
         <pre className="bs-mono mt-3 max-h-64 overflow-auto whitespace-pre-wrap">{preview.safe}</pre>
         <button
@@ -434,7 +434,7 @@ function ReviewDialog({
           style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
           onClick={onClose}
         >
-          Close
+          닫기
         </button>
       </div>
     </div>
@@ -468,7 +468,7 @@ function EditDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Edit message"
+        aria-label="메시지 편집"
         className="w-full max-w-md p-4"
         style={{ background: 'var(--bs-card)', borderRadius: 16, boxShadow: 'var(--bs-node-shadow)' }}
         onMouseDown={(event) => event.stopPropagation()}
@@ -487,10 +487,10 @@ function EditDialog({
           }}
         />
         <div className="mt-3 flex items-center justify-between">
-          <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Cmd+Enter to save</span>
+          <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Cmd+Enter로 저장</span>
           <div className="flex gap-2">
             <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={onCancel}>
-              Cancel
+              취소
             </button>
             {onSubmitInNewBranch ? (
               <button
@@ -499,7 +499,7 @@ function EditDialog({
                 style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 12 }}
                 onClick={onSubmitInNewBranch}
               >
-                Submit in new branch
+                새 분기에서 보내기
               </button>
             ) : null}
             <button
@@ -508,7 +508,7 @@ function EditDialog({
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', border: '1px solid transparent', fontSize: 12 }}
               onClick={onSave}
             >
-              Save
+              저장
             </button>
             {onSaveAndRerun ? (
               <button
@@ -517,7 +517,7 @@ function EditDialog({
                 style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 12 }}
                 onClick={onSaveAndRerun}
               >
-                Save &amp; Re-run
+                저장 후 다시 실행
               </button>
             ) : null}
           </div>
@@ -654,7 +654,7 @@ function CodeBlock({ language, source }: { language: string; source: string }) {
               );
           }}
         >
-          {copied ? 'Copied' : 'Copy'}
+          {copied ? '복사됨' : '복사'}
         </button>
       </div>
       <pre className="bs-mono nowheel nopan overscroll-contain overflow-auto px-3 pb-3" style={{ margin: 0 }}>
@@ -762,7 +762,7 @@ function MermaidBlock({ source }: { source: string }) {
   if (!svg) {
     return (
       <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-        Diagram
+        다이어그램
       </p>
     );
   }

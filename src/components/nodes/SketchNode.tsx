@@ -9,12 +9,12 @@ import { NodeShell, readKind } from './NodeShell';
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
 const INKS = [
-  { id: 'ink', color: '#18181B', label: 'Ink' },
-  { id: 'graphite', color: '#3F3F46', label: 'Graphite' },
-  { id: 'stone', color: '#78716C', label: 'Stone' },
-  { id: 'accent', color: '#EA580C', label: 'Accent' },
-  { id: 'umber', color: '#9A3412', label: 'Umber' },
-  { id: 'mist', color: '#A1A1AA', label: 'Mist' },
+  { id: 'ink', color: '#18181B', label: '잉크' },
+  { id: 'graphite', color: '#3F3F46', label: '흑연' },
+  { id: 'stone', color: '#78716C', label: '스톤' },
+  { id: 'accent', color: '#EA580C', label: '강조색' },
+  { id: 'umber', color: '#9A3412', label: '엄버' },
+  { id: 'mist', color: '#A1A1AA', label: '미스트' },
 ] as const;
 
 export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<string, unknown>, 'sketch'>>) {
@@ -30,7 +30,7 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
   const [color, setColor] = useState<string>(defaultInk);
   const [width, setWidth] = useState(3);
   const [saveTick, setSaveTick] = useState(0);
-  const palette = [{ id: 'ink', color: defaultInk, label: 'Ink' }, ...INKS.filter((swatch) => swatch.id !== 'ink')];
+  const palette = [{ id: 'ink', color: defaultInk, label: '잉크' }, ...INKS.filter((swatch) => swatch.id !== 'ink')];
 
   useEffect(() => {
     setColor((current) => (current === previousInk.current ? defaultInk : current));
@@ -125,10 +125,10 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
       }}
     >
       <div className="nodrag nopan flex flex-wrap items-center gap-1 px-2 py-1">
-        <ToolButton label="Pen" pressed={tool === 'pen'} onClick={() => setTool('pen')}>
+        <ToolButton label="펜" pressed={tool === 'pen'} onClick={() => setTool('pen')}>
           <PenLine {...icon} />
         </ToolButton>
-        <ToolButton label="Eraser" pressed={tool === 'eraser'} onClick={() => setTool('eraser')}>
+        <ToolButton label="지우개" pressed={tool === 'eraser'} onClick={() => setTool('eraser')}>
           <Eraser {...icon} />
         </ToolButton>
         {palette.map((swatch) => (
@@ -150,15 +150,15 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
           min={1}
           max={16}
           value={width}
-          aria-label="Stroke width"
+          aria-label="선 굵기"
           className="nodrag nopan w-16"
           onChange={(event) => setWidth(Number(event.target.value))}
         />
-        <ToolButton label="Undo stroke" pressed={false} onClick={() => setStrokes((current) => current.slice(0, -1))}>
+        <ToolButton label="획 되돌리기" pressed={false} onClick={() => setStrokes((current) => current.slice(0, -1))}>
           <Undo2 {...icon} />
         </ToolButton>
         <button type="button" className="nodrag nopan rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={() => setStrokes([])}>
-          Clear
+          지우기
         </button>
       </div>
       <div className="min-h-0 flex-1">
@@ -177,9 +177,9 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
 
 function sketchTitleOf(data: Extract<NodeData, { kind: 'sketch' }>): string {
   const bag: object = data;
-  if (!('title' in bag) || typeof bag.title !== 'string') return 'Sketch';
+  if (!('title' in bag) || typeof bag.title !== 'string') return '스케치';
   const title = bag.title.trim();
-  return title.length > 0 ? title : 'Sketch';
+  return title.length > 0 ? title : '스케치';
 }
 
 function withSketchTitle(data: Extract<NodeData, { kind: 'sketch' }>, title: string): NodeData {

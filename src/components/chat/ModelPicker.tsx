@@ -36,7 +36,7 @@ const PROVIDER_LABEL: Record<ModelGroupKind, string> = {
   perplexity: 'Perplexity',
   fal: 'Fal',
   ollama: 'Ollama',
-  custom: 'Custom',
+  custom: '사용자 지정',
   claudeCode: 'Claude Code',
   codex: 'Codex',
 };
@@ -87,11 +87,11 @@ function shiftOptionCursor(index: number, delta: number, length: number): number
 }
 
 function effortLabel(effort: EffortChoice): string {
-  if (effort === 'off') return 'Off';
-  if (effort === 'low') return 'Low';
-  if (effort === 'medium') return 'Medium';
-  if (effort === 'high') return 'High';
-  return 'Max';
+  if (effort === 'off') return '사용 안 함';
+  if (effort === 'low') return '낮음';
+  if (effort === 'medium') return '보통';
+  if (effort === 'high') return '높음';
+  return '최대';
 }
 
 function providerAccent(kind: ModelGroupKind): string {
@@ -273,15 +273,15 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search models"
-              aria-label="Search models"
+              placeholder="모델 검색"
+              aria-label="모델 검색"
               aria-controls={listId}
               aria-activedescendant={activeOptionId}
               className="nodrag nopan nowheel w-full rounded-lg bg-transparent outline-none"
               style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 13, padding: '5px 8px' }}
             />
           </div>
-          <div id={listId} role="listbox" aria-label="Models" className="nowheel nopan overscroll-contain max-h-64 overflow-y-auto p-1">
+          <div id={listId} role="listbox" aria-label="모델" className="nowheel nopan overscroll-contain max-h-64 overflow-y-auto p-1">
             {autoHidden ? null : (
               <button
                 type="button"
@@ -294,7 +294,7 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
               >
                 <span className="inline-flex items-center gap-1.5">
                   <ProviderMark kind="auto" />
-                  Auto
+                  자동
                 </span>
                 {!providerId || !modelId ? <Check {...icon} /> : null}
               </button>
@@ -333,7 +333,7 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
             ))}
             {visible.length === 0 && autoHidden ? (
               <p className="px-2 py-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
-                No models match.
+                일치하는 모델이 없습니다.
               </p>
             ) : null}
           </div>
@@ -370,7 +370,7 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
             }}
           >
             <Settings {...icon} />
-            Configure keys in Settings
+            설정에서 키 구성
           </button>
         </div>
       ) : null}
@@ -404,7 +404,7 @@ function selectedLabel(
   providerId: string | undefined,
   modelId: string | undefined,
 ): string {
-  if (!providerId || !modelId) return 'Auto';
+  if (!providerId || !modelId) return '자동';
   for (const group of groups) {
     const match = group.models.find((model) => model.providerId === providerId && model.modelId === modelId);
     if (match) return match.displayName;

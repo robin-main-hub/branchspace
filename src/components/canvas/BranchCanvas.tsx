@@ -224,7 +224,7 @@ function revisionError(requestId: string, expected: number, actual: number): Bri
     ok: false,
     error: {
       code: 'revisionConflict',
-      message: `Expected revision ${expected}, board is ${actual}`,
+      message: `예상 버전 ${expected}, 현재 보드는 ${actual}입니다`,
     },
   };
 }
@@ -236,7 +236,7 @@ async function fulfillBridge(request: BridgeRequest): Promise<BridgeResult> {
     return {
       requestId: request.requestId,
       ok: false,
-      error: { code: 'invalidId', message: 'Board is not open' },
+      error: { code: 'invalidId', message: '보드가 열려 있지 않습니다' },
     };
   }
   if (request.kind === 'boardWrite' && document.revision !== request.baseRevision) {
@@ -259,7 +259,7 @@ async function fulfillBridge(request: BridgeRequest): Promise<BridgeResult> {
       return {
         requestId: request.requestId,
         ok: false,
-        error: { code: 'invalidId', message: 'Document does not match the board' },
+        error: { code: 'invalidId', message: '문서가 보드와 일치하지 않습니다' },
       };
     }
     const saved = await api.boardSave(request.document, request.baseRevision);
@@ -270,7 +270,7 @@ async function fulfillBridge(request: BridgeRequest): Promise<BridgeResult> {
   if (request.kind === 'noteEdit') {
     const node = document.nodes.find((item) => item.id === request.nodeId);
     if (!node || node.data.kind !== 'note') {
-      return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'Note not found' } };
+      return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: '노트를 찾을 수 없습니다' } };
     }
     await state.updateNodeData(node.id, {
       ...node.data,
@@ -284,7 +284,7 @@ async function fulfillBridge(request: BridgeRequest): Promise<BridgeResult> {
   if (request.kind === 'modeSwitch') {
     const node = document.nodes.find((item) => item.id === request.nodeId);
     if (!node || node.data.kind !== 'chat') {
-      return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'Chat node not found' } };
+      return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'AI 채팅 카드를 찾을 수 없습니다' } };
     }
     await state.updateNodeData(node.id, {
       ...node.data,
@@ -298,22 +298,22 @@ async function fulfillBridge(request: BridgeRequest): Promise<BridgeResult> {
 
   const parent = document.nodes.find((item) => item.id === request.parentNodeId);
   if (!parent) {
-    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'Parent node not found' } };
+    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: '상위 카드를 찾을 수 없습니다' } };
   }
   const createdId = await state.createBranchFromSelection(request.parentNodeId, request.prompt);
   if (!createdId) {
-    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'Subagent was not created' } };
+    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: '하위 에이전트를 만들지 못했습니다' } };
   }
   const created = useBoardStore.getState().document?.nodes.find((item) => item.id === createdId);
   if (created && created.data.kind === 'chat') {
     await useBoardStore.getState().updateNodeData(createdId, {
       ...created.data,
-      title: `Subagent ${request.depth}`,
+      title: `하위 에이전트 ${request.depth}`,
     });
   }
   const child = useBoardStore.getState().document?.nodes.find((item) => item.id === createdId);
   if (!child || child.data.kind !== 'chat') {
-    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: 'Subagent was not created' } };
+    return { requestId: request.requestId, ok: false, error: { code: 'invalidId', message: '하위 에이전트를 만들지 못했습니다' } };
   }
   const settings = useSettingsStore.getState();
   const personaId = personaIdFromNode(child.data);
@@ -385,7 +385,7 @@ async function importDroppedGrants(grants: FileGrant[]): Promise<void> {
         const selected = new Set(state.selectedNodeIds);
         const chat = document.nodes.find((node) => selected.has(node.id) && node.data.kind === 'chat');
         if (!chat) {
-          state.pushToast('Select a chat card before dropping a folder.', 'warning');
+          state.pushToast('폴더를 놓기 전에 AI 채팅 카드를 선택하세요.', 'warning');
           continue;
         }
         const current = useBoardStore.getState().document;
@@ -408,7 +408,7 @@ async function importDroppedGrants(grants: FileGrant[]): Promise<void> {
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (error) {
       useBoardStore.getState().pushToast(
-        error instanceof Error ? error.message : 'Could not import the dropped file.',
+        error instanceof Error ? error.message : '끌어다 놓은 파일을 가져오지 못했습니다.',
         'error',
       );
     }
@@ -838,7 +838,7 @@ function CanvasSurface() {
           release();
           if (typeof result === 'string' && current()) void insert({ kind: 'image', storageName: result, alt: file.name }, at).catch(reportModuleError);
         };
-        reader.onerror = () => { release(); if (current()) reportModuleError(new Error('Could not read pasted image')); };
+        reader.onerror = () => { release(); if (current()) reportModuleError(new Error('붙여넣은 이미지를 읽지 못했습니다')); };
         reader.onabort = release;
         reader.readAsDataURL(file);
         return;
@@ -947,7 +947,7 @@ function CanvasSurface() {
     <div
       ref={canvasRef}
       className="relative h-full w-full"
-      aria-label="Infinite canvas"
+      aria-label="무한 캔버스"
       onDragOverCapture={(event) => {
         event.preventDefault();
         if (event.dataTransfer.types.includes('application/x-branchspace-page-id')) event.dataTransfer.dropEffect = 'copy';
@@ -1027,12 +1027,12 @@ function CanvasSurface() {
       <div
         className="absolute right-3 bottom-3 z-30 flex flex-col gap-1"
         role="toolbar"
-        aria-label="Canvas zoom controls"
+        aria-label="캔버스 확대·축소"
       >
         <button
           type="button"
-          aria-label="Zoom in"
-          title="Zoom in"
+          aria-label="확대"
+          title="확대"
           onClick={() => void flow.zoomIn({ duration: 200 })}
           className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
           style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
@@ -1041,8 +1041,8 @@ function CanvasSurface() {
         </button>
         <button
           type="button"
-          aria-label="Zoom out"
-          title="Zoom out"
+          aria-label="축소"
+          title="축소"
           onClick={() => void flow.zoomOut({ duration: 200 })}
           className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
           style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
@@ -1051,8 +1051,8 @@ function CanvasSurface() {
         </button>
         <button
           type="button"
-          aria-label="Fit view"
-          title="Fit view"
+          aria-label="화면 맞춤"
+          title="화면 맞춤"
           onClick={() => void flow.fitView({ duration: 350, padding: 0.2 })}
           className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
           style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
@@ -1061,24 +1061,24 @@ function CanvasSurface() {
         </button>
         <button
           type="button"
-          aria-label="Tidy up"
-          title="Tidy up"
+          aria-label="자동 정렬"
+          title="자동 정렬"
           onClick={() => void tidyUpLayout()}
           className="flex h-7 items-center justify-center rounded-lg px-1 hover:bg-black/5 dark:hover:bg-white/10"
           style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)', fontSize: 11 }}
         >
-          Tidy
+          정렬
         </button>
         <button
           type="button"
-          aria-label={showMiniMap ? 'Hide minimap' : 'Show minimap'}
-          title={showMiniMap ? 'Hide minimap' : 'Show minimap'}
+          aria-label={showMiniMap ? '미니맵 숨기기' : '미니맵 표시'}
+          title={showMiniMap ? '미니맵 숨기기' : '미니맵 표시'}
           aria-pressed={showMiniMap}
           onClick={() => setShowMiniMap((visible) => !visible)}
           className="flex h-7 items-center justify-center rounded-lg px-1 hover:bg-black/5 dark:hover:bg-white/10"
           style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)', fontSize: 11 }}
         >
-          Map
+          미니맵
         </button>
       </div>
       {showMiniMap ? (

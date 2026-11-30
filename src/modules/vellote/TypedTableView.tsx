@@ -203,7 +203,7 @@ export function TypedTableView({ schema, rows, roster = [], onSchemaChange, onRo
     const body = csv.startsWith("\uFEFF") ? csv : `\uFEFF${csv}`;
     void api
       .saveTextExport(csvFilename(localSchema.title), "text/csv;charset=utf-8", body)
-      .catch((reason: unknown) => setColumnError(reason instanceof Error ? reason.message : "CSV export failed"));
+      .catch((reason: unknown) => setColumnError(reason instanceof Error ? reason.message : "CSV 내보내기에 실패했습니다."));
   }
 
   function moveTo(rowId: string, laneKey: string) {
@@ -237,11 +237,11 @@ export function TypedTableView({ schema, rows, roster = [], onSchemaChange, onRo
         <div className="inline-flex rounded-lg p-0.5" role="tablist" aria-label="보기" style={{ background: "var(--bs-well)" }}>
           <button type="button" role="tab" aria-selected={view === "table"} className="inline-flex items-center gap-1 rounded-md px-2.5 py-1" style={view === "table" ? { background: "var(--bs-card)", color: "var(--bs-ink)" } : { color: "var(--bs-secondary)" }} onClick={() => setView("table")}>
             <Table2 size={15} strokeWidth={1.75} aria-hidden="true" />
-            표 (Table)
+            표
           </button>
           <button type="button" role="tab" aria-selected={view === "kanban"} className="inline-flex items-center gap-1 rounded-md px-2.5 py-1" style={view === "kanban" ? { background: "var(--bs-card)", color: "var(--bs-ink)" } : { color: "var(--bs-secondary)" }} onClick={() => setView("kanban")}>
             <Kanban size={15} strokeWidth={1.75} aria-hidden="true" />
-            칸반 (Kanban)
+            칸반
           </button>
         </div>
         <button type="button" className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1" style={{ background: "var(--bs-well)", color: "var(--bs-ink)" }} onClick={addRow}>

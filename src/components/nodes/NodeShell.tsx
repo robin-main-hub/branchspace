@@ -11,14 +11,14 @@ import { reportModuleError, useModulesStore } from '../../store/modules-store';
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
 const TINTS: Array<{ id: string; label: string; value: string | null }> = [
-  { id: 'none', label: 'Default', value: null },
-  { id: 'stone', label: 'Stone', value: '#F5F5F4' },
-  { id: 'paper', label: 'Paper', value: '#FFF7ED' },
-  { id: 'warm', label: 'Warm', value: '#FFEDD5' },
-  { id: 'sage', label: 'Sage', value: '#DCFCE7' },
-  { id: 'sky', label: 'Sky', value: '#E0F2FE' },
-  { id: 'lavender', label: 'Lavender', value: '#EDE9FE' },
-  { id: 'rose', label: 'Rose', value: '#FEE2E2' },
+  { id: 'none', label: '기본', value: null },
+  { id: 'stone', label: '스톤', value: '#F5F5F4' },
+  { id: 'paper', label: '종이', value: '#FFF7ED' },
+  { id: 'warm', label: '따뜻함', value: '#FFEDD5' },
+  { id: 'sage', label: '세이지', value: '#DCFCE7' },
+  { id: 'sky', label: '하늘', value: '#E0F2FE' },
+  { id: 'lavender', label: '라벤더', value: '#EDE9FE' },
+  { id: 'rose', label: '로즈', value: '#FEE2E2' },
 ];
 
 type BoundaryProps = { children: ReactNode };
@@ -35,14 +35,14 @@ class NodeErrorBoundary extends Component<BoundaryProps, BoundaryState> {
     if (this.state.failed) {
       return (
         <div className="bs-node-card flex h-full w-full flex-col items-start justify-center gap-2 p-4">
-          <p style={{ color: 'var(--bs-ink)', fontSize: 13 }}>Something went wrong</p>
+          <p style={{ color: 'var(--bs-ink)', fontSize: 13 }}>문제가 발생했습니다</p>
           <button
             type="button"
             className="rounded-lg px-2 py-1"
             style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
             onClick={() => this.setState((current) => ({ failed: false, nonce: current.nonce + 1 }))}
           >
-            Try again
+            다시 시도
           </button>
         </div>
       );
@@ -101,7 +101,7 @@ function NodeShellBody({
   variant = 'card',
   headerExtra,
   hideDuplicate = false,
-  openLabel = 'Focus',
+  openLabel = '보기',
   onOpen,
   onTitleChange,
   minWidth = 180,
@@ -208,7 +208,7 @@ function NodeShellBody({
         {editing ? (
           <input
             value={draft}
-            aria-label="Node title"
+            aria-label="노드 제목"
             autoFocus
             onFocus={(event) => event.currentTarget.select()}
             className="nodrag nopan min-w-0 flex-1 bg-transparent outline-none"
@@ -241,14 +241,14 @@ function NodeShellBody({
             >
               <Focus {...icon} />
             </HeaderButton>
-            <HeaderButton label="More" onClick={() => {
+            <HeaderButton label="더보기" onClick={() => {
               setColorOpen(false);
               setMenu((current) => (current === 'more' ? null : 'more'));
             }}>
               <MoreVertical {...icon} />
             </HeaderButton>
             <HeaderButton
-              label="Trash"
+              label="삭제"
               onClick={() => {
                 setColorOpen(false);
                 setMenu((current) => (current === 'confirm-delete' ? null : 'confirm-delete'));
@@ -259,7 +259,7 @@ function NodeShellBody({
             {menu === 'confirm-delete' ? (
               <div
                 role="dialog"
-                aria-label="Confirm delete node"
+                aria-label="노드 삭제 확인"
                 className="nodrag nopan absolute top-8 right-2 z-30 w-44 p-2.5"
                 style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}
               >
@@ -269,7 +269,7 @@ function NodeShellBody({
                 <div className="flex items-center justify-end gap-1.5">
                   <button
                     type="button"
-                    aria-label="Cancel delete"
+                    aria-label="삭제 취소"
                     className="bs-btn-subtle nodrag nopan rounded-lg px-2.5 py-1"
                     style={{ color: 'var(--bs-secondary)', fontSize: 12, border: '1px solid var(--bs-border)' }}
                     onClick={() => setMenu(null)}
@@ -278,7 +278,7 @@ function NodeShellBody({
                   </button>
                   <button
                     type="button"
-                    aria-label="Confirm delete"
+                    aria-label="삭제 확인"
                     className="nodrag nopan rounded-lg px-2.5 py-1 font-medium"
                     style={{ background: '#dc2626', color: '#ffffff', fontSize: 12 }}
                     onClick={() => {
@@ -305,21 +305,21 @@ function NodeShellBody({
                     setMenu(null);
                   }}
                 >
-                  Copy label
+                  이름 복사
                 </button>
                 <button
                   type="button"
                   className="bs-btn-subtle nodrag nopan flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left"
-                  aria-label="Color"
+                  aria-label="색상"
                   style={{ color: 'var(--bs-ink)', fontSize: 12 }}
                   onClick={() => setColorOpen(true)}
                 >
-                  Color
+                  색상
                 </button>
                 {!hideDuplicate ? <button
                   type="button"
                   className="bs-btn-subtle nodrag nopan flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
-                  aria-label="Duplicate"
+                  aria-label="복제"
                   style={{ color: 'var(--bs-ink)', fontSize: 12 }}
                   onClick={() => {
                     setSelectedNodeIds([id]);
@@ -328,7 +328,7 @@ function NodeShellBody({
                   }}
                 >
                   <Copy {...icon} />
-                  Duplicate
+                  복제
                 </button> : null}
                 <button
                   type="button"
@@ -340,7 +340,7 @@ function NodeShellBody({
                     setMenu(null);
                   }}
                 >
-                  Select
+                  선택
                 </button>
                 {menuEntries(id, menuItems).map((item) => (
                   <button
@@ -425,7 +425,7 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
     case 'chat':
       return [
         {
-          label: 'New branch',
+      label: '새 분기',
           onClick: () => {
             void state.createBranch(nodeId).catch(fail);
           },
@@ -435,7 +435,7 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
       const page = node.data;
       return [
         {
-          label: 'Open link',
+          label: '링크 열기',
           disabled: page.url.trim().length === 0,
           onClick: () => {
             void api.openExternalUrl(page.url).catch(fail);
@@ -447,7 +447,7 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
       const post = node.data;
       return [
         {
-          label: 'Open link',
+          label: '링크 열기',
           disabled: post.url.trim().length === 0,
           onClick: () => {
             void api.openExternalUrl(post.url).catch(fail);
@@ -468,7 +468,7 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
       }
       return [
         {
-          label: 'Reveal in folder',
+          label: '폴더에서 보기',
           onClick: () => {
             void api.revealNodeFile(boardId, nodeId).catch(fail);
           },
@@ -477,7 +477,7 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
     case 'group':
       return [
         {
-          label: 'Ungroup',
+          label: '그룹 해제',
           onClick: () => {
             void state.ungroupNode(nodeId).catch(fail);
           },
@@ -487,13 +487,13 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
       const deck = node.data;
       return [
         {
-          label: deck.expanded ? 'Close deck' : 'Open deck',
+          label: deck.expanded ? '카드 묶음 닫기' : '카드 묶음 열기',
           onClick: () => {
             void state.toggleDeckExpanded(nodeId).catch(fail);
           },
         },
         {
-          label: 'Unstack',
+          label: '묶음 풀기',
           onClick: () => {
             void state.unstackDeck(nodeId).catch(fail);
           },
@@ -512,25 +512,25 @@ export function canvasNodeLabel(node: BoardNode): string {
 function labelFor(data: NodeData): string {
   switch (data.kind) {
     case 'chat':
-      return data.title?.trim() || 'Chat';
+      return data.title?.trim() || 'AI 채팅';
     case 'note':
-      return data.markdown.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '') || 'Note';
+      return data.markdown.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '') || '노트';
     case 'document':
-      return data.meta.displayName || 'Document';
+      return data.meta.displayName || '첨부 파일';
     case 'image':
-      return data.alt?.trim() || 'Image';
+      return data.alt?.trim() || '이미지';
     case 'webpage':
-      return data.title?.trim() || data.url || 'Web page';
+      return data.title?.trim() || data.url || '웹페이지';
     case 'mediaPost':
-      return data.title?.trim() || data.url || 'Media';
+      return data.title?.trim() || data.url || '영상 · 미디어';
     case 'sketch':
-      return 'Sketch';
+      return '스케치';
     case 'group':
-      return data.title.trim() || 'Group';
+      return data.title.trim() || '그룹';
     case 'deck':
-      return data.title.trim() || 'Deck';
+      return data.title.trim() || '카드 묶음';
     case 'page':
-      return useModulesStore.getState().pageViews[data.pageId]?.title.trim() || data.title?.trim() || 'Page';
+      return useModulesStore.getState().pageViews[data.pageId]?.title.trim() || data.title?.trim() || '문서';
     default: {
       const unreachable: never = data;
       return String(unreachable);

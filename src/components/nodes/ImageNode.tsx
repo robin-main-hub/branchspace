@@ -149,7 +149,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
           },
         });
       } catch (error) {
-        if (!stale()) setNotice(error instanceof Error ? error.message : 'Could not start generation');
+        if (!stale()) setNotice(error instanceof Error ? error.message : '이미지 생성을 시작하지 못했습니다');
         return;
       }
       if (!canPatch()) return;
@@ -165,7 +165,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
           },
         );
       } catch (error) {
-        failed = error instanceof Error ? error.message : 'Image generation failed';
+        failed = error instanceof Error ? error.message : '이미지 생성에 실패했습니다';
       }
       if (!canPatch()) return;
       if (api.isTauriRuntime()) {
@@ -197,7 +197,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
           },
         });
       } catch (error) {
-        failed = error instanceof Error ? error.message : 'Could not save the image';
+        failed = error instanceof Error ? error.message : '이미지를 저장하지 못했습니다';
         try {
           const latestFailed = readKind(
             useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
@@ -235,7 +235,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     const requestBoardId = useBoardStore.getState().document?.id ?? '';
     if (mountedRef.current) {
       setBusy(false);
-      setNotice('Cancelled');
+      setNotice('취소됨');
     }
     try {
       const latest = readKind(
@@ -251,7 +251,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       }
     } catch (error) {
       if (mountedRef.current) {
-        setNotice(error instanceof Error ? error.message : 'Could not cancel generation');
+        setNotice(error instanceof Error ? error.message : '이미지 생성을 취소하지 못했습니다');
       }
     }
   }
@@ -261,7 +261,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     if (!board || !data) return;
     const requestBoardId = board.id;
     if (!api.isTauriRuntime() && file.size > 2 * 1024 * 1024) {
-      setNotice('Images over 2 MB require the desktop app');
+      setNotice('2MB를 넘는 이미지는 데스크톱 앱에서 올려주세요');
       return;
     }
     try {
@@ -270,7 +270,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       await updateNodeData(id, { ...data, alt: file.name, storageName: dataUrl });
     } catch (error) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
-      setNotice(error instanceof Error ? error.message : 'Could not upload the image');
+      setNotice(error instanceof Error ? error.message : '이미지를 올리지 못했습니다');
     }
   }
 
@@ -293,7 +293,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     } catch (error) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       if (error instanceof DOMException && error.name === 'AbortError') return;
-      setNotice(error instanceof Error ? error.message : 'Could not download the image');
+      setNotice(error instanceof Error ? error.message : '이미지를 내려받지 못했습니다');
     } finally {
       downloadControllersRef.current.delete(controller);
     }
@@ -334,7 +334,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     if (!data) return;
     const board = useBoardStore.getState().document;
     if (!board) {
-      setNotice('No board is open');
+      setNotice('열린 보드가 없습니다');
       return;
     }
     const requestBoardId = board.id;
@@ -342,7 +342,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       await api.revealNodeFile(board.id, id);
     } catch (error) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
-      setNotice(error instanceof Error ? error.message : 'Could not reveal the image');
+      setNotice(error instanceof Error ? error.message : '이미지를 폴더에서 보여주지 못했습니다');
     }
   }
 
@@ -371,7 +371,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       }
     } catch (error) {
       if (!mountedRef.current) return;
-      setNotice(error instanceof Error ? error.message : 'Could not upload the image');
+      setNotice(error instanceof Error ? error.message : '이미지를 올리지 못했습니다');
     } finally {
       uploadLockRef.current = false;
       if (mountedRef.current) setUploading(false);
@@ -382,7 +382,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     <NodeShell
       id={id}
       selected={selected}
-      title={data.alt?.trim() || 'Image'}
+      title={data.alt?.trim() || '이미지'}
       frameless={Boolean(remote)}
       streaming={data.generation?.status === 'running' || busy}
       bottomHandle
@@ -390,13 +390,13 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       minHeight={220}
       menuItems={[
         {
-          label: 'Download image',
+          label: '이미지 내려받기',
           disabled: !remote,
           onClick: () => {
             void download();
           },
         },
-        ...(hasDataStorage ? [] : [{ label: 'Reveal in folder', onClick: () => void reveal() }]),
+        ...(hasDataStorage ? [] : [{ label: '폴더에서 보기', onClick: () => void reveal() }]),
       ]}
       onTitleChange={(title) => void updateNodeData(id, { ...data, alt: title })}
     >
@@ -415,13 +415,13 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
           <img src={remote} alt={data.alt ?? ''} className="h-full w-full object-cover" />
         ) : (
           <span className="flex h-full items-center justify-center" style={{ color: 'var(--bs-muted)', fontSize: 13 }}>
-            {data.generation?.status === 'running' || busy ? 'Generating' : 'No image yet'}
+            {data.generation?.status === 'running' || busy ? '생성 중' : '아직 이미지가 없습니다'}
           </span>
         )}
         {remote ? (
           <button
             type="button"
-            aria-label="Expand image"
+            aria-label="이미지 펼치기"
             className="bs-card-actions nodrag nopan absolute top-2 right-2 z-10 rounded-full px-2 py-1"
             style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 11, boxShadow: 'var(--bs-node-shadow)' }}
             onClick={(event) => {
@@ -429,26 +429,26 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
               setLightbox(true);
             }}
           >
-            Expand
+            펼치기
           </button>
         ) : null}
       </div>
       {remote ? (
         <button
           type="button"
-          aria-label="Edit / Generate"
+          aria-label="편집 / 생성"
           className="bs-card-actions nodrag nopan absolute right-3 bottom-3 z-10 rounded-full px-3 py-1"
           style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12, boxShadow: 'var(--bs-node-shadow)' }}
           onClick={() => setEditing(!editing)}
         >
-          Edit / Generate
+          편집 / 생성
         </button>
       ) : null}
       <div className="flex flex-col gap-1 px-2 pt-2 pb-2" style={{ background: 'var(--bs-card)', display: remote && !editing ? 'none' : undefined }}>
         <input
           value={prompt}
-          aria-label="Image prompt"
-          placeholder="Describe an image"
+          aria-label="이미지 프롬프트"
+          placeholder="이미지를 설명하세요"
           className="nodrag nopan nowheel w-full bg-transparent outline-none"
           style={{ color: 'var(--bs-ink)', fontSize: 13 }}
           onChange={(event) => setPrompt(event.target.value)}
@@ -480,7 +480,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
         <div className="nodrag nopan flex items-center gap-1">
           <select
             value={modelKey}
-            aria-label="Image model"
+            aria-label="이미지 모델"
             title={selectedModel().displayName ?? selectedModel().modelId}
             className="nodrag nopan nowheel min-w-0 max-w-28 flex-1 truncate rounded-lg px-1 py-1 outline-none"
             style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)', fontSize: 11 }}
@@ -499,7 +499,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
               style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
               onClick={() => void cancel()}
             >
-              Cancel
+              취소
             </button>
           ) : data.generation?.status === 'failed' ? (
             <button
@@ -509,7 +509,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
               disabled={prompt.trim().length === 0}
               onClick={() => void generate()}
             >
-              Retry
+              다시 시도
             </button>
           ) : (
             <button
@@ -519,7 +519,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
               disabled={busy || prompt.trim().length === 0}
               onClick={() => void generate()}
             >
-              Generate
+              생성
             </button>
           )}
           <button
@@ -530,7 +530,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
             onClick={() => void upload()}
           >
             <Upload strokeWidth={1.75} size={14} />
-            Upload
+            이미지 올리기
           </button>
           <input
             ref={fileRef}
@@ -562,7 +562,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
                     className="bs-btn-subtle rounded-lg px-3 py-1"
                     style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
                   >
-                    Download
+                    내려받기
                   </button>
                   {hasDataStorage ? null : (
                     <button
@@ -571,11 +571,11 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
                       className="bs-btn-subtle rounded-lg px-3 py-1"
                       style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
                     >
-                      Reveal
+                      폴더에서 보기
                     </button>
                   )}
                   <button type="button" className="bs-btn-subtle rounded-lg px-3 py-1" style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }} onClick={() => setLightbox(false)}>
-                    Close
+                    닫기
                   </button>
                 </div>
               </div>
@@ -682,7 +682,7 @@ async function downloadImage(
       return;
     }
     const response = await fetch(url, options?.signal ? { signal: options.signal } : undefined);
-    if (!response.ok) throw new Error(`Download failed (${response.status})`);
+    if (!response.ok) throw new Error(`내려받기 실패 (${response.status})`);
     const blob = await response.blob();
     const objectUrl = URL.createObjectURL(blob);
     options?.trackUrl?.(objectUrl);
@@ -696,7 +696,7 @@ async function downloadImage(
 function readDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file'));
+    reader.onerror = () => reject(reader.error ?? new Error('파일을 읽지 못했습니다'));
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
     reader.readAsDataURL(file);
   });

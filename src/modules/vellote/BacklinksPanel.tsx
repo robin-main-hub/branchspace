@@ -10,6 +10,21 @@ export type BacklinksPanelProps = {
   defaultOpen?: boolean;
 };
 
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  page: '문서',
+  note: '노트',
+  chat: '대화',
+  document: '파일',
+  webpage: '웹페이지',
+  mediaPost: '미디어',
+  image: '이미지',
+  group: '그룹',
+};
+
+function sourceKindLabel(kind: string): string {
+  return SOURCE_KIND_LABELS[kind] ?? kind;
+}
+
 export function BacklinksPanel({ documentUri, sources, onJumpToTarget, defaultOpen = false }: BacklinksPanelProps) {
   const [open, setOpen] = useState(defaultOpen);
   const refs = useMemo(() => deriveLinks(sources).backlinks[documentUri] ?? [], [documentUri, sources]);
@@ -37,7 +52,7 @@ export function BacklinksPanel({ documentUri, sources, onJumpToTarget, defaultOp
                     <span className="block truncate font-medium">{ref.sourceTitle || ref.sourceId}</span>
                     {ref.label ? <span className="block truncate" style={{ color: "var(--bs-secondary)" }}>{ref.label}</span> : null}
                   </span>
-                  <span className="shrink-0 rounded-full px-2 py-0.5" style={{ background: "var(--bs-card)", color: "var(--bs-secondary)" }}>{ref.sourceKind}</span>
+                  <span className="shrink-0 rounded-full px-2 py-0.5" style={{ background: "var(--bs-card)", color: "var(--bs-secondary)" }}>{sourceKindLabel(ref.sourceKind)}</span>
                 </button>
               </li>
             ))}

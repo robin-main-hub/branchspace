@@ -39,17 +39,17 @@ import { useSettingsStore } from '../../store/settings-store';
 const icon = { strokeWidth: 1.75, size: 15 } as const;
 
 const TAB_META: Record<SettingsTab, { label: string; icon: typeof UserRound }> = {
-  personas: { label: 'Personas', icon: UserRound },
-  skills: { label: 'Skills', icon: Sparkles },
-  subscription: { label: 'Subscription', icon: Bot },
-  apiProviders: { label: 'API providers', icon: KeyRound },
-  ollama: { label: 'Ollama', icon: Box },
-  custom: { label: 'Custom', icon: Server },
-  connectors: { label: 'Connectors', icon: Cable },
-  models: { label: 'Models', icon: Cpu },
-  shortcuts: { label: 'Shortcuts', icon: Keyboard },
-  system: { label: 'System', icon: SlidersHorizontal },
-  syncShare: { label: 'Sync & Share', icon: Cloud },
+  personas: { label: '페르소나', icon: UserRound },
+  skills: { label: '스킬', icon: Sparkles },
+  subscription: { label: '구독 CLI', icon: Bot },
+  apiProviders: { label: 'API 키', icon: KeyRound },
+  ollama: { label: 'Ollama 로컬', icon: Box },
+  custom: { label: '커스텀 모델', icon: Server },
+  connectors: { label: '외부 연동 (MCP)', icon: Cable },
+  models: { label: '모델 관리', icon: Cpu },
+  shortcuts: { label: '단축키', icon: Keyboard },
+  system: { label: '시스템 · 저장소', icon: SlidersHorizontal },
+  syncShare: { label: '동기화 · 공유', icon: Cloud },
 };
 
 const API_SPECS: Array<{ id: string; kind: ProviderKind; label: string }> = [
@@ -65,19 +65,19 @@ const API_SPECS: Array<{ id: string; kind: ProviderKind; label: string }> = [
 ];
 
 const EDGE_OPTIONS: Array<{ id: EdgeStyle; label: string }> = [
-  { id: 'default', label: 'Curve' },
-  { id: 'straight', label: 'Straight' },
-  { id: 'step', label: 'Step' },
-  { id: 'smoothstep', label: 'Smooth step' },
-  { id: 'simplebezier', label: 'Simple curve' },
+  { id: 'default', label: '곡선' },
+  { id: 'straight', label: '직선' },
+  { id: 'step', label: '직각' },
+  { id: 'smoothstep', label: '부드러운 직각' },
+  { id: 'simplebezier', label: '단순 곡선' },
 ];
 
 const SHORTCUTS: Array<{ keys: string; action: string }> = [
-  { keys: 'Cmd/Ctrl K', action: 'Search the board' },
-  { keys: 'Cmd/Ctrl Z', action: 'Undo' },
-  { keys: 'Cmd/Ctrl Shift Z', action: 'Redo' },
-  { keys: 'Cmd/Ctrl D', action: 'Duplicate selection' },
-  { keys: 'Backspace / Delete', action: 'Delete selection' },
+  { keys: 'Cmd/Ctrl K', action: '보드 내 검색' },
+  { keys: 'Cmd/Ctrl Z', action: '실행 취소' },
+  { keys: 'Cmd/Ctrl Shift Z', action: '다시 실행' },
+  { keys: 'Cmd/Ctrl D', action: '선택 항목 복제' },
+  { keys: 'Backspace / Delete', action: '선택 항목 삭제' },
 ];
 
 const fieldClass = 'w-full rounded-lg px-2.5 py-1.5 outline-none';
@@ -209,7 +209,7 @@ function PersonasPane() {
     const name = draft.name.trim();
     const prompt = draft.prompt.trim();
     if (!name || !prompt) {
-      setError('Name and prompt are required.');
+      setError('이름과 프롬프트를 입력해 주세요.');
       return;
     }
     setError('');
@@ -220,38 +220,38 @@ function PersonasPane() {
 
   return (
     <div>
-      <PaneTitle title="Personas" />
+      <PaneTitle title="페르소나" />
       <ErrorLine message={error} />
       <div className="mb-4 flex flex-col gap-2">
         <input
-          aria-label="Persona name"
+          aria-label="페르소나 이름"
           className={fieldClass}
           style={fieldStyle}
-          placeholder="Name"
+          placeholder="이름"
           value={draft.name}
           onChange={(event) => setDraft({ ...draft, name: event.target.value })}
         />
         <textarea
-          aria-label="Persona prompt"
+          aria-label="페르소나 프롬프트"
           className={`${fieldClass} min-h-24 resize-y`}
           style={fieldStyle}
-          placeholder="Prompt"
+          placeholder="프롬프트"
           value={draft.prompt}
           onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
         />
         <div className="flex gap-2">
-          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save persona')))}>
-            {draft.id ? 'Save persona' : 'Add persona'}
+          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, '페르소나를 저장하지 못했습니다.')))}>
+            {draft.id ? '페르소나 저장' : '페르소나 추가'}
           </button>
           {draft.id ? (
             <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => setDraft({ id: '', name: '', prompt: '' })}>
-              Cancel
+              취소
             </button>
           ) : null}
         </div>
       </div>
       <ul className="flex flex-col gap-2">
-        {personas.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>No personas yet.</li> : null}
+        {personas.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>아직 페르소나가 없습니다.</li> : null}
         {personas.map((persona) => (
           <li key={persona.id} className="rounded-xl px-3 py-2" style={{ border: '1px solid var(--bs-border)' }}>
             <div className="flex items-start justify-between gap-2">
@@ -263,9 +263,9 @@ function PersonasPane() {
               </div>
               <span className="flex shrink-0 gap-1">
                 <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => setDraft(persona)}>
-                  Edit
+                  편집
                 </button>
-                <button type="button" aria-label={`Delete ${persona.name}`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" onClick={() => void deletePersona(persona.id).catch((reason: unknown) => setError(errorText(reason, 'Could not delete persona')))}>
+                <button type="button" aria-label={`${persona.name} 삭제`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" onClick={() => void deletePersona(persona.id).catch((reason: unknown) => setError(errorText(reason, '페르소나를 삭제하지 못했습니다.')))}>
                   <Trash2 {...icon} />
                 </button>
               </span>
@@ -284,14 +284,14 @@ function SkillsPane() {
   return (
     <div>
       <PaneTitle
-        title="Skills"
+        title="스킬"
         action={
           <RefreshButton
-            label="Refresh"
+            label="새로고침"
             onClick={() => {
               setError('');
               void refreshSkills().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : 'Could not refresh skills');
+                setError(reason instanceof Error ? reason.message : '스킬을 새로고침하지 못했습니다.');
               });
             }}
           />
@@ -299,7 +299,7 @@ function SkillsPane() {
       />
       <ErrorLine message={error} />
       <ul className="flex flex-col gap-2">
-        {skills.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>No local skills found.</li> : null}
+        {skills.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>로컬 스킬이 없습니다.</li> : null}
         {skills.map((skill) => (
           <li key={`${skill.source}:${skill.name}`} className="rounded-xl px-3 py-2" style={{ border: '1px solid var(--bs-border)' }}>
             <p className="font-medium">{skill.name}</p>
@@ -362,7 +362,7 @@ function SubscriptionPane() {
 
   async function saveCliOptions(): Promise<void> {
     if (dangerous && !dangerAck) {
-      setError('This combination runs without asking. Tick the confirmation box to apply it.');
+      setError('이 조합은 승인 없이 실행됩니다. 확인란을 체크한 뒤 적용해 주세요.');
       return;
     }
     setError('');
@@ -385,7 +385,7 @@ function SubscriptionPane() {
       }));
       setDangerAck(false);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Could not save CLI options.');
+      setError(reason instanceof Error ? reason.message : 'CLI 옵션을 저장하지 못했습니다.');
     } finally {
       setSaving(false);
     }
@@ -394,21 +394,21 @@ function SubscriptionPane() {
   return (
     <div>
       <PaneTitle
-        title="Subscription"
+        title="구독 CLI"
         action={
           <span className="flex gap-1">
-          <RefreshButton label="Refresh Models" onClick={() => {
+          <RefreshButton label="모델 새로고침" onClick={() => {
             setError('');
             void refreshModels().catch((reason: unknown) => {
-              setError(errorText(reason, 'Could not refresh models'));
+              setError(errorText(reason, '모델을 새로고침하지 못했습니다.'));
             });
           }} />
           <RefreshButton
-            label="Refresh"
+            label="새로고침"
             onClick={() => {
               setError('');
               void refreshCliAgents().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : 'Could not detect CLIs');
+                setError(reason instanceof Error ? reason.message : 'CLI를 찾지 못했습니다.');
               });
             }}
           />
@@ -421,60 +421,60 @@ function SubscriptionPane() {
           <li key={agent.agent} className="flex items-center justify-between rounded-xl px-3 py-3" style={{ border: '1px solid var(--bs-border)' }}>
             <div>
               <p className="font-medium">{agentLabel(agent.agent)}</p>
-              <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{agent.version ?? 'Version unknown'}</p>
+              <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{agent.version ?? '버전 정보 없음'}</p>
             </div>
             <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: agent.installed ? 'var(--bs-ink)' : 'var(--bs-muted)', fontSize: 12 }}>
-              {agent.installed ? 'Detected' : 'Not found'}
+              {agent.installed ? '감지됨' : '찾을 수 없음'}
             </span>
           </li>
         ))}
       </ul>
-      <p className="mb-2 font-medium">Claude Code options</p>
+      <p className="mb-2 font-medium">Claude Code 옵션</p>
       <div className="mb-5 flex flex-col gap-2">
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Permission mode</span>
-          <select aria-label="Claude Code permission mode" className={fieldClass} style={fieldStyle} value={claude.permissionMode} onChange={(event) => setClaude({ ...claude, permissionMode: event.target.value as ClaudePermissionMode })}>
-            <option value="default">Default</option>
-            <option value="acceptEdits">Accept edits</option>
-            <option value="plan">Plan</option>
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>권한 모드</span>
+          <select aria-label="Claude Code 권한 모드" className={fieldClass} style={fieldStyle} value={claude.permissionMode} onChange={(event) => setClaude({ ...claude, permissionMode: event.target.value as ClaudePermissionMode })}>
+            <option value="default">기본</option>
+            <option value="acceptEdits">편집 자동 승인</option>
+            <option value="plan">계획 전용</option>
           </select>
         </label>
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Max turns (1-100)</span>
-          <input aria-label="Claude Code max turns" type="number" min={1} max={100} step={1} className={fieldClass} style={fieldStyle} value={claude.maxTurns} onChange={(event) => setClaude({ ...claude, maxTurns: Number(event.target.value) })} />
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>최대 턴 수 (1-100)</span>
+          <input aria-label="Claude Code 최대 턴 수" type="number" min={1} max={100} step={1} className={fieldClass} style={fieldStyle} value={claude.maxTurns} onChange={(event) => setClaude({ ...claude, maxTurns: Number(event.target.value) })} />
         </label>
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI path (optional)</span>
-          <input aria-label="Claude Code CLI path" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/claude" value={claude.cliPath ?? ''} onChange={(event) => setClaude({ ...claude, cliPath: event.target.value })} />
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI 실행 경로 (선택)</span>
+          <input aria-label="Claude Code CLI 실행 경로" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/claude" value={claude.cliPath ?? ''} onChange={(event) => setClaude({ ...claude, cliPath: event.target.value })} />
         </label>
       </div>
-      <p className="mb-2 font-medium">Codex options</p>
+      <p className="mb-2 font-medium">Codex 옵션</p>
       <div className="mb-4 flex flex-col gap-2">
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Approval policy</span>
-          <select aria-label="Codex approval policy" className={fieldClass} style={fieldStyle} value={codex.approvalPolicy} onChange={(event) => setCodex({ ...codex, approvalPolicy: event.target.value as CodexApprovalPolicy })}>
-            <option value="on-request">On request</option>
-            <option value="untrusted">Untrusted</option>
-            <option value="never">Never</option>
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>승인 정책</span>
+          <select aria-label="Codex 승인 정책" className={fieldClass} style={fieldStyle} value={codex.approvalPolicy} onChange={(event) => setCodex({ ...codex, approvalPolicy: event.target.value as CodexApprovalPolicy })}>
+            <option value="on-request">요청 시 승인</option>
+            <option value="untrusted">신뢰하지 않음</option>
+            <option value="never">승인 안 함</option>
           </select>
         </label>
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Sandbox mode</span>
-          <select aria-label="Codex sandbox mode" className={fieldClass} style={fieldStyle} value={codex.sandboxMode} onChange={(event) => setCodex({ ...codex, sandboxMode: event.target.value as CodexSandboxMode })}>
-            <option value="workspace-write">Workspace write</option>
-            <option value="read-only">Read only</option>
-            <option value="danger-full-access">Danger full access</option>
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>샌드박스 모드</span>
+          <select aria-label="Codex 샌드박스 모드" className={fieldClass} style={fieldStyle} value={codex.sandboxMode} onChange={(event) => setCodex({ ...codex, sandboxMode: event.target.value as CodexSandboxMode })}>
+            <option value="workspace-write">작업 폴더 쓰기</option>
+            <option value="read-only">읽기 전용</option>
+            <option value="danger-full-access">전체 접근 (위험)</option>
           </select>
         </label>
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI path (optional)</span>
-          <input aria-label="Codex CLI path" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/codex" value={codex.cliPath ?? ''} onChange={(event) => setCodex({ ...codex, cliPath: event.target.value })} />
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI 실행 경로 (선택)</span>
+          <input aria-label="Codex CLI 실행 경로" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/codex" value={codex.cliPath ?? ''} onChange={(event) => setCodex({ ...codex, cliPath: event.target.value })} />
         </label>
       </div>
       {dangerous ? (
         <label className="mb-3 flex items-start gap-2 rounded-xl px-3 py-2" style={{ border: '1px solid var(--bs-secondary)' }}>
-          <input type="checkbox" className="mt-1" checked={dangerAck} onChange={(event) => setDangerAck(event.target.checked)} aria-label="Confirm unsafe CLI options" />
-          <span style={{ fontSize: 12 }}>This runs without asking for approval. Tick to confirm, then save.</span>
+          <input type="checkbox" className="mt-1" checked={dangerAck} onChange={(event) => setDangerAck(event.target.checked)} aria-label="위험한 CLI 옵션 확인" />
+          <span style={{ fontSize: 12 }}>승인 없이 실행됩니다. 확인란을 체크한 뒤 저장해 주세요.</span>
         </label>
       ) : null}
       <button
@@ -482,9 +482,9 @@ function SubscriptionPane() {
         className="rounded-full px-3 py-1 disabled:opacity-40"
         style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
         disabled={saving || (dangerous && !dangerAck)}
-        onClick={() => void saveCliOptions().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not save CLI options'))}
+        onClick={() => void saveCliOptions().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'CLI 옵션을 저장하지 못했습니다.'))}
       >
-        {saving ? 'Saving...' : 'Save CLI options'}
+        {saving ? '저장 중…' : 'CLI 옵션 저장'}
       </button>
     </div>
   );
@@ -513,7 +513,7 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
           <p className="font-medium">{spec.label}</p>
           {configured ? (
             <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 11 }}>
-              Configured
+              설정됨
             </span>
           ) : null}
         </div>
@@ -521,22 +521,22 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
           type="button"
           role="switch"
           aria-checked={enabled}
-          aria-label={`${spec.label} enabled`}
+          aria-label={`${spec.label} 사용`}
           className="rounded-full px-2.5 py-1"
           style={{ background: enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-          onClick={() => void toggle().catch((reason: unknown) => setError(errorText(reason, 'Could not update provider')))}
+          onClick={() => void toggle().catch((reason: unknown) => setError(errorText(reason, '공급자를 업데이트하지 못했습니다.')))}
         >
-          {enabled ? 'On' : 'Off'}
+          {enabled ? '사용' : '끄기'}
         </button>
       </div>
       <div className="mt-2 flex gap-2">
         <input
           type="password"
           autoComplete="off"
-          aria-label={`${spec.label} API key`}
+          aria-label={`${spec.label} API 키`}
           className={fieldClass}
           style={fieldStyle}
-          placeholder={configured ? 'Replace keychain key' : 'API key'}
+          placeholder={configured ? '키체인 키 교체' : 'API 키'}
           value={secret}
           onChange={(event) => setSecret(event.target.value)}
         />
@@ -549,10 +549,10 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
             setError('');
             void setProviderCredential(spec.id, secret.trim())
               .then(() => setSecret(''))
-              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not save key'));
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '키를 저장하지 못했습니다.'));
           }}
         >
-          Save
+          저장
         </button>
         <button
           type="button"
@@ -562,10 +562,10 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
             setError('');
             void clearProviderCredential(spec.id)
               .then(() => setSecret(''))
-              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not clear key'));
+              .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '키를 지우지 못했습니다.'));
           }}
         >
-          Clear
+          지우기
         </button>
       </div>
       <ErrorLine message={error} />
@@ -576,9 +576,9 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
 function ApiProvidersPane() {
   return (
     <div>
-      <PaneTitle title="API providers" />
+      <PaneTitle title="API 키" />
       <p className="mb-3" style={{ color: 'var(--bs-muted)' }}>
-        Keys are stored in the system keychain.
+        키는 시스템 키체인에 저장됩니다.
       </p>
       <ul className="flex flex-col gap-2">
         {API_SPECS.map((spec) => (
@@ -621,7 +621,7 @@ function OllamaPane() {
 
   async function save(): Promise<void> {
     if (!isHttpUrl(baseUrl.trim())) {
-      setError('Base URL must start with http:// or https://');
+      setError('기본 주소는 http:// 또는 https://로 시작해야 합니다.');
       return;
     }
     setError('');
@@ -637,14 +637,14 @@ function OllamaPane() {
   return (
     <div>
       <PaneTitle
-        title="Ollama"
+        title="Ollama 로컬"
         action={
           <RefreshButton
-            label="Refresh models"
+            label="모델 새로고침"
             onClick={() => {
               setError('');
               void refreshModels('ollama').catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : 'Could not refresh models');
+                setError(reason instanceof Error ? reason.message : '모델을 새로고침하지 못했습니다.');
               });
             }}
           />
@@ -652,16 +652,16 @@ function OllamaPane() {
       />
       <ErrorLine message={error} />
       <label className="mb-1 block" style={{ color: 'var(--bs-secondary)' }} htmlFor="ollama-url">
-        Base URL
+        기본 주소
       </label>
       <div className="mb-4 flex gap-2">
         <input id="ollama-url" className={fieldClass} style={fieldStyle} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-        <button type="button" className="shrink-0 rounded-full px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save Ollama settings')))}>
-          Save
+        <button type="button" className="shrink-0 rounded-full px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Ollama 설정을 저장하지 못했습니다.')))}>
+          저장
         </button>
       </div>
       <ul className="flex flex-col gap-1">
-        {models.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>No models listed.</li> : null}
+        {models.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>표시할 모델이 없습니다.</li> : null}
         {models.map((model) => (
           <li key={model.modelId} className="rounded-lg px-2 py-1.5" style={{ background: 'var(--bs-well)' }}>
             {model.displayName}
@@ -673,8 +673,8 @@ function OllamaPane() {
 }
 
 const WIRE_PROTOCOLS: Array<{ id: WireProtocol; label: string }> = [
-  { id: 'chatCompletions', label: 'Chat Completions' },
-  { id: 'responses', label: 'Responses API' },
+  { id: 'chatCompletions', label: '채팅 완성' },
+  { id: 'responses', label: '응답 API' },
 ];
 
 type CustomDraft = {
@@ -696,7 +696,7 @@ const EMPTY_CUSTOM: CustomDraft = {
 };
 
 function wireProtocolLabel(protocol: WireProtocol | undefined): string {
-  return WIRE_PROTOCOLS.find((option) => option.id === protocol)?.label ?? 'Chat Completions';
+  return WIRE_PROTOCOLS.find((option) => option.id === protocol)?.label ?? '채팅 완성';
 }
 
 function errorText(reason: unknown, fallback: string): string {
@@ -724,7 +724,7 @@ function CustomPane() {
     const name = draft.name.trim();
     const baseUrl = draft.baseUrl.trim();
     if (!name || !isHttpUrl(baseUrl)) {
-      setError('Name and an http(s) base URL are required.');
+      setError('이름과 http(s) 기본 주소를 입력해 주세요.');
       return;
     }
     setError('');
@@ -744,22 +744,22 @@ function CustomPane() {
       setDraft(EMPTY_CUSTOM);
     } catch (reason: unknown) {
       setDraft((current) => ({ ...current, id }));
-      setError(errorText(reason, 'Could not refresh models'));
+      setError(errorText(reason, '공급자를 저장하지 못했습니다.'));
     }
   }
 
   return (
     <div>
-      <PaneTitle title="Custom providers" />
+      <PaneTitle title="커스텀 모델" />
       <ErrorLine message={error} />
       <div className="mb-4 flex flex-col gap-2">
-        <input aria-label="Provider name" className={fieldClass} style={fieldStyle} placeholder="Display name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
-        <input aria-label="Base URL" className={fieldClass} style={fieldStyle} placeholder="https://api.example.com/v1" value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
+        <input aria-label="공급자 이름" className={fieldClass} style={fieldStyle} placeholder="표시 이름" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
+        <input aria-label="기본 주소" className={fieldClass} style={fieldStyle} placeholder="https://api.example.com/v1" value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
         {draft.id && draft.baseUrl.trim() && draft.baseUrl.trim() !== (providers.find((item) => item.id === draft.id)?.baseUrl ?? '') ? (
-          <p role="note" style={{ color: '#D97706', fontSize: 12 }}>Base URL을 변경하면 저장된 API 키가 초기화됩니다. 저장 후 키를 다시 입력해 주세요.</p>
+          <p role="note" style={{ color: '#D97706', fontSize: 12 }}>기본 주소를 변경하면 저장된 API 키가 초기화됩니다. 저장 후 키를 다시 입력해 주세요.</p>
         ) : null}
-        <input aria-label="API key" type="password" autoComplete="off" className={fieldClass} style={fieldStyle} placeholder="API key" value={draft.secret} onChange={(event) => setDraft({ ...draft, secret: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
-        <div role="radiogroup" aria-label="Wire protocol" className="flex gap-1">
+        <input aria-label="API 키" type="password" autoComplete="off" className={fieldClass} style={fieldStyle} placeholder="API 키" value={draft.secret} onChange={(event) => setDraft({ ...draft, secret: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
+        <div role="radiogroup" aria-label="통신 규약" className="flex gap-1">
           {WIRE_PROTOCOLS.map((option) => {
             const selected = draft.wireProtocol === option.id;
             return (
@@ -778,19 +778,19 @@ function CustomPane() {
           })}
         </div>
         <div className="flex gap-2">
-          <button type="button" className="inline-flex items-center gap-1 rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save provider')))}>
+          <button type="button" className="inline-flex items-center gap-1 rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, '공급자를 저장하지 못했습니다.')))}>
             <Plus {...icon} />
-            {draft.id ? 'Save provider' : 'Add provider'}
+            {draft.id ? '공급자 저장' : '공급자 추가'}
           </button>
           {draft.id ? (
             <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => setDraft(EMPTY_CUSTOM)}>
-              Cancel
+              취소
             </button>
           ) : null}
         </div>
       </div>
       <ul className="flex flex-col gap-2">
-        {providers.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>No custom providers.</li> : null}
+        {providers.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>커스텀 공급자가 없습니다.</li> : null}
         {providers.map((provider) => {
           const configured = summaries.find((item) => item.id === provider.id)?.hasCredential ?? false;
           return (
@@ -799,7 +799,7 @@ function CustomPane() {
                 <div className="min-w-0">
                   <p className="flex items-center gap-2 font-medium">
                     {provider.displayName}
-                    {configured ? <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', fontSize: 11 }}>Configured</span> : null}
+                    {configured ? <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', fontSize: 11 }}>설정됨</span> : null}
                   </p>
                   <p className="truncate" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{provider.baseUrl}</p>
                   <p style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>{wireProtocolLabel(provider.wireProtocol)}</p>
@@ -811,9 +811,9 @@ function CustomPane() {
                     aria-checked={provider.enabled}
                     className="rounded-full px-2 py-1"
                     style={{ background: provider.enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: provider.enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-                    onClick={() => void upsertProvider({ ...provider, enabled: !provider.enabled }).catch((reason: unknown) => setError(errorText(reason, 'Could not update provider')))}
+                    onClick={() => void upsertProvider({ ...provider, enabled: !provider.enabled }).catch((reason: unknown) => setError(errorText(reason, '공급자를 업데이트하지 못했습니다.')))}
                   >
-                    {provider.enabled ? 'On' : 'Off'}
+                    {provider.enabled ? '사용' : '끄기'}
                   </button>
                   <button
                     type="button"
@@ -821,13 +821,13 @@ function CustomPane() {
                     style={{ background: 'var(--bs-well)' }}
                     onClick={() => setDraft({ id: provider.id, name: provider.displayName, baseUrl: provider.baseUrl ?? '', secret: '', enabled: provider.enabled, wireProtocol: provider.wireProtocol ?? 'chatCompletions' })}
                   >
-                    Edit
+                    편집
                   </button>
-                  <button type="button" aria-label={`Delete ${provider.displayName}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteProvider(provider.id).catch((reason: unknown) => setError(errorText(reason, 'Could not delete provider')))}>
+                  <button type="button" aria-label={`${provider.displayName} 삭제`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteProvider(provider.id).catch((reason: unknown) => setError(errorText(reason, '공급자를 삭제하지 못했습니다.')))}>
                     <Trash2 {...icon} />
                   </button>
-                  <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)' }} onClick={() => void clearProviderCredential(provider.id).catch((reason: unknown) => setError(errorText(reason, 'Could not clear key')))}>
-                    Clear key
+                  <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)' }} onClick={() => void clearProviderCredential(provider.id).catch((reason: unknown) => setError(errorText(reason, '키를 지우지 못했습니다.')))}>
+                    키 지우기
                   </button>
                 </span>
               </div>
@@ -869,12 +869,12 @@ function normalizeSecretMap(raw: string): string {
   if (trimmed.startsWith('{')) {
     const parsed: unknown = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('Secret map must be a JSON object.');
+      throw new Error('비밀값 목록은 JSON 객체여야 합니다.');
     }
     const entries = Object.entries(parsed as Record<string, unknown>);
     for (const [key, value] of entries) {
-      if (!key.trim()) throw new Error('Secret map has an empty key.');
-      if (typeof value !== 'string') throw new Error(`Secret "${key}" must be a string.`);
+      if (!key.trim()) throw new Error('비밀값 목록에 빈 키가 있습니다.');
+      if (typeof value !== 'string') throw new Error(`비밀값 "${key}"은(는) 문자열이어야 합니다.`);
     }
     return JSON.stringify(Object.fromEntries(entries));
   }
@@ -884,10 +884,10 @@ function normalizeSecretMap(raw: string): string {
     if (!entry || entry.startsWith('#')) return;
     const split = entry.indexOf('=');
     if (split <= 0) {
-      throw new Error(`Line ${index + 1}: expected KEY=value.`);
+      throw new Error(`${index + 1}번째 줄: KEY=value 형식이어야 합니다.`);
     }
     const key = entry.slice(0, split).trim();
-    if (!key) throw new Error(`Line ${index + 1}: key is empty.`);
+    if (!key) throw new Error(`${index + 1}번째 줄: 키가 비어 있습니다.`);
     result[key] = entry.slice(split + 1).trim();
   });
   return JSON.stringify(result);
@@ -911,10 +911,10 @@ function SecretMapField({ label, value, placeholder, onChange }: { label: string
         className="mt-1 rounded-full px-2 py-0.5"
         style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)', fontSize: 12 }}
         aria-pressed={visible}
-        aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+        aria-label={visible ? `${label} 숨기기` : `${label} 보기`}
         onClick={() => setVisible((next) => !next)}
       >
-        {visible ? 'Hide' : 'Show'}
+        {visible ? '숨기기' : '보기'}
       </button>
     </div>
   );
@@ -930,15 +930,15 @@ function ConnectorsPane() {
   async function save(): Promise<void> {
     const name = draft.name.trim();
     if (!name) {
-      setError('Name is required.');
+      setError('이름을 입력해 주세요.');
       return;
     }
     if (draft.transport === 'stdio' && !draft.command.trim()) {
-      setError('Stdio connectors need a command.');
+      setError('stdio 연결에는 명령이 필요합니다.');
       return;
     }
     if (draft.transport !== 'stdio' && !isHttpUrl(draft.url.trim())) {
-      setError('HTTP and SSE connectors need an http(s) URL.');
+      setError('HTTP/SSE 연결에는 http(s) 주소가 필요합니다.');
       return;
     }
     setError('');
@@ -957,7 +957,7 @@ function ConnectorsPane() {
       envSecret = normalizeSecretMap(draft.envSecret);
       headerSecret = normalizeSecretMap(draft.headerSecret);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Invalid secret map.');
+      setError(reason instanceof Error ? reason.message : '비밀값 목록이 올바르지 않습니다.');
       return;
     }
     await upsertMcpServer(server);
@@ -968,52 +968,52 @@ function ConnectorsPane() {
 
   return (
     <div>
-      <PaneTitle title="Connectors" />
+      <PaneTitle title="외부 연동 (MCP)" />
       <ErrorLine message={error} />
       <div className="mb-4 flex flex-col gap-2">
-        <input aria-label="Connector name" className={fieldClass} style={fieldStyle} placeholder="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
-        <select aria-label="Transport" className={fieldClass} style={fieldStyle} value={draft.transport} onChange={(event) => setDraft({ ...draft, transport: event.target.value as McpTransport })}>
+        <input aria-label="연결 이름" className={fieldClass} style={fieldStyle} placeholder="이름" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+        <select aria-label="전송 방식" className={fieldClass} style={fieldStyle} value={draft.transport} onChange={(event) => setDraft({ ...draft, transport: event.target.value as McpTransport })}>
           <option value="stdio">stdio</option>
           <option value="http">http</option>
           <option value="sse">sse</option>
         </select>
         {draft.transport === 'stdio' ? (
           <>
-            <input aria-label="Command" className={fieldClass} style={fieldStyle} placeholder="Command" value={draft.command} onChange={(event) => setDraft({ ...draft, command: event.target.value })} />
-            <input aria-label="Arguments" className={fieldClass} style={fieldStyle} placeholder="Arguments" value={draft.args} onChange={(event) => setDraft({ ...draft, args: event.target.value })} />
+            <input aria-label="명령" className={fieldClass} style={fieldStyle} placeholder="명령" value={draft.command} onChange={(event) => setDraft({ ...draft, command: event.target.value })} />
+            <input aria-label="인수" className={fieldClass} style={fieldStyle} placeholder="인수" value={draft.args} onChange={(event) => setDraft({ ...draft, args: event.target.value })} />
           </>
         ) : (
-          <input aria-label="Server URL" className={fieldClass} style={fieldStyle} placeholder="https://example.com/mcp" value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
+          <input aria-label="서버 주소" className={fieldClass} style={fieldStyle} placeholder="https://example.com/mcp" value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
         )}
         <SecretMapField
-          label="Environment secrets"
+          label="환경 변수 비밀값"
           placeholder={'KEY=value\nANOTHER_KEY=value'}
           value={draft.envSecret}
           onChange={(value) => setDraft({ ...draft, envSecret: value })}
         />
         <SecretMapField
-          label="Header secrets"
+          label="헤더 비밀값"
           placeholder={'Authorization=Bearer ...\nX-Api-Key=value'}
           value={draft.headerSecret}
           onChange={(value) => setDraft({ ...draft, headerSecret: value })}
         />
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
-          Enabled
+          사용
         </label>
         <div className="flex gap-2">
-          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not save connector'))}>
-            {draft.id ? 'Save connector' : 'Add connector'}
+          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '연결을 저장하지 못했습니다.'))}>
+            {draft.id ? '연결 저장' : '연결 추가'}
           </button>
           {draft.id ? (
             <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => setDraft(EMPTY_SERVER)}>
-              Cancel
+              취소
             </button>
           ) : null}
         </div>
       </div>
       <ul className="flex flex-col gap-2">
-        {servers.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>No connectors.</li> : null}
+        {servers.length === 0 ? <li style={{ color: 'var(--bs-muted)' }}>외부 연동이 없습니다.</li> : null}
         {servers.map((server) => (
           <li key={server.id} className="flex items-center justify-between gap-2 rounded-xl px-3 py-2" style={{ border: '1px solid var(--bs-border)' }}>
             <div className="min-w-0">
@@ -1031,9 +1031,9 @@ function ConnectorsPane() {
                 aria-checked={server.enabled}
                 className="rounded-full px-2 py-1"
                 style={{ background: server.enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: server.enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-                onClick={() => void upsertMcpServer({ ...server, enabled: !server.enabled }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not update connector'))}
+                onClick={() => void upsertMcpServer({ ...server, enabled: !server.enabled }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '연결을 업데이트하지 못했습니다.'))}
               >
-                {server.enabled ? 'On' : 'Off'}
+                {server.enabled ? '사용' : '끄기'}
               </button>
               <button
                 type="button"
@@ -1053,9 +1053,9 @@ function ConnectorsPane() {
                   })
                 }
               >
-                Edit
+                편집
               </button>
-              <button type="button" aria-label={`Delete ${server.name}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteMcpServer(server.id).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not delete connector'))}>
+              <button type="button" aria-label={`${server.name} 삭제`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteMcpServer(server.id).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '연결을 삭제하지 못했습니다.'))}>
                 <Trash2 {...icon} />
               </button>
             </span>
@@ -1108,7 +1108,7 @@ function ModelSelect({
           if (next) onChange(next);
         }}
       >
-        <option value="">Select a model</option>
+        <option value="">모델 선택</option>
         {missing ? <option value={encodeModel(missing)}>{missing.displayName}</option> : null}
         {groups.map((group) => (
           <optgroup key={group.id} label={group.label}>
@@ -1138,23 +1138,23 @@ function ModelsPane() {
   return (
     <div>
       <PaneTitle
-        title="Models"
+        title="모델 관리"
         action={
           <RefreshButton
-            label="Refresh all"
+            label="전체 새로고침"
             onClick={() => {
               setError('');
               void refreshModels().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : 'Could not refresh models');
+                setError(reason instanceof Error ? reason.message : '모델을 새로고침하지 못했습니다.');
               });
             }}
           />
         }
       />
       <ErrorLine message={error} />
-      <ModelSelect label="Default Chat" value={encodeModel(config.defaultChatModel)} current={config.defaultChatModel} groups={groups} onChange={(model) => void assign({ defaultChatModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
-      <ModelSelect label="Default Title" value={encodeModel(config.defaultTitleModel)} current={config.defaultTitleModel} groups={groups} onChange={(model) => void assign({ defaultTitleModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
-      <ModelSelect label="Default Orchestrator" value={encodeModel(config.defaultOrchestratorModel)} current={config.defaultOrchestratorModel} groups={groups} onChange={(model) => void assign({ defaultOrchestratorModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
+      <ModelSelect label="기본 채팅 모델" value={encodeModel(config.defaultChatModel)} current={config.defaultChatModel} groups={groups} onChange={(model) => void assign({ defaultChatModel: model }).catch((reason: unknown) => setError(errorText(reason, '기본 모델을 저장하지 못했습니다.')))} />
+      <ModelSelect label="기본 제목 모델" value={encodeModel(config.defaultTitleModel)} current={config.defaultTitleModel} groups={groups} onChange={(model) => void assign({ defaultTitleModel: model }).catch((reason: unknown) => setError(errorText(reason, '기본 모델을 저장하지 못했습니다.')))} />
+      <ModelSelect label="기본 오케스트레이터 모델" value={encodeModel(config.defaultOrchestratorModel)} current={config.defaultOrchestratorModel} groups={groups} onChange={(model) => void assign({ defaultOrchestratorModel: model }).catch((reason: unknown) => setError(errorText(reason, '기본 모델을 저장하지 못했습니다.')))} />
     </div>
   );
 }
@@ -1244,7 +1244,7 @@ function ShortcutsPane() {
       setValue(next);
     } catch (reason) {
       setValue(previous);
-      setError(reason instanceof Error ? reason.message : 'Could not update the global shortcut.');
+      setError(reason instanceof Error ? reason.message : '전역 단축키를 업데이트하지 못했습니다.');
     } finally {
       setSaving(false);
     }
@@ -1290,7 +1290,7 @@ function ShortcutsPane() {
       return;
     }
     if (outcome.kind === 'needs-modifier') {
-      setError('Add Command, Control, or Option to the shortcut. Single keys are not allowed.');
+      setError('단축키에 Command, Control, Option 중 하나를 함께 눌러 주세요. 단일 키는 사용할 수 없습니다.');
       return;
     }
     event.preventDefault();
@@ -1305,7 +1305,7 @@ function ShortcutsPane() {
   function commit(): void {
     const next = value.trim();
     if (!next) {
-      setError('Record a shortcut or turn the global shortcut off.');
+      setError('단축키를 녹화하거나 전역 단축키를 꺼 주세요.');
       setValue(shortcut);
       return;
     }
@@ -1314,7 +1314,7 @@ function ShortcutsPane() {
 
   return (
     <div>
-      <PaneTitle title="Shortcuts" />
+      <PaneTitle title="단축키" />
       <table className="mb-4 w-full text-left">
         <tbody>
           {SHORTCUTS.map((row) => (
@@ -1336,20 +1336,20 @@ function ShortcutsPane() {
         style={{ border: '1px solid var(--bs-border)' }}
         onClick={() => (enabled ? disable() : enable())}
       >
-        <span>Global shortcut</span>
-        <span style={{ color: 'var(--bs-muted)' }}>{enabled ? 'On' : 'Off'}</span>
+        <span>전역 단축키</span>
+        <span style={{ color: 'var(--bs-muted)' }}>{enabled ? '켜짐' : '꺼짐'}</span>
       </button>
       <label className="block" htmlFor="global-shortcut">
         <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
-          Shortcut recorder
+          단축키 녹화
         </span>
-        <p className="mb-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Press Enter to save, Esc to cancel</p>
+        <p className="mb-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Enter로 저장, Esc로 취소</p>
         <input
           id="global-shortcut"
-          aria-label="Global shortcut"
+          aria-label="전역 단축키"
           className={fieldClass}
           style={fieldStyle}
-          placeholder="Press keys..."
+          placeholder="키를 눌러 주세요…"
           value={value}
           readOnly
           disabled={saving}
@@ -1378,6 +1378,17 @@ function PathRow({ label, value }: { label: string; value: string | undefined })
   );
 }
 
+const THEME_LABELS: Record<ThemeMode, string> = {
+  system: '시스템',
+  light: '라이트',
+  dark: '다크',
+};
+
+const GESTURE_LABELS: Record<GesturePreset, string> = {
+  trackpad: '트랙패드',
+  mouse: '마우스',
+};
+
 function SystemPane() {
   const config = useSettingsStore((state) => state.config);
   const setTheme = useSettingsStore((state) => state.setTheme);
@@ -1395,7 +1406,7 @@ function SystemPane() {
     void api.getAppPaths().then((next) => {
       if (alive) setPaths(next);
     }).catch((reason: unknown) => {
-      if (alive) setError(reason instanceof Error ? reason.message : 'Could not read storage paths');
+      if (alive) setError(reason instanceof Error ? reason.message : '저장소 경로를 읽지 못했습니다.');
     });
     return () => {
       alive = false;
@@ -1403,7 +1414,7 @@ function SystemPane() {
   }, []);
 
   function patch(recipe: (current: AppConfig) => AppConfig): void {
-    void updateConfig(recipe).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not update settings'));
+    void updateConfig(recipe).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '설정을 업데이트하지 못했습니다.'));
   }
 
   function commitPinch(value: number): void {
@@ -1413,49 +1424,49 @@ function SystemPane() {
 
   return (
     <div>
-      <PaneTitle title="System" />
+      <PaneTitle title="시스템 · 저장소" />
       <ErrorLine message={error} />
-      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Theme</p>
-      <div className="mb-4 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="Theme">
+      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>테마</p>
+      <div className="mb-4 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="테마">
         {(['system', 'light', 'dark'] as const satisfies readonly ThemeMode[]).map((mode) => (
           <button
             key={mode}
             type="button"
             aria-pressed={config.theme === mode}
-            className="rounded-full px-3 py-1 capitalize"
+            className="whitespace-nowrap rounded-full px-3 py-1 capitalize"
             style={{ background: config.theme === mode ? 'var(--bs-card)' : 'transparent', color: config.theme === mode ? 'var(--bs-ink)' : 'var(--bs-muted)' }}
-            onClick={() => void setTheme(mode).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not change theme'))}
+            onClick={() => void setTheme(mode).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '테마를 변경하지 못했습니다.'))}
           >
-            {mode}
+            {THEME_LABELS[mode]}
           </button>
         ))}
       </div>
-      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Navigation</p>
-      <div className="mb-3 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="Navigation">
+      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>캔버스 조작</p>
+      <div className="mb-3 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="캔버스 조작">
         {(['trackpad', 'mouse'] as const satisfies readonly GesturePreset[]).map((preset) => (
           <button
             key={preset}
             type="button"
             aria-pressed={config.navigation.gesturePreset === preset}
-            className="rounded-full px-3 py-1 capitalize"
+            className="whitespace-nowrap rounded-full px-3 py-1 capitalize"
             style={{
               background: config.navigation.gesturePreset === preset ? 'var(--bs-card)' : 'transparent',
               color: config.navigation.gesturePreset === preset ? 'var(--bs-ink)' : 'var(--bs-muted)',
             }}
             onClick={() => patch((current) => ({ ...current, navigation: { ...current.navigation, gesturePreset: preset } }))}
           >
-            {preset}
+            {GESTURE_LABELS[preset]}
           </button>
         ))}
       </div>
       <label className="mb-4 block" htmlFor="pinch-zoom">
         <span className="mb-1 flex justify-between" style={{ color: 'var(--bs-secondary)' }}>
-          Pinch zoom sensitivity
+          확대/축소 감도
           <span>{pinch}</span>
         </span>
         <input
           id="pinch-zoom"
-          aria-label="Pinch zoom sensitivity"
+          aria-label="확대/축소 감도"
           type="range"
           min={1}
           max={20}
@@ -1468,10 +1479,10 @@ function SystemPane() {
         />
       </label>
       <label className="mb-4 block" htmlFor="edge-style">
-        <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Edge style</span>
+        <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>연결선 스타일</span>
         <select
           id="edge-style"
-          aria-label="Edge style"
+          aria-label="연결선 스타일"
           className={fieldClass}
           style={fieldStyle}
           value={config.edgeStyle}
@@ -1489,11 +1500,11 @@ function SystemPane() {
           ))}
         </select>
       </label>
-      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Storage</p>
+      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>저장소</p>
       <dl className="mb-4 flex flex-col gap-2">
-        <PathRow label="Data" value={paths?.dataDir} />
-        <PathRow label="Config" value={paths?.configDir} />
-        <PathRow label="Workspaces" value={paths?.workspacesDir} />
+        <PathRow label="데이터" value={paths?.dataDir} />
+        <PathRow label="설정" value={paths?.configDir} />
+        <PathRow label="작업 폴더" value={paths?.workspacesDir} />
       </dl>
       <div className="mb-4 flex flex-col gap-2">
         <button
@@ -1504,8 +1515,8 @@ function SystemPane() {
           style={{ border: '1px solid var(--bs-border)' }}
           onClick={() => patch((current) => ({ ...current, uiSounds: !current.uiSounds }))}
         >
-          <span>UI sounds</span>
-          <span style={{ color: 'var(--bs-muted)' }}>{config.uiSounds ? 'On' : 'Off'}</span>
+          <span>UI 효과음</span>
+          <span style={{ color: 'var(--bs-muted)' }}>{config.uiSounds ? '켜짐' : '꺼짐'}</span>
         </button>
         <button
           type="button"
@@ -1515,8 +1526,8 @@ function SystemPane() {
           style={{ border: '1px solid var(--bs-border)' }}
           onClick={() => patch((current) => ({ ...current, recordHistory: !current.recordHistory }))}
         >
-          <span>Record history</span>
-          <span style={{ color: 'var(--bs-muted)' }}>{config.recordHistory ? 'On' : 'Off'}</span>
+          <span>변경 기록 저장</span>
+          <span style={{ color: 'var(--bs-muted)' }}>{config.recordHistory ? '켜짐' : '꺼짐'}</span>
         </button>
       </div>
     </div>
@@ -1583,7 +1594,7 @@ export function SettingsModal() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Settings"
+        aria-label="설정"
         className="flex overflow-hidden"
         style={{
           width: 920,
@@ -1598,7 +1609,7 @@ export function SettingsModal() {
         }}
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <nav className="flex w-56 shrink-0 flex-col gap-0.5 overflow-auto p-2" style={{ background: 'var(--bs-well)' }} aria-label="Settings sections">
+        <nav className="flex w-56 shrink-0 flex-col gap-0.5 overflow-auto p-2" style={{ background: 'var(--bs-well)' }} aria-label="설정 항목">
           {SETTINGS_TABS.map((item) => {
             const meta = TAB_META[item];
             const ItemIcon = meta.icon;
@@ -1608,7 +1619,7 @@ export function SettingsModal() {
                 key={item}
                 type="button"
                 aria-current={selected ? 'page' : undefined}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left"
+                className="flex items-center gap-2 whitespace-nowrap rounded-xl px-2.5 py-2 text-left"
                 style={{ background: selected ? 'var(--bs-card)' : 'transparent', color: selected ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}
                 onClick={() => setActiveSettingsTab(item)}
               >
@@ -1620,7 +1631,7 @@ export function SettingsModal() {
         </nav>
         <section className="flex min-w-0 flex-1 flex-col">
           <div className="flex justify-end px-3 pt-3">
-            <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" aria-label="Close settings" onClick={() => setSettingsOpen(false)}>
+            <button type="button" className="inline-flex h-8 w-8 items-center justify-center rounded-lg" aria-label="설정 닫기" onClick={() => setSettingsOpen(false)}>
               <X {...icon} />
             </button>
           </div>

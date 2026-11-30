@@ -106,18 +106,18 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
     <section
       className="nowheel nopan nodrag w-full rounded-2xl p-2"
       style={barStyle}
-      aria-label="Queued prompts"
+      aria-label="대기 중인 프롬프트"
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="flex items-center gap-2 px-1">
-        <p className="min-w-0 flex-1 font-medium">Queued prompts</p>
+        <p className="min-w-0 flex-1 font-medium">대기 중인 프롬프트</p>
         <button
           type="button"
           className="rounded-full px-3 py-1"
           style={wellStyle}
           onClick={() => (props.paused ? props.onResume(props.nodeId) : props.onPause(props.nodeId))}
         >
-          {props.paused ? 'Resume' : 'Pause'}
+          {props.paused ? '계속' : '일시 중지'}
         </button>
         <button
           type="button"
@@ -126,7 +126,7 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
           disabled={items.length === 0}
           onClick={() => props.onClear(props.nodeId)}
         >
-          Clear
+          지우기
         </button>
       </div>
       {props.haltReason ? (
@@ -143,7 +143,7 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
                 {editing ? (
                   <textarea
                     ref={fieldRef}
-                    aria-label="Edit queued prompt"
+                    aria-label="대기 중인 프롬프트 편집"
                     className="w-full resize-none rounded-lg px-2 py-1"
                     style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)' }}
                     rows={2}
@@ -155,7 +155,7 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
                   <p className="whitespace-pre-wrap">{item.text}</p>
                 )}
                 {item.status === 'paused' && !editing ? (
-                  <p style={quietStyle}>Paused</p>
+                  <p style={quietStyle}>일시 중지됨</p>
                 ) : null}
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
                   {editing ? (
@@ -167,15 +167,15 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
                         disabled={draft.trim().length === 0}
                         onClick={() => commit(item.id)}
                       >
-                        Save
+                        저장
                       </button>
                       <button type="button" className="rounded-full px-3 py-1" style={ghostStyle} onClick={() => cancel(item.id)}>
-                        Cancel
+                        취소
                       </button>
                     </>
                   ) : (
                     <button type="button" className="rounded-full px-3 py-1" style={wellStyle} onClick={() => begin(item)}>
-                      Edit
+                      편집
                     </button>
                   )}
                   <button
@@ -185,10 +185,10 @@ export function PendingQueueBar(props: PendingQueueBarProps) {
                     disabled={index === 0 || editing}
                     onClick={() => props.onMoveUp(item.id)}
                   >
-                    Move up
+                    위로 이동
                   </button>
                   <button type="button" className="rounded-full px-3 py-1" style={ghostStyle} onClick={() => props.onRemove(item.id)}>
-                    Delete
+                    삭제
                   </button>
                 </div>
               </li>

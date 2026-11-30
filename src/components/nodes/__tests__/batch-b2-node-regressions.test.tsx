@@ -118,7 +118,7 @@ describe('batch B2 node regressions', () => {
     await act(async () => {
       title.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    const input = host?.querySelector('input[aria-label="Node title"]');
+    const input = host?.querySelector('input[aria-label="노드 제목"]');
     if (!(input instanceof HTMLInputElement)) throw new Error('missing title input');
     expect(document.activeElement).toBe(input);
     expect(input.selectionStart).toBe(0);
@@ -149,7 +149,7 @@ describe('batch B2 node regressions', () => {
     await act(async () => {
       body.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     });
-    const textarea = host?.querySelector('textarea[aria-label="Note markdown"]');
+    const textarea = host?.querySelector('textarea[aria-label="노트 마크다운"]');
     if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('missing note textarea');
     expect(document.activeElement).toBe(textarea);
   });

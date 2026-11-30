@@ -54,16 +54,16 @@ function fullTextFor(node: BoardNode, pageViews: Readonly<Record<string, PageVie
 
 function labelFor(node: BoardNode, pageViews: Readonly<Record<string, PageView>>): string {
   const data = node.data;
-  if (data.kind === 'chat') return data.title || 'Chat';
-  if (data.kind === 'note') return 'Note';
-  if (data.kind === 'document') return data.meta.displayName || 'Document';
-  if (data.kind === 'webpage') return data.title || data.url || 'Web';
-  if (data.kind === 'mediaPost') return data.title || 'Media';
-  if (data.kind === 'image') return data.alt || 'Image';
-  if (data.kind === 'sketch') return 'Sketch';
-  if (data.kind === 'group') return data.title || 'Group';
-  if (data.kind === 'page') return pageViews[data.pageId]?.title.trim() || data.title?.trim() || 'Page';
-  if (data.kind === 'deck') return data.title || 'Deck';
+  if (data.kind === 'chat') return data.title || 'AI 채팅';
+  if (data.kind === 'note') return '노트';
+  if (data.kind === 'document') return data.meta.displayName || '첨부 파일';
+  if (data.kind === 'webpage') return data.title || data.url || '웹페이지';
+  if (data.kind === 'mediaPost') return data.title || '영상 · 미디어';
+  if (data.kind === 'image') return data.alt || '이미지';
+  if (data.kind === 'sketch') return '스케치';
+  if (data.kind === 'group') return data.title || '그룹';
+  if (data.kind === 'page') return pageViews[data.pageId]?.title.trim() || data.title?.trim() || '문서';
+  if (data.kind === 'deck') return data.title || '카드 묶음';
   const unreachable: never = data;
   return String(unreachable);
 }
@@ -180,7 +180,7 @@ export function SearchPalette() {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Search the canvas"
+        aria-label="보드 내 검색"
         className="w-full max-w-xl overflow-hidden"
         style={{
           background: 'var(--bs-card)',
@@ -207,16 +207,16 @@ export function SearchPalette() {
             ref={inputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search nodes and messages"
-            aria-label="Search nodes and messages"
+            placeholder="카드와 메시지 검색"
+            aria-label="카드와 메시지 검색"
             className="w-full bg-transparent outline-none"
             style={{ fontSize: 'var(--bs-ui-size)' }}
           />
         </label>
-        <ul className="max-h-80 overflow-auto py-1" role="listbox" aria-label="Search results">
+        <ul className="max-h-80 overflow-auto py-1" role="listbox" aria-label="검색 결과">
           {results.length === 0 ? (
             <li className="px-3 py-6 text-center" style={{ color: 'var(--bs-muted)' }}>
-              No matches
+              검색 결과 없음
             </li>
           ) : (
             results.map((hit, index) => (
@@ -245,26 +245,26 @@ export function SearchPalette() {
           style={{ borderTop: '1px solid var(--bs-border)', color: 'var(--bs-muted)', fontSize: 12 }}
         >
           <span aria-live="polite">
-            {results.length === 0 ? '0 matches' : `${active + 1} / ${results.length} matches`}
+            {results.length === 0 ? '검색 결과 없음' : `${active + 1} / ${results.length}개`}
           </span>
           <div className="flex items-center gap-1">
             <button
               type="button"
-              aria-label="Previous match"
+              aria-label="이전 검색 결과"
               disabled={results.length === 0}
               className="rounded-md px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10"
               onClick={() => step(-1)}
             >
-              ↑ Prev
+              ↑ 이전
             </button>
             <button
               type="button"
-              aria-label="Next match"
+              aria-label="다음 검색 결과"
               disabled={results.length === 0}
               className="rounded-md px-2 py-1 hover:bg-black/5 dark:hover:bg-white/10"
               onClick={() => step(1)}
             >
-              ↓ Next
+              ↓ 다음
             </button>
           </div>
         </div>

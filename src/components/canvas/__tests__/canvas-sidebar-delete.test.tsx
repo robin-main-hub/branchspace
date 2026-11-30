@@ -55,7 +55,7 @@ describe('CanvasSidebar delete confirmation', () => {
       root?.render(<CanvasSidebar />);
     });
     const container = host!;
-    click(buttonByLabel(container, 'Delete Board A'));
+    click(buttonByLabel(container, 'Board A 삭제'));
     expect(deleteBoard).not.toHaveBeenCalled();
     expect(container.textContent).toContain('삭제할까요?');
 
@@ -78,7 +78,7 @@ describe('CanvasSidebar delete confirmation', () => {
       root?.render(<CanvasSidebar />);
     });
     const container = host!;
-    click(buttonByLabel(container, 'Delete folder Clients'));
+    click(buttonByLabel(container, 'Clients 폴더 삭제'));
     expect(deleteFolder).not.toHaveBeenCalled();
     expect(container.textContent).toContain('삭제할까요?');
 

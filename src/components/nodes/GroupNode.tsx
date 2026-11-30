@@ -22,17 +22,17 @@ export function GroupNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       id={id}
       selected={selected}
       variant="group"
-      title={data.title.trim() || 'Group'}
+      title={data.title.trim() || '그룹'}
       minWidth={240}
       minHeight={160}
       onTitleChange={(title) => void updateNodeData(id, { ...data, title })}
       headerExtra={
         <span className="flex items-center gap-1">
           <button type="button" style={{ color: 'var(--bs-ink)', fontSize: 12 }} onClick={() => void tidy()}>
-            Tidy up
+            자동 정렬
           </button>
           <button type="button" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={() => void ungroupNode(id)}>
-            Ungroup
+            그룹 해제
           </button>
         </span>
       }

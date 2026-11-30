@@ -3,6 +3,16 @@ import { isImeConfirm } from '../../../lib/ime';
 import type { StatusCatalog, StatusCatalogOp, StatusColor, StatusPatch } from '../types';
 import { STATUS_COLOR_LIST, isStatusColor, statusColorTokens } from './status-colors';
 
+const COLOR_LABELS: Record<StatusColor, string> = {
+  stone: '회색',
+  sky: '하늘색',
+  sage: '세이지색',
+  warm: '따뜻한 색',
+  rose: '장미색',
+  lavender: '라벤더색',
+  paper: '종이색',
+};
+
 export type StatusPopoverProps = {
   catalog: StatusCatalog;
   selectedStatusId: string | null;
@@ -260,7 +270,7 @@ export function StatusPopover({
           color: 'var(--bs-secondary)',
         }}
       >
-        편집
+        {managing ? '편집 완료' : '상태 편집'}
       </button>
     </div>
   );
@@ -335,7 +345,7 @@ function ColorDots({
             key={color}
             type="button"
             role="option"
-            aria-label={color}
+            aria-label={COLOR_LABELS[color]}
             aria-selected={selected}
             disabled={disabled}
             onClick={() => onPick(color)}

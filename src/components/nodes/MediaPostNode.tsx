@@ -45,7 +45,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
     const board = useBoardStore.getState().document;
     const target = httpUrl(url);
     if (!board || !target) {
-      setError('Enter an http or https URL');
+      setError('http 또는 https URL을 입력하세요');
       return;
     }
     resolveLockRef.current = true;
@@ -55,7 +55,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
       const saved = await api.mediaPostResolve(board.id, id, target, board.revision);
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not resolve the post');
+      setError(caught instanceof Error ? caught.message : '게시물을 불러오지 못했습니다');
     } finally {
       resolveLockRef.current = false;
       setBusy(false);
@@ -73,7 +73,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
       const saved = await api.mediaExtractStills(board.id, id, board.revision);
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not extract stills');
+      setError(caught instanceof Error ? caught.message : '장면 캡처를 추출하지 못했습니다');
     } finally {
       extractLockRef.current = false;
       setExtractingStills(false);
@@ -85,7 +85,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
       id={id}
       selected={selected}
       streaming={busy}
-      title={data.title?.trim() || 'Media'}
+      title={data.title?.trim() || '영상 · 미디어'}
       minWidth={260}
       minHeight={200}
       onTitleChange={(title) => {
@@ -97,7 +97,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
       <div className={`nodrag nopan flex items-center gap-1 px-2 pt-1 ${resolved ? 'bs-card-actions' : ''}`}>
         <input
           value={url}
-          aria-label="Post URL"
+          aria-label="게시물 URL"
           placeholder="https://"
           className="nodrag nopan nowheel min-w-0 flex-1 bg-transparent outline-none"
           style={{ color: 'var(--bs-ink)', fontSize: 13 }}
@@ -108,7 +108,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
           }}
         />
         <button type="button" className="bs-btn-primary nodrag nopan rounded-lg px-2 py-1" style={{ color: 'var(--bs-ink)', fontSize: 12 }} disabled={busy} onClick={() => void resolve()}>
-          Resolve
+          불러오기
         </button>
       </div>
       <div className="relative mx-2 mt-2 overflow-hidden" style={{ aspectRatio: '16 / 9', borderRadius: 16, background: 'var(--bs-well)' }}>
@@ -121,7 +121,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
             type="button"
             className="nodrag nopan absolute top-1/2 left-1/2 inline-flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
             style={{ background: 'rgba(255,255,255,0.72)', color: 'var(--bs-ink)', backdropFilter: 'blur(6px)' }}
-            aria-label="Open post"
+            aria-label="게시물 열기"
             disabled={!playableUrl}
             onClick={() => {
               if (!playableUrl) return;
@@ -141,7 +141,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
       </div>
       <details open={showTranscript} onToggle={(event) => setShowTranscript(event.currentTarget.open)} className="nowheel nopan mx-2 mt-2 mb-2" style={{ fontSize: 13 }}>
         <summary className="flex items-center gap-2" style={{ color: 'var(--bs-secondary)', cursor: 'pointer' }}>
-          Transcript
+          자막
           <span
             className="rounded-full px-2 py-0.5"
             style={{
@@ -155,7 +155,7 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
         </summary>
         {status.error ? <p className="mt-1" style={{ color: status.color, fontSize: 12 }}>{status.error}</p> : null}
         <p className="nowheel nopan overscroll-contain mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap" style={{ color: 'var(--bs-ink)' }}>
-          {data.transcript?.trim() || 'No transcript yet'}
+          {data.transcript?.trim() || '아직 자막이 없습니다'}
         </p>
       </details>
       {error ? <p className="px-3 pb-2" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{error}</p> : null}
@@ -169,17 +169,17 @@ export function MediaPostNode({ id, data: raw, selected }: NodeProps<Node<Record
         }}
       >
         <ExternalLink {...icon} />
-        Open
+        링크 열기
       </button>
       <button
         type="button"
-        aria-label="Extract stills"
+        aria-label="장면 캡처 추출"
         className="nodrag nopan mx-2 mb-2 inline-flex w-fit items-center gap-1"
         style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
         disabled={!resolved || extractingStills}
         onClick={() => void extractStills()}
       >
-        {extractingStills ? 'Extracting…' : 'Extract stills'}
+        {extractingStills ? '추출 중…' : '장면 캡처 추출'}
       </button>
     </NodeShell>
   );
@@ -201,14 +201,14 @@ function transcriptStatus(data: { transcript?: string; transcriptStatus?: Transc
   const failedColor = '#b45309';
   if (data.transcriptStatus === 'ready') {
     return {
-      label: `Transcript ready${data.transcriptLanguage ? ` (${data.transcriptLanguage})` : ''}`,
+      label: `자막 준비됨${data.transcriptLanguage ? ` (${data.transcriptLanguage})` : ''}`,
       color: readyColor,
       background: 'rgba(34,197,94,0.12)',
     };
   }
   if (data.transcriptStatus === 'unavailable') {
     return {
-      label: 'No transcript',
+      label: '자막 없음',
       color: neutralColor,
       background: 'rgba(148,163,184,0.12)',
       ...(data.transcriptError ? { error: data.transcriptError } : {}),
@@ -216,14 +216,14 @@ function transcriptStatus(data: { transcript?: string; transcriptStatus?: Transc
   }
   if (data.transcriptStatus === 'failed') {
     return {
-      label: 'Extraction failed',
+      label: '추출 실패',
       color: failedColor,
       background: 'rgba(249,115,22,0.12)',
       ...(data.transcriptError ? { error: data.transcriptError } : {}),
     };
   }
   return {
-    label: data.transcript?.trim() ? 'Transcript ready' : 'No transcript yet',
+    label: data.transcript?.trim() ? '자막 준비됨' : '아직 자막이 없습니다',
     color: data.transcript?.trim() ? readyColor : neutralColor,
     background: data.transcript?.trim() ? 'rgba(34,197,94,0.12)' : 'rgba(148,163,184,0.12)',
   };

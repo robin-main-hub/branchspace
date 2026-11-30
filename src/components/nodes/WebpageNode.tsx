@@ -40,7 +40,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
     const board = useBoardStore.getState().document;
     const target = httpUrl(url);
     if (!board || !target) {
-      setError('Enter an http or https URL');
+      setError('http 또는 https URL을 입력하세요');
       return;
     }
     fetchLockRef.current = true;
@@ -54,7 +54,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
-      setError(caught instanceof Error ? caught.message : 'Could not fetch the page');
+      setError(caught instanceof Error ? caught.message : '페이지를 불러오지 못했습니다');
     } finally {
       fetchLockRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -66,19 +66,19 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       id={id}
       selected={selected}
       streaming={busy}
-      title={data.title?.trim() || 'Web page'}
+      title={data.title?.trim() || '웹페이지'}
       minWidth={260}
       minHeight={180}
       menuItems={[
         {
-          label: 'Open link',
+          label: '링크 열기',
           disabled: !savedUrl,
           title: data.url,
           onClick: () => {
             if (savedUrl) void api.openExternalUrl(savedUrl).catch(reportModuleError);
           },
         },
-        { label: resolved ? 'Refresh page' : 'Fetch page', disabled: busy, onClick: () => void fetchPage() },
+        { label: resolved ? '페이지 새로고침' : '페이지 불러오기', disabled: busy, onClick: () => void fetchPage() },
       ]}
       onTitleChange={(title) => {
         const node = useBoardStore.getState().document?.nodes.find((item) => item.id === id);
@@ -89,14 +89,14 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       <div className="flex items-center gap-1 px-3 py-1">
         <Globe {...icon} color="var(--bs-muted)" />
         <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)', fontSize: 11 }}>
-          {host || 'Web page'}
+          {host || '웹페이지'}
         </span>
         {resolved ? (
           <button
             type="button"
             className="bs-btn-subtle bs-card-actions nodrag nopan inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5"
             style={{ color: 'var(--bs-secondary)', fontSize: 11 }}
-            aria-label="Refresh page"
+            aria-label="페이지 새로고침"
             onClick={() => void fetchPage()}
           >
             <RefreshCw {...icon} />
@@ -112,13 +112,13 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
           }}
         >
           <ExternalLink {...icon} />
-          Open in Browser
+          브라우저에서 열기
         </button>
       </div>
       <div className="nodrag nopan flex items-center gap-1 px-2 pb-1">
         <input
           value={url}
-          aria-label="Page URL"
+          aria-label="페이지 URL"
           placeholder="https://"
           className="nodrag nopan nowheel min-w-0 flex-1 bg-transparent outline-none"
           style={{ color: 'var(--bs-ink)', fontSize: 13 }}
@@ -136,7 +136,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
           onClick={() => void fetchPage()}
         >
           <RefreshCw {...icon} />
-          {resolved ? 'Re-fetch' : 'Fetch'}
+          {resolved ? '다시 불러오기' : '불러오기'}
         </button>
       </div>
       <div className="nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-3 pb-3">
@@ -146,7 +146,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
             <SafeMarkdown text={data.markdown} />
           </div>
         ) : (
-          <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>Fetch a page to preview it.</p>
+          <p style={{ color: 'var(--bs-muted)', fontSize: 13 }}>페이지를 불러오면 여기에 미리보기가 표시됩니다.</p>
         )}
       </div>
     </NodeShell>

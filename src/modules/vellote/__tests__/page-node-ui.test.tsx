@@ -103,7 +103,7 @@ it('adds, renames, deletes and restores a custom status through the drawer Statu
   await click('추가');
   const added = useModulesStore.getState().statusCatalog.statuses.find((entry) => entry.name === '검토 UI');
   expect(added).toBeDefined();
-  await click('편집');
+  await click('상태 편집');
   const renamed = await input('검토 UI 이름', '검토 완료 UI');
   await act(async () => renamed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(useModulesStore.getState().statusCatalog.statuses.find((entry) => entry.id === added?.id)?.name).toBe('검토 완료 UI');
@@ -179,7 +179,7 @@ it('places a dragged page at the flow position and prevents keyboard duplication
   await act(async () => root.render(<BranchCanvas />));
   const place = vi.spyOn(useBoardStore.getState(), 'placePage');
   const transfer = { types: ['application/x-branchspace-page-id'], getData: () => value.pageId, dropEffect: 'none' };
-  const canvas = host.querySelector('[aria-label="Infinite canvas"]')!;
+  const canvas = host.querySelector('[aria-label="무한 캔버스"]')!;
   const drop = new MouseEvent('drop', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 });
   Object.defineProperty(drop, 'dataTransfer', { value: transfer });
   await act(async () => { canvas.dispatchEvent(drop); });
@@ -241,7 +241,7 @@ it('ignores IME Enter in TagEditor and StatusPopover', async () => {
   await act(async () => add.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(catalogOp).toHaveBeenCalledWith({ op: 'add', name: '검토', color: 'stone' });
   catalogOp.mockClear();
-  await click('편집');
+  await click('상태 편집');
   const rename = await input('One 이름', '이름 변경');
   await act(async () => rename.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })));
   expect(catalogOp).not.toHaveBeenCalled();
@@ -422,7 +422,8 @@ function seed(nodes: BoardNode[], edges: BoardEdge[] = []): void {
 }
 
 function navButton(name: 'prev' | 'next'): HTMLButtonElement {
-  const found = [...host.querySelectorAll('button')].find((entry) => (entry.textContent ?? '').toLowerCase().includes(name));
+  const text = name === 'prev' ? '이전 검색 결과' : '다음 검색 결과';
+  const found = [...host.querySelectorAll('button')].find((entry) => (entry.getAttribute('aria-label') ?? entry.textContent ?? '').includes(text));
   if (!found) throw new Error(`Missing ${name} button`);
   return found as HTMLButtonElement;
 }
@@ -433,11 +434,11 @@ it('opens the node menu from the real node handler with chat actions', async () 
   await act(async () => {
     contextmenu(host.querySelector('[data-node="chat1"]')!);
   });
-  expect(host.querySelector('[aria-label="Node menu"]')).not.toBeNull();
-  expect(button('New branch')).toBeDefined();
-  expect(button('Generate title')).toBeDefined();
+  expect(host.querySelector('[aria-label="카드 메뉴"]')).not.toBeNull();
+  expect(button('새 분기')).toBeDefined();
+  expect(button('제목 생성')).toBeDefined();
   const before = useBoardStore.getState().document!.nodes.length;
-  await click('New branch');
+  await click('새 분기');
   await vi.waitFor(() => expect(useBoardStore.getState().document!.nodes.length).toBe(before + 1));
   expect(useBoardStore.getState().contextMenu).toBeNull();
 });
@@ -448,7 +449,7 @@ it('generates chat titles from the node menu', async () => {
   await act(async () => {
     contextmenu(host.querySelector('[data-node="chat1"]')!);
   });
-  await click('Generate title');
+  await click('제목 생성');
   await act(async () => { await vi.waitFor(() => {
     const node = useBoardStore.getState().document!.nodes.find((entry) => entry.id === 'chat1');
     if (!node || node.data.kind !== 'chat') throw new Error('Missing chat node');
@@ -464,8 +465,8 @@ it('opens the selection menu when the node belongs to a multiselection', async (
   await act(async () => {
     contextmenu(host.querySelector('[data-node="a"]')!);
   });
-  expect(host.querySelector('[aria-label="Selection menu"]')).not.toBeNull();
-  expect(button('Group')).toBeDefined();
+  expect(host.querySelector('[aria-label="선택 메뉴"]')).not.toBeNull();
+  expect(button('그룹 묶기')).toBeDefined();
   expect(button('선택 삭제')).toBeDefined();
 });
 
@@ -476,10 +477,10 @@ it('opens the selection menu from the selection handler with inline delete confi
   await act(async () => {
     contextmenu(host.querySelector('[data-selection="strip"]')!);
   });
-  expect(host.querySelector('[aria-label="Selection menu"]')).not.toBeNull();
-  expect(button('Align Top')).toBeDefined();
-  expect(button('Distribute Horizontal')).toBeDefined();
-  expect(button('Tidy up')).toBeDefined();
+  expect(host.querySelector('[aria-label="선택 메뉴"]')).not.toBeNull();
+  expect(button('위쪽 정렬')).toBeDefined();
+  expect(button('가로 간격 맞춤')).toBeDefined();
+  expect(button('자동 정렬')).toBeDefined();
   await click('선택 삭제');
   expect(button('삭제')).toBeDefined();
   await click('취소');
@@ -496,11 +497,11 @@ it('confirms node deletion inline before removing', async () => {
   await act(async () => {
     contextmenu(host.querySelector('[data-node="n1"]')!);
   });
-  await click('Delete');
+  await click('삭제');
   expect(button('삭제')).toBeDefined();
   await click('취소');
   expect(useBoardStore.getState().document!.nodes.some((node) => node.id === 'n1')).toBe(true);
-  await click('Delete');
+  await click('삭제');
   await click('삭제');
   await vi.waitFor(() => expect(useBoardStore.getState().document!.nodes.some((node) => node.id === 'n1')).toBe(false));
 });
@@ -514,7 +515,7 @@ it('skips the node menu for typing targets and active text selection', async () 
   await act(async () => {
     contextmenu(field);
   });
-  expect(host.querySelector('[aria-label="Node menu"]')).toBeNull();
+  expect(host.querySelector('[aria-label="카드 메뉴"]')).toBeNull();
   expect(useBoardStore.getState().contextMenu).toBeNull();
   field.remove();
   node.textContent = 'hello selectable';
@@ -526,7 +527,7 @@ it('skips the node menu for typing targets and active text selection', async () 
   await act(async () => {
     contextmenu(node);
   });
-  expect(host.querySelector('[aria-label="Node menu"]')).toBeNull();
+  expect(host.querySelector('[aria-label="카드 메뉴"]')).toBeNull();
   expect(useBoardStore.getState().contextMenu).toBeNull();
   selection?.removeAllRanges();
 });
@@ -537,11 +538,11 @@ it('keeps node menus open when the node contextmenu bubbles to the canvas', asyn
   await act(async () => {
     contextmenu(host.querySelector('[data-node="a"]')!);
   });
-  expect(host.querySelector('[aria-label="Node menu"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="카드 메뉴"]')).not.toBeNull();
   await act(async () => {
     contextmenu(host.querySelector('[data-node="a"]')!);
   });
-  expect(host.querySelector('[aria-label="Node menu"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="카드 메뉴"]')).not.toBeNull();
 });
 
 it('opens external links from the webpage node menu and reveals local files', async () => {
@@ -554,13 +555,13 @@ it('opens external links from the webpage node menu and reveals local files', as
   await act(async () => {
     contextmenu(host.querySelector('[data-node="w1"]')!);
   });
-  await click('Open link');
+  await click('링크 열기');
   expect(opened).toHaveBeenCalledWith('https://example.com/page', '_blank', 'noopener,noreferrer');
   await act(async () => {
     contextmenu(host.querySelector('[data-node="d1"]')!);
   });
-  expect(button('Reveal in folder')).toBeDefined();
-  await click('Reveal in folder');
+  expect(button('폴더에서 보기')).toBeDefined();
+  await click('폴더에서 보기');
   expect(useBoardStore.getState().contextMenu).toBeNull();
   opened.mockRestore();
 });
@@ -578,14 +579,14 @@ it('unstacks decks and ungroups groups from the node menu', async () => {
   await act(async () => {
     contextmenu(host.querySelector('[data-node="d1"]')!);
   });
-  expect(button('Open deck')).toBeDefined();
-  await click('Unstack');
+  expect(button('카드 묶음 열기')).toBeDefined();
+  await click('묶음 풀기');
   await vi.waitFor(() => expect(useBoardStore.getState().document!.nodes.some((node) => node.id === 'd1')).toBe(false));
   expect(useBoardStore.getState().document!.nodes.find((node) => node.id === 'm1')?.parentId).toBeUndefined();
   await act(async () => {
     contextmenu(host.querySelector('[data-node="g1"]')!);
   });
-  await click('Ungroup');
+  await click('그룹 풀기');
   await vi.waitFor(() => expect(useBoardStore.getState().document!.nodes.some((node) => node.id === 'g1')).toBe(false));
   expect(useBoardStore.getState().document!.nodes.find((node) => node.id === 'c1')?.position).toEqual({ x: 410, y: 10 });
 });
@@ -597,22 +598,22 @@ it('tints and duplicates non-page nodes while hiding duplicate for pages', async
   await act(async () => {
     contextmenu(host.querySelector('[data-node="n1"]')!);
   });
-  await click('Sky');
+  await click('하늘색');
   expect(useBoardStore.getState().document!.nodes.find((node) => node.id === 'n1')?.style?.tint).toBe('#E0F2FE');
   await act(async () => {
     contextmenu(host.querySelector('[data-node="n1"]')!);
   });
   const before = useBoardStore.getState().document!.nodes.length;
-  await click('Duplicate');
+  await click('복제');
   await act(async () => { await vi.waitFor(() => expect(useBoardStore.getState().document!.nodes.length).toBe(before + 1)); });
   await act(async () => {
     contextmenu(host.querySelector('[data-node="p1"]')!);
   });
-  expect(button('Open')).toBeDefined();
+  expect(button('열기')).toBeDefined();
   expect(button('연결 문서 펼치기')).toBeDefined();
   const labels = [...host.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent);
-  expect(labels).not.toContain('Duplicate');
-  await click('Open');
+  expect(labels).not.toContain('복제');
+  await click('열기');
   await vi.waitFor(() => expect(useModulesStore.getState().activePageId).toBe(value.pageId));
 });
 
@@ -626,19 +627,19 @@ it('searches full node and page text with match count and next/prev', async () =
     searchOpen: true,
   });
   await act(async () => root.render(<SearchPalette />));
-  expect(host.querySelector('[aria-label="Search the canvas"]')).not.toBeNull();
-  await input('Search nodes and messages', 'needle');
-  await vi.waitFor(() => expect(host.textContent).toMatch(/1\s*\/\s*2\s*matches/));
+  expect(host.querySelector('[aria-label="보드 내 검색"]')).not.toBeNull();
+  await input('카드와 메시지 검색', 'needle');
+  await vi.waitFor(() => expect(host.textContent).toMatch(/1\s*\/\s*2\s*개/));
   expect(host.textContent).toContain('needle-middle-text');
   await act(async () => {
     navButton('next').click();
   });
-  expect(host.textContent).toMatch(/2\s*\/\s*2\s*matches/);
+  expect(host.textContent).toMatch(/2\s*\/\s*2\s*개/);
   await act(async () => {
     navButton('prev').click();
   });
-  expect(host.textContent).toMatch(/1\s*\/\s*2\s*matches/);
-  const field = host.querySelector('input[aria-label="Search nodes and messages"]')!;
+  expect(host.textContent).toMatch(/1\s*\/\s*2\s*개/);
+  const field = host.querySelector('input[aria-label="카드와 메시지 검색"]')!;
   await act(async () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
@@ -647,7 +648,7 @@ it('searches full node and page text with match count and next/prev', async () =
   await act(async () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   });
-  expect(host.textContent).toMatch(/2\s*\/\s*2\s*matches/);
+  expect(host.textContent).toMatch(/2\s*\/\s*2\s*개/);
   expect(useBoardStore.getState().focusNodeId).toBe('p1');
   await act(async () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -655,7 +656,7 @@ it('searches full node and page text with match count and next/prev', async () =
   expect(useBoardStore.getState().focusNodeId).toBe('chat1');
   expect(useBoardStore.getState().searchOpen).toBe(true);
   await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
-  expect(host.textContent).toMatch(/1\s*\/\s*2\s*matches/);
+  expect(host.textContent).toMatch(/1\s*\/\s*2\s*개/);
   expect(useBoardStore.getState().focusNodeId).toBe('chat1');
 });
 
@@ -666,10 +667,10 @@ it('opens search on Cmd+K and the command palette on Cmd+Shift+K', async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', metaKey: true, bubbles: true, cancelable: true }));
   });
   expect(useBoardStore.getState().searchOpen).toBe(true);
-  expect(host.querySelector('[aria-label="Search the canvas"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="보드 내 검색"]')).not.toBeNull();
   expect(useModulesStore.getState().openModal).toBeNull();
   await act(async () => {
-    host.querySelector('input[aria-label="Search nodes and messages"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    host.querySelector('input[aria-label="카드와 메시지 검색"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
   expect(useBoardStore.getState().searchOpen).toBe(false);
   await act(async () => {
@@ -765,7 +766,7 @@ it('copies internal edges and pastes with a +32 offset', async () => {
 it('pastes native image files and https urls as canvas nodes', async () => {
   seed([chatNode('a', 'a')]);
   await act(async () => root.render(<BranchCanvas />));
-  const canvas = host.querySelector('[aria-label="Infinite canvas"]')!;
+  const canvas = host.querySelector('[aria-label="무한 캔버스"]')!;
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 30, 800, 600));
   const imagePaste = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(imagePaste, 'clipboardData', { value: { files: [new File([new Uint8Array([137, 80, 78, 71])], 'pasted.png', { type: 'image/png' })], getData: () => '' } });
@@ -791,10 +792,10 @@ it('pastes native image files and https urls as canvas nodes', async () => {
 it('toggles the minimap and zooms from the compact controls', async () => {
   seed([chatNode('a', 'a')]);
   await act(async () => root.render(<BranchCanvas />));
-  expect(host.querySelector('[aria-label="Canvas zoom controls"]')).not.toBeNull();
-  await click('Zoom in');
+  expect(host.querySelector('[aria-label="캔버스 확대·축소"]')).not.toBeNull();
+  await click('확대');
   expect(flow.zoomIn).toHaveBeenCalled();
-  await click('Show minimap');
+  await click('미니맵 표시');
   expect(host.querySelector('[data-testid="minimap"]')).not.toBeNull();
 });
 
@@ -898,12 +899,12 @@ it('requires board-delete confirmation in the sidebar', async () => {
   const board = useBoardStore.getState().document!;
   const remove = vi.spyOn(useBoardStore.getState(), 'deleteBoard').mockResolvedValue();
   await act(async () => root.render(<CanvasSidebar />));
-  await click(`Delete ${board.name}`);
+  await click(`${board.name} 삭제`);
   expect(remove).not.toHaveBeenCalled();
   expect(host.textContent).toContain('삭제할까요?');
   await click('취소');
   expect(host.textContent).not.toContain('삭제할까요?');
-  await click(`Delete ${board.name}`);
+  await click(`${board.name} 삭제`);
   await click('삭제');
   expect(remove).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledWith(board.id);

@@ -3,7 +3,7 @@ import { READ_ONLY_TOOLTIP, sessionAllowBlocked } from '../ApprovalStackBar';
 
 describe('session allow allowlist', () => {
   it('enables Allow for this reply only for read-only tools on known servers', () => {
-    expect(READ_ONLY_TOOLTIP).toBe('Allow for this reply is only available for read-only tools');
+    expect(READ_ONLY_TOOLTIP).toBe('이 답변에서 허용은 읽기 전용 도구에만 사용할 수 있습니다');
     expect(sessionAllowBlocked('branchspace_board', 'board_list_notes')).toBe(false);
     expect(sessionAllowBlocked('Claude-Code', 'Read')).toBe(false);
     expect(sessionAllowBlocked('codex', 'grep')).toBe(false);

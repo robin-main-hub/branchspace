@@ -31,7 +31,7 @@ export function ToastStack() {
         >
           {toast.tone === 'error' ? <AlertCircle {...icon} color="#DC2626" /> : <Check {...icon} color="#16A34A" />}
           <p className="min-w-0 flex-1 text-xs leading-5">{toast.message}</p>
-          <button type="button" aria-label="Dismiss notification" className="rounded-md p-0.5" onClick={() => dismissToast(toast.id)}>
+          <button type="button" aria-label="알림 닫기" className="rounded-md p-0.5" onClick={() => dismissToast(toast.id)}>
             <X {...icon} />
           </button>
         </div>
