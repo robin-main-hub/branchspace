@@ -16,6 +16,7 @@ pub enum NodeType {
     Sketch,
     Group,
     Deck,
+    Page,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -511,6 +512,16 @@ pub struct DeckNodeData {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "../../src/lib/bindings.ts")]
+pub struct PageNodeData {
+    pub page_id: String,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/lib/bindings.ts")]
@@ -524,6 +535,7 @@ pub enum NodeData {
     Sketch(SketchNodeData),
     Group(GroupNodeData),
     Deck(DeckNodeData),
+    Page(PageNodeData),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -562,6 +574,9 @@ pub struct BoardEdge {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_handle: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1239,6 +1254,7 @@ mod tests {
             SketchNodeData,
             GroupNodeData,
             DeckNodeData,
+            PageNodeData,
             NodeData,
             BoardNode,
             BoardEdge,
@@ -1318,5 +1334,116 @@ mod tests {
         assert!(!hints.web_search);
         assert!(hints.image_gen);
         assert!(hints.code_exec);
+    }
+
+    fn note_node(id: &str, markdown: &str) -> BoardNode {
+        BoardNode {
+            id: id.to_owned(),
+            node_type: NodeType::Note,
+            position: NodePosition { x: 1.0, y: 2.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Note(NoteNodeData {
+                markdown: markdown.to_owned(),
+                size: NoteSize::Portrait,
+                version: 1,
+                extra: serde_json::Map::new(),
+            }),
+        }
+    }
+
+    fn edge(label: Option<&str>) -> BoardEdge {
+        BoardEdge {
+            id: "e1".to_owned(),
+            source: "n1".to_owned(),
+            target: "n2".to_owned(),
+            source_handle: None,
+            target_handle: None,
+            label: label.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn page_node_and_edge_label_round_trip() {
+        let node = BoardNode {
+            id: "page1".to_owned(),
+            node_type: NodeType::Page,
+            position: NodePosition { x: 4.0, y: 5.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Page(PageNodeData {
+                page_id: "doc-1".to_owned(),
+                title: Some("Spec".to_owned()),
+            }),
+        };
+        let raw = serde_json::to_string(&node).expect("serialize page");
+        assert!(raw.contains("\"type\":\"page\""));
+        assert!(raw.contains("\"kind\":\"page\""));
+        assert!(raw.contains("\"pageId\":\"doc-1\""));
+        assert!(raw.contains("\"title\":\"Spec\""));
+        let decoded: BoardNode = serde_json::from_str(&raw).expect("deserialize page");
+        assert_eq!(decoded, node);
+
+        let untitled = PageNodeData {
+            page_id: "doc-2".to_owned(),
+            title: None,
+        };
+        let untitled_raw = serde_json::to_string(&untitled).expect("serialize untitled");
+        assert!(!untitled_raw.contains("title"));
+        let untitled_back: PageNodeData =
+            serde_json::from_str(&untitled_raw).expect("deserialize untitled");
+        assert_eq!(untitled_back, untitled);
+
+        let labeled = edge(Some("depends"));
+        let labeled_raw = serde_json::to_string(&labeled).expect("serialize label");
+        assert!(labeled_raw.contains("\"label\":\"depends\""));
+        let labeled_back: BoardEdge =
+            serde_json::from_str(&labeled_raw).expect("deserialize label");
+        assert_eq!(labeled_back, labeled);
+
+        let unlabeled = edge(None);
+        let unlabeled_raw = serde_json::to_string(&unlabeled).expect("serialize unlabeled");
+        assert!(!unlabeled_raw.contains("label"));
+        let unlabeled_back: BoardEdge =
+            serde_json::from_str(&unlabeled_raw).expect("deserialize unlabeled");
+        assert_eq!(unlabeled_back.label, None);
+        let legacy = r#"{"id":"e1","source":"n1","target":"n2"}"#;
+        let legacy_back: BoardEdge = serde_json::from_str(legacy).expect("legacy edge");
+        assert_eq!(legacy_back, unlabeled);
+    }
+
+    #[test]
+    fn legacy_board_without_page_or_edge_label_keeps_canonical_hash() {
+        let document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Legacy".to_owned(),
+            folder: None,
+            revision: 9,
+            view_mode: ViewMode::Linear,
+            last_viewport: Viewport {
+                x: 8.0,
+                y: 9.0,
+                zoom: 2.0,
+            },
+            last_active_node_id: Some("n1".to_owned()),
+            created_at: 11,
+            updated_at: 22,
+            nodes: vec![note_node("n1", "hi")],
+            edges: vec![edge(None)],
+        };
+        let expected = concat!(
+            r#"{"name":"Legacy","folder":null,"nodes":[{"id":"n1","type":"note","position":{"x":1.0,"y":2.0},"data":{"kind":"note","markdown":"hi","size":"portrait","version":1}}],"#,
+            r#""edges":[{"id":"e1","source":"n1","target":"n2"}]}"#
+        );
+        let hash = crate::sync::canonical_content_sha256(&document).expect("hash");
+        let expected_hash = crate::security::sha256_hex(expected.as_bytes());
+        assert_eq!(hash, expected_hash);
+        let serialized = serde_json::to_string(&document.edges[0]).expect("edge");
+        assert!(!serialized.contains("label"));
+        assert!(!expected.contains("page"));
     }
 }

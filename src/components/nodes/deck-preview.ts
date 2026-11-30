@@ -75,6 +75,8 @@ export function memberCard(member: BoardNode): DeckCardLayer {
 function memberPreview(member: BoardNode): { title: string; excerpt: string } {
   const data = member.data;
   switch (data.kind) {
+    case 'page':
+      return { title: data.title ?? '문서', excerpt: '' };
     case 'note':
       return { title: noteTitle(data.markdown), excerpt: noteExcerpt(data.markdown) };
     case 'document':

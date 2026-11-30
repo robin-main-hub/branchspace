@@ -3,9 +3,11 @@ import { Search } from 'lucide-react';
 import { api, type BoardSearchHit } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import type { BoardDocument, BoardNode } from '../../lib/bindings';
+import type { PageView } from '../../modules/vellote/types';
 import { useBoardStore } from '../../store/board-store';
+import { useModulesStore } from '../../store/modules-store';
 
-function labelFor(node: BoardNode): string {
+function labelFor(node: BoardNode, pageViews: Readonly<Record<string, PageView>>): string {
   const data = node.data;
   if (data.kind === 'chat') return data.title || 'Chat';
   if (data.kind === 'note') return 'Note';
@@ -15,21 +17,28 @@ function labelFor(node: BoardNode): string {
   if (data.kind === 'image') return data.alt || 'Image';
   if (data.kind === 'sketch') return 'Sketch';
   if (data.kind === 'group') return data.title || 'Group';
-  return data.title || 'Deck';
+  if (data.kind === 'page') return pageViews[data.pageId]?.title.trim() || data.title?.trim() || 'Page';
+  if (data.kind === 'deck') return data.title || 'Deck';
+  const unreachable: never = data;
+  return String(unreachable);
 }
 
-function localHits(document: BoardDocument | null, query: string): BoardSearchHit[] {
+function localHits(
+  document: BoardDocument | null,
+  query: string,
+  pageViews: Readonly<Record<string, PageView>>,
+): BoardSearchHit[] {
   if (!document) return [];
   const needle = query.trim().toLocaleLowerCase();
   return document.nodes
-    .filter((node) => !needle || labelFor(node).toLocaleLowerCase().includes(needle))
+    .filter((node) => !needle || labelFor(node, pageViews).toLocaleLowerCase().includes(needle))
     .map((node) => ({
       boardId: document.id,
       boardName: document.name,
       ...(document.folder ? { folder: document.folder } : {}),
       nodeId: node.id,
       nodeType: node.type,
-      label: labelFor(node),
+      label: labelFor(node, pageViews),
       snippet: '',
     }));
 }
@@ -38,6 +47,7 @@ export function SearchPalette() {
   const open = useBoardStore((state) => state.searchOpen);
   const setSearchOpen = useBoardStore((state) => state.setSearchOpen);
   const document = useBoardStore((state) => state.document);
+  const pageViews = useModulesStore((state) => state.pageViews);
   const selectBoard = useBoardStore((state) => state.selectBoard);
   const focusNode = useBoardStore((state) => state.focusNode);
   const [query, setQuery] = useState('');
@@ -67,17 +77,17 @@ export function SearchPalette() {
   }, [open, query, document?.revision]);
 
   const results = useMemo(() => {
-    if (!query.trim()) return localHits(document, '');
+    if (!query.trim()) return localHits(document, '', pageViews);
     const seen = new Set<string>();
     const merged: BoardSearchHit[] = [];
-    for (const hit of [...localHits(document, query), ...remote]) {
+    for (const hit of [...localHits(document, query, pageViews), ...remote]) {
       const key = `${hit.boardId}:${hit.nodeId}`;
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(hit);
     }
     return merged;
-  }, [document, query, remote]);
+  }, [document, pageViews, query, remote]);
 
   useEffect(() => {
     setActive(0);

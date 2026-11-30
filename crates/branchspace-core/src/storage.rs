@@ -707,7 +707,12 @@ impl StorageManager {
     pub fn list_boards(&self) -> Result<Vec<BoardDocument>, CoreError> {
         let mut documents = Vec::new();
         for id in self.board_ids()? {
-            documents.push(self.load_disk_board(&id)?);
+            match self.load_disk_board(&id) {
+                Ok(document) => documents.push(document),
+                Err(error) => {
+                    eprintln!("warning: skipping unreadable board {id}: {error}");
+                }
+            }
         }
         documents.sort_by(|left, right| {
             left.name
@@ -2568,6 +2573,26 @@ mod tests {
                 extra: serde_json::Map::new(),
             }),
         }
+    }
+
+    #[test]
+    fn list_boards_skips_unreadable_board_file() {
+        let (_guard, manager) = temp_manager();
+        let good = empty_board("goodboard".to_owned(), "Good".to_owned(), None, 1);
+        manager.ensure_board_dirs(&good.id).expect("dirs");
+        write_json(&manager.data_dir, &board_json(&good.id), &good, true).expect("write good");
+        manager.ensure_board_dirs("badboard").expect("bad dirs");
+        atomic_write(
+            &manager.data_dir,
+            &board_json("badboard"),
+            b"{not-json",
+            true,
+        )
+        .expect("write bad");
+        let listed = manager.list_boards().expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "goodboard");
+        assert_eq!(listed[0].name, "Good");
     }
 
     #[test]

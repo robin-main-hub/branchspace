@@ -1,13 +1,93 @@
 import { create } from 'zustand';
+import { listen } from '@tauri-apps/api/event';
 import { api } from '../lib/api';
 import { modulesApi, moduleId, type ModuleTable, type ModulePlan } from '../lib/modules-api';
-import type { DrawerWidthMode, PageSummary, PageView, PageRestoreRequest, TableSchema, TableRow } from '../modules/vellote/types';
+import type { DrawerWidthMode, PageSummary, PageView, PageRestoreRequest, RelevanceIndex, StatusCatalog, StatusCatalogOp, StatusPatch, TableSchema, TableRow } from '../modules/vellote/types';
+import { useCanvasFilterStore } from '../modules/vellote/canvas/filter-store';
+import { applyRemotePageView, setPageStatus as queuePageStatus, setPageTags as queuePageTags, togglePageTask as queueTaskToggle } from '../modules/vellote/page-actions';
 import { PendingQueue, type QueueItem, type LastTurnOutcome } from '../modules/chat/queue/pending-queue';
 import { buildAdvisorPreset, buildCommitteePreset, type PresetKind } from '../modules/chat/presets';
 import { useBoardStore } from './board-store';
 
 export type ModuleModal = 'commandPalette' | null;
 export const pendingQueue = new PendingQueue({ createId: moduleId });
+
+export const DEFAULT_STATUS_CATALOG: StatusCatalog = {
+  schemaVersion: 1,
+  revision: 0,
+  statuses: [
+    { id: 'status-todo', name: '대기', color: 'stone' },
+    { id: 'status-doing', name: '진행중', color: 'sky' },
+    { id: 'status-done', name: '완료', color: 'sage' },
+  ],
+  removed: [],
+};
+export const EMPTY_RELEVANCE: RelevanceIndex = { edges: [], unresolved: [] };
+
+const RELEVANCE_DEBOUNCE_MS = 250;
+let relevanceSeq = 0;
+let relevanceApplied = 0;
+let relevanceTimer: ReturnType<typeof setTimeout> | null = null;
+let relevanceBurst: Promise<void> | null = null;
+let relevanceInflight: Promise<void> | null = null;
+let relevanceTrailing = false;
+
+export function resetRelevanceCoordinatorForTests(): void {
+  if (relevanceTimer) clearTimeout(relevanceTimer);
+  relevanceTimer = null;
+  relevanceBurst = null;
+  relevanceInflight = null;
+  relevanceTrailing = false;
+  relevanceSeq = 0;
+  relevanceApplied = 0;
+}
+
+async function runRelevanceLoop(): Promise<void> {
+  const loop = (async (): Promise<void> => {
+    do {
+      relevanceTrailing = false;
+      const ticket = (relevanceSeq += 1);
+      try {
+        const index = await modulesApi.getRelevanceIndex();
+        if (ticket > relevanceApplied) {
+          relevanceApplied = ticket;
+          useModulesStore.setState({ relevance: index });
+        }
+      } catch (error) {
+        if (relevanceTrailing) continue;
+        throw error;
+      }
+    } while (relevanceTrailing);
+  })();
+  relevanceInflight = loop;
+  try {
+    await loop;
+  } finally {
+    relevanceInflight = null;
+  }
+}
+
+function queueRelevanceRefresh(): Promise<void> {
+  if (relevanceInflight) {
+    relevanceTrailing = true;
+    return relevanceInflight;
+  }
+  if (relevanceBurst) return relevanceBurst;
+  relevanceBurst = new Promise<void>((resolve, reject) => {
+    if (relevanceTimer) clearTimeout(relevanceTimer);
+    relevanceTimer = setTimeout(() => {
+      relevanceTimer = null;
+      relevanceBurst = null;
+      void runRelevanceLoop().then(resolve, reject);
+    }, RELEVANCE_DEBOUNCE_MS);
+  });
+  return relevanceBurst;
+}
+
+function refreshRelevanceAfterMutation(): void {
+  void useModulesStore.getState().refreshRelevance().catch(reportModuleError);
+}
+
 type ModulesState = {
   pages: PageSummary[];
   pageViews: Record<string, PageView>;
@@ -18,14 +98,26 @@ type ModulesState = {
   tables: ModuleTable[];
   activePageId: string | null;
   activeTableId: string | null;
+  statusCatalog: StatusCatalog;
+  relevance: RelevanceIndex;
   drawerWidthMode: DrawerWidthMode;
   openModal: ModuleModal;
   pendingQueues: Record<string, QueueItem[]>;
   turnOutcomes: Record<string, LastTurnOutcome>;
   error: string | null;
+  pagesLoaded: boolean;
+  loadError: string | null;
   setModal: (modal: ModuleModal) => void;
   cycleDrawerWidth: () => void;
   load: () => Promise<void>;
+  refreshStatusCatalog: () => Promise<void>;
+  refreshRelevance: () => Promise<void>;
+  refreshPages: () => Promise<void>;
+  applyStatusOp: (op: StatusCatalogOp) => Promise<StatusCatalog>;
+  togglePageTask: (pageId: string, taskIndex: number, expectedText: string, checked: boolean) => Promise<void>;
+  setPageStatus: (pageId: string, status: StatusPatch) => Promise<void>;
+  setPageTags: (pageId: string, tags: readonly string[]) => Promise<void>;
+  subscribeNativeEvents: () => () => void;
   openPage: (id: string | null) => Promise<void>;
   createPage: (title?: string, markdown?: string) => Promise<void>;
   promoteNote: (nodeId: string, markdown: string) => Promise<void>;
@@ -38,9 +130,28 @@ type ModulesState = {
   setOutcome: (nodeId: string, outcome: LastTurnOutcome) => void;
 };
 
-function summary(value: PageView): PageSummary {
-  return { pageId: value.pageId, title: value.title, revision: value.revision, updatedAt: value.updatedAt };
+export function pageSummary(value: PageView): PageSummary {
+  const tasks = value.tasks ?? [];
+  return {
+    pageId: value.pageId,
+    title: value.title,
+    revision: value.revision,
+    updatedAt: value.updatedAt,
+    tags: value.tags ?? [],
+    statusId: value.statusId ?? null,
+    taskDone: tasks.filter((task) => task.checked).length,
+    taskTotal: tasks.length,
+  };
 }
+
+function readChanged(value: unknown): { pageId: string; revision: number } | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as { pageId?: unknown; page_id?: unknown; revision?: unknown };
+  const pageId = typeof record.pageId === 'string' ? record.pageId : typeof record.page_id === 'string' ? record.page_id : null;
+  if (!pageId || typeof record.revision !== 'number' || !Number.isFinite(record.revision)) return null;
+  return { pageId, revision: record.revision };
+}
+
 export function reportModuleError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   useModulesStore.setState({ error: message });
@@ -61,6 +172,8 @@ async function appendPlan(plan: ModulePlan, boardId: string): Promise<void> {
 
 export const useModulesStore = create<ModulesState>((set, get) => ({
   pages: [], pageViews: {}, pageDrafts: {}, pageDraftRevisions: {}, tables: [], activePageId: null, activeTableId: null,
+  statusCatalog: DEFAULT_STATUS_CATALOG,
+  relevance: EMPTY_RELEVANCE,
   setPageDraft: (id, draft) => set((state) => ({
     pageDrafts: { ...state.pageDrafts, [id]: draft },
     pageDraftRevisions: { ...state.pageDraftRevisions, [id]: state.pageDraftRevisions[id] ?? state.pageViews[id]?.revision ?? 0 },
@@ -72,13 +185,121 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
     delete pageDraftRevisions[id];
     return { pageDrafts, pageDraftRevisions };
   }),
-  drawerWidthMode: 'drawer', openModal: null, pendingQueues: {}, turnOutcomes: {}, error: null,
+  drawerWidthMode: 'drawer', openModal: null, pendingQueues: {}, turnOutcomes: {}, error: null, pagesLoaded: false, loadError: null,
   setModal: (openModal) => set({ openModal }),
   cycleDrawerWidth: () => set(({ drawerWidthMode }) => ({ drawerWidthMode: drawerWidthMode === 'drawer' ? 'half' : drawerWidthMode === 'half' ? 'full' : 'drawer' })),
   load: async () => {
-    const [pages, tables] = await Promise.all([modulesApi.listPages(), modulesApi.listTables()]);
+    set({ loadError: null });
+    try {
+      const [pages, tables, statusCatalog] = await Promise.all([
+        modulesApi.listPages(),
+        modulesApi.listTables(),
+        modulesApi.getStatusCatalog(),
+      ]);
+      const views = await Promise.all(pages.map((page) => modulesApi.getPage(page.pageId)));
+      set({ pages, tables, statusCatalog, pageViews: Object.fromEntries(views.map((page) => [page.pageId, page])), pagesLoaded: true, loadError: null });
+      const ticket = (relevanceSeq += 1);
+      try {
+        const relevance = await modulesApi.getRelevanceIndex();
+        if (ticket > relevanceApplied) {
+          relevanceApplied = ticket;
+          set({ relevance });
+        }
+      } catch {
+        if (ticket > relevanceApplied) {
+          relevanceApplied = ticket;
+          set({ relevance: EMPTY_RELEVANCE });
+        }
+      }
+    } catch (error) {
+      set({ loadError: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }
+  },
+  refreshStatusCatalog: async () => {
+    set({ statusCatalog: await modulesApi.getStatusCatalog() });
+  },
+  refreshRelevance: () => queueRelevanceRefresh(),
+  refreshPages: async () => {
+    const pages = await modulesApi.listPages();
     const views = await Promise.all(pages.map((page) => modulesApi.getPage(page.pageId)));
-    set({ pages, tables, pageViews: Object.fromEntries(views.map((page) => [page.pageId, page])) });
+    const direct = views.filter((page) => !applyRemotePageView(page));
+    set((state) => ({ pages, pageViews: { ...state.pageViews, ...Object.fromEntries(direct.map((page) => [page.pageId, page])) } }));
+  },
+  applyStatusOp: async (op) => {
+    let catalog: StatusCatalog;
+    try {
+      catalog = await modulesApi.applyStatusCatalog(get().statusCatalog.revision, op);
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'revisionConflict') {
+        try {
+          await get().refreshStatusCatalog();
+        } catch {
+          /* Reload is best-effort; the original conflict still owns the failure. */
+        }
+      }
+      throw error;
+    }
+    set({ statusCatalog: catalog });
+    if (op.op === 'remove') useCanvasFilterStore.getState().pruneStatuses(catalog.statuses.map((status) => status.id));
+    if (op.op === 'remove' || op.op === 'restore') await get().refreshPages();
+    return catalog;
+  },
+  togglePageTask: (pageId, taskIndex, expectedText, checked) => queueTaskToggle(pageId, taskIndex, expectedText, checked),
+  setPageStatus: (pageId, status) => queuePageStatus(pageId, status),
+  setPageTags: (pageId, tags) => queuePageTags(pageId, tags),
+  subscribeNativeEvents: () => {
+    if (!api.isTauriRuntime()) return () => undefined;
+    let disposed = false;
+    const unlistens: Array<() => void> = [];
+    const track = (unlisten: () => void) => {
+      if (disposed) {
+        try { unlisten(); } catch (error) { reportModuleError(error); }
+        return;
+      }
+      unlistens.push(unlisten);
+    };
+    const stop = () => {
+      disposed = true;
+      while (unlistens.length > 0) {
+        const unlisten = unlistens.pop();
+        try { unlisten?.(); } catch (error) { reportModuleError(error); }
+      }
+    };
+    const applyChanged = (page: PageView) => {
+      if (disposed || applyRemotePageView(page)) return;
+      const current = get().pageViews[page.pageId];
+      if (current && current.revision > page.revision) return;
+      set((state) => ({
+        pageViews: { ...state.pageViews, [page.pageId]: page },
+        pages: state.pages.some((entry) => entry.pageId === page.pageId)
+          ? state.pages.map((entry) => entry.pageId === page.pageId ? pageSummary(page) : entry)
+          : [...state.pages, pageSummary(page)],
+      }));
+    };
+    void listen('vellote://changed', (event) => {
+      if (disposed) return;
+      const payload = readChanged(event.payload);
+      if (!payload) return;
+      void get().refreshRelevance().catch((error: unknown) => { if (!disposed) reportModuleError(error); });
+      const local = get().pageViews[payload.pageId];
+      if (local && local.revision >= payload.revision) return;
+      void modulesApi.getPage(payload.pageId).then(applyChanged).catch((error: unknown) => { if (!disposed) reportModuleError(error); });
+    }).then(track, reportModuleError);
+    void listen('vellote://catalog-changed', () => {
+      if (disposed) return;
+      void (async () => {
+        try {
+          await get().refreshStatusCatalog();
+          if (disposed) return;
+          useCanvasFilterStore.getState().pruneStatuses(get().statusCatalog.statuses.map((status) => status.id));
+          await get().refreshPages();
+        } catch (error) {
+          if (!disposed) reportModuleError(error);
+        }
+      })();
+    }).then(track, reportModuleError);
+    return stop;
   },
   openPage: async (id) => {
     if (!id) { set({ activePageId: null }); return; }
@@ -87,7 +308,8 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
   },
   createPage: async (title = '새 문서', markdown = '') => {
     const page = await modulesApi.createPage(title, markdown);
-    set((state) => ({ pages: [...state.pages, summary(page)], pageViews: { ...state.pageViews, [page.pageId]: page }, activePageId: page.pageId }));
+    set((state) => ({ pages: [...state.pages, pageSummary(page)], pageViews: { ...state.pageViews, [page.pageId]: page }, activePageId: page.pageId }));
+    refreshRelevanceAfterMutation();
   },
   promoteNote: async (nodeId, markdown) => {
     const board = useBoardStore.getState().document;
@@ -98,7 +320,8 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
     const note = board.nodes.find((node) => node.id === nodeId);
     if (note?.data.kind === 'note' && note.data.markdown !== markdown) await useBoardStore.getState().updateNodeData(nodeId, { ...note.data, markdown, version: note.data.version + 1 });
     const page = await modulesApi.createPage(title, markdown, { boardId: board.id, nodeId });
-    set((state) => ({ pages: [...state.pages, summary(page)], pageViews: { ...state.pageViews, [page.pageId]: page }, activePageId: page.pageId }));
+    set((state) => ({ pages: [...state.pages, pageSummary(page)], pageViews: { ...state.pageViews, [page.pageId]: page }, activePageId: page.pageId }));
+    refreshRelevanceAfterMutation();
   },
   savePage: async (id, markdown, revision, title) => {
     let value: PageView;
@@ -106,11 +329,12 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
     catch (error) {
       try {
         const remote = await modulesApi.getPage(id);
-        set((state) => ({ pageViews: { ...state.pageViews, [id]: remote } }));
+    set((state) => ({ pageViews: { ...state.pageViews, [id]: remote } }));
       } catch { /* Retain the visible draft if the server cannot be reached. */ }
       throw error;
     }
-    set((state) => ({ pages: state.pages.map((entry) => entry.pageId === id ? summary(value) : entry), pageViews: { ...state.pageViews, [id]: value } }));
+    set((state) => ({ pages: state.pages.map((entry) => entry.pageId === id ? pageSummary(value) : entry), pageViews: { ...state.pageViews, [id]: value } }));
+    refreshRelevanceAfterMutation();
     const draft = get().pageDrafts[id];
     if (draft?.markdown === markdown && draft.title === value.title) get().clearPageDraft(id);
     else if (draft) set((state) => ({ pageDraftRevisions: { ...state.pageDraftRevisions, [id]: value.revision } }));
@@ -119,7 +343,8 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
   restorePage: async (request) => {
     const value = await modulesApi.restorePage(request);
     get().clearPageDraft(value.pageId);
-    set((state) => ({ pages: state.pages.map((entry) => entry.pageId === value.pageId ? summary(value) : entry), pageViews: { ...state.pageViews, [value.pageId]: value } }));
+    set((state) => ({ pages: state.pages.map((entry) => entry.pageId === value.pageId ? pageSummary(value) : entry), pageViews: { ...state.pageViews, [value.pageId]: value } }));
+    refreshRelevanceAfterMutation();
     return value;
   },
   createTable: async () => {

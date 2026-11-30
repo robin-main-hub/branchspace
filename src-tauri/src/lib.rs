@@ -7,6 +7,7 @@ pub(crate) mod command_acl {
 }
 mod commands;
 mod module_commands;
+mod page_bridge;
 mod state;
 mod streaming;
 mod sync_runtime;
@@ -81,6 +82,11 @@ pub fn run() {
             module_commands::vellote_page_mutate,
             module_commands::vellote_page_restore,
             module_commands::vellote_page_promote_note,
+            module_commands::vellote_page_set_tasks,
+            module_commands::vellote_page_patch_meta,
+            module_commands::vellote_status_catalog_get,
+            module_commands::vellote_status_catalog_apply,
+            module_commands::vellote_relevance_index,
             module_commands::vellote_table_list,
             module_commands::vellote_table_get,
             module_commands::vellote_table_create,

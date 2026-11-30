@@ -130,6 +130,7 @@ fn node_body(node_id: &str, data: &NodeData, files_map: &HashMap<String, String>
         }
         NodeData::Group(group) => group.title.clone(),
         NodeData::Deck(deck) => deck.title.clone(),
+        NodeData::Page(page) => page.title.clone().unwrap_or_else(|| page.page_id.clone()),
     }
 }
 
@@ -144,6 +145,7 @@ fn node_type_name(node_type: NodeType) -> &'static str {
         NodeType::Sketch => "sketch",
         NodeType::Group => "group",
         NodeType::Deck => "deck",
+        NodeType::Page => "page",
     }
 }
 
@@ -185,7 +187,9 @@ fn cdata(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{BoardNode, NodePosition, NoteNodeData, NoteSize, ViewMode, Viewport};
+    use crate::models::{
+        BoardNode, NodePosition, NoteNodeData, NoteSize, PageNodeData, ViewMode, Viewport,
+    };
 
     fn note_board(text: &str) -> BoardDocument {
         BoardDocument {
@@ -219,6 +223,31 @@ mod tests {
             }],
             edges: Vec::new(),
         }
+    }
+
+    #[test]
+    fn page_context_prefers_live_override_then_title_or_page_id() {
+        let mut board = note_board("unused");
+        board.nodes[0].node_type = NodeType::Page;
+        board.nodes[0].data = NodeData::Page(PageNodeData {
+            page_id: "pg-1".to_owned(),
+            title: Some("Title".to_owned()),
+        });
+        let titled = render_board_context_md(&board, &HashMap::new());
+        assert!(titled.contains("type=\"page\""));
+        assert!(titled.contains("Title"));
+        assert!(!titled.contains("pg-1"));
+        let mut files = HashMap::new();
+        files.insert("n1".to_owned(), "live body".to_owned());
+        let live = render_board_context_md(&board, &files);
+        assert!(live.contains("live body"));
+        assert!(!live.contains("Title"));
+        board.nodes[0].data = NodeData::Page(PageNodeData {
+            page_id: "pg-1".to_owned(),
+            title: None,
+        });
+        let fallback = render_board_context_md(&board, &HashMap::new());
+        assert!(fallback.contains("pg-1"));
     }
 
     #[test]

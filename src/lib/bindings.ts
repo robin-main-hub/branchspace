@@ -7,7 +7,7 @@ export type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "canc
 
 export type BoardDocument = { id: string, name: string, folder?: string, revision: number, viewMode: ViewMode, lastViewport: Viewport, lastActiveNodeId?: string, createdAt: number, updatedAt: number, nodes: Array<BoardNode>, edges: Array<BoardEdge>, };
 
-export type BoardEdge = { id: string, source: string, target: string, sourceHandle?: string, targetHandle?: string, };
+export type BoardEdge = { id: string, source: string, target: string, sourceHandle?: string, targetHandle?: string, label?: string, };
 
 export type BoardNode = { id: string, type: NodeType, position: NodePosition, width?: number, height?: number, parentId?: string, style?: NodeStyle, data: NodeData, };
 
@@ -85,17 +85,19 @@ export type ModelConfig = { providerId: string, modelId: string, displayName?: s
 
 export type NavigationSettings = { gesturePreset: GesturePreset, pinchZoomSensitivity: number, };
 
-export type NodeData = { "kind": "chat" } & ChatNodeData | { "kind": "image" } & ImageNodeData | { "kind": "document" } & DocumentNodeData | { "kind": "note" } & NoteNodeData | { "kind": "webpage" } & WebpageNodeData | { "kind": "mediaPost" } & MediaPostNodeData | { "kind": "sketch" } & SketchNodeData | { "kind": "group" } & GroupNodeData | { "kind": "deck" } & DeckNodeData;
+export type NodeData = { "kind": "chat" } & ChatNodeData | { "kind": "image" } & ImageNodeData | { "kind": "document" } & DocumentNodeData | { "kind": "note" } & NoteNodeData | { "kind": "webpage" } & WebpageNodeData | { "kind": "mediaPost" } & MediaPostNodeData | { "kind": "sketch" } & SketchNodeData | { "kind": "group" } & GroupNodeData | { "kind": "deck" } & DeckNodeData | { "kind": "page" } & PageNodeData;
 
 export type NodePosition = { x: number, y: number, };
 
 export type NodeStyle = { width?: number, height?: number, tint?: string, };
 
-export type NodeType = "chat" | "image" | "document" | "note" | "webpage" | "mediaPost" | "sketch" | "group" | "deck";
+export type NodeType = "chat" | "image" | "document" | "note" | "webpage" | "mediaPost" | "sketch" | "group" | "deck" | "page";
 
 export type NoteNodeData = { markdown: string, size: NoteSize, version: number, };
 
 export type NoteSize = "portrait" | "letter";
+
+export type PageNodeData = { pageId: string, title?: string, };
 
 export type PersonaPrompt = { id: string, name: string, prompt: string, };
 

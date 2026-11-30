@@ -7,6 +7,7 @@ import { GroupNode } from './GroupNode';
 import { ImageNode } from './ImageNode';
 import { MediaPostNode } from './MediaPostNode';
 import { NoteNode } from './NoteNode';
+import { PageNode } from './PageNode';
 import { SketchNode } from './SketchNode';
 import { WebpageNode } from './WebpageNode';
 
@@ -21,4 +22,5 @@ export const nodeTypes = {
   sketch: SketchNode,
   group: GroupNode,
   deck: DeckNode,
+  page: PageNode,
 } satisfies Record<NodeType | 'media_post', NodeTypes[string]>;

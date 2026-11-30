@@ -6,6 +6,7 @@ import { useBoardStore } from '../../store/board-store';
 import { useSyncStore } from '../../store/sync-store';
 import { isImeConfirm } from '../../lib/ime';
 import { useModulesStore, reportModuleError } from '../../store/modules-store';
+import { statusColorTokens } from '../../modules/vellote/status/status-colors';
 
 const icon = { strokeWidth: 1.75, size: 15 } as const;
 
@@ -330,7 +331,17 @@ export function CanvasSidebar() {
         ) : null}
         <section className="mt-3" aria-label="문서 (Pages)">
           <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>문서 (Pages)</span><button type="button" aria-label="새 문서" onClick={() => void modules.createPage().catch(reportModuleError)}>+ 새 문서</button></div>
-          {modules.pages.map((page) => <button type="button" key={page.pageId} className="block w-full truncate rounded-lg px-2 py-1.5 text-left" style={{ background: modules.activePageId === page.pageId ? 'var(--bs-well)' : 'transparent' }} onClick={() => void modules.openPage(page.pageId).catch(reportModuleError)}>{page.title}</button>)}
+          {modules.pages.map((page) => {
+            const status = modules.statusCatalog.statuses.find((entry) => entry.id === page.statusId);
+            return <div key={page.pageId} className="bs-page-row flex items-center gap-1 rounded-lg px-2 py-1" draggable
+              onDragStart={(event) => { event.dataTransfer.setData('application/x-branchspace-page-id', page.pageId); event.dataTransfer.effectAllowed = 'copy'; }}
+              style={{ background: modules.activePageId === page.pageId ? 'var(--bs-well)' : 'transparent' }}>
+              {status ? <span title={status.name} aria-label={status.name} style={{ width: 7, height: 7, flexShrink: 0, borderRadius: '50%', background: statusColorTokens(status.color).dot }} /> : null}
+              <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left" onClick={() => void modules.openPage(page.pageId).catch(reportModuleError)}>{page.title}</button>
+              {page.taskTotal > 0 ? <span className="text-xs" style={{ color: 'var(--bs-muted)', fontVariantNumeric: 'tabular-nums' }}>{page.taskDone}/{page.taskTotal}</span> : null}
+              <button type="button" className="bs-page-place rounded p-1" aria-label="캔버스에 추가" title="캔버스에 추가" onClick={() => void useBoardStore.getState().placePage(page.pageId).catch(reportModuleError)}><Plus size={14} /></button>
+            </div>;
+          })}
         </section>
         <section className="mt-3" aria-label="표 · 칸반 (Tables)">
           <div className="flex items-center justify-between px-2 py-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}><span>표 · 칸반 (Tables)</span><button type="button" aria-label="새 표" onClick={() => void modules.createTable().catch(reportModuleError)}>+ 새 표</button></div>

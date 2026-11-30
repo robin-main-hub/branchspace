@@ -2,6 +2,10 @@ import { create } from 'zustand';
 import { uniqueBoardName } from '../lib/board-names';
 import { collectAncestorEdgeIds } from '../lib/context-plan';
 import { computeElkLayout } from '../lib/layout';
+import { modulesApi } from '../lib/modules-api';
+import { findFreeSpot, type Rect } from '../lib/placement';
+import { planRelatedExpansion } from '../modules/vellote/canvas/expand-related';
+import type { PageView, RelevanceIndex } from '../modules/vellote/types';
 import {
   ApiError,
   api,
@@ -75,7 +79,10 @@ const NODE_SIZE: Record<NodeType, { width: number; height: number }> = {
   sketch: { width: 440, height: 320 },
   group: { width: 480, height: 360 },
   deck: { width: 280, height: 340 },
+  page: { width: 340, height: 380 },
 };
+
+const PAGE_GAP = 24;
 
 type BoardState = {
   boards: BoardSummary[];
@@ -158,6 +165,11 @@ type BoardState = {
   closeContextMenu: () => void;
   focusNode: (nodeId: string) => void;
   setNodeStreaming: (nodeId: string, streaming: boolean) => void;
+  placePage: (pageId: string, position?: NodePosition) => Promise<string>;
+  createAndPlacePage: (title?: string, markdown?: string) => Promise<string>;
+  expandRelatedPages: (sourceNodeId: string) => Promise<{ added: number; alreadyPlaced: number; remaining: number }>;
+  setEdgeLabel: (edgeId: string, label: string | null) => Promise<void>;
+  pinRelevanceEdge: (sourceNodeId: string, targetNodeId: string, label?: string) => Promise<void>;
 };
 
 const initialData = {
@@ -194,6 +206,7 @@ let stopRemoteUpdated: (() => void) | null = null;
 let shortcutsBound = false;
 let chain: Promise<void> = Promise.resolve();
 const removedBoardIds = new Set<string>();
+const pagePlacementFlights = new Map<string, Promise<string>>();
 
 function missingBoard(error: unknown): boolean {
   return error instanceof ApiError && (error.code === 'notFound' || error.code === 'invalidId');
@@ -206,6 +219,68 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return run;
+}
+
+function nodeOccupied(node: BoardNode): Rect {
+  const fallback = NODE_SIZE[node.type];
+  return {
+    x: node.position.x,
+    y: node.position.y,
+    width: node.width ?? node.style?.width ?? fallback.width,
+    height: node.height ?? node.style?.height ?? fallback.height,
+  };
+}
+
+function lowestPageNode(nodes: readonly BoardNode[], pageId: string): BoardNode | null {
+  let found: BoardNode | null = null;
+  for (const node of nodes) {
+    if (node.data.kind !== 'page' || node.data.pageId !== pageId) continue;
+    if (!found || node.id < found.id) found = node;
+  }
+  return found;
+}
+
+function lowestPageNodeIds(nodes: readonly BoardNode[]): Map<string, string> {
+  const placed = new Map<string, string>();
+  for (const node of nodes) {
+    if (node.data.kind !== 'page') continue;
+    const current = placed.get(node.data.pageId);
+    if (current === undefined || node.id < current) placed.set(node.data.pageId, node.id);
+  }
+  return placed;
+}
+
+function clampEdgeLabel(label: string | null): string | undefined {
+  const trimmed = (label ?? '').trim();
+  if (!trimmed) return undefined;
+  const clamped = Array.from(trimmed).slice(0, 24).join('');
+  return clamped || undefined;
+}
+
+async function liveModules(): Promise<{ pageViews: Record<string, PageView>; relevance: RelevanceIndex; publishPage: (page: PageView) => void }> {
+  const { useModulesStore, pageSummary } = await import('./modules-store');
+  const state = useModulesStore.getState();
+  return {
+    pageViews: state.pageViews,
+    relevance: state.relevance,
+    publishPage(page) {
+      useModulesStore.setState((current) => ({
+        pages: current.pages.some((entry) => entry.pageId === page.pageId)
+          ? current.pages.map((entry) => (entry.pageId === page.pageId ? pageSummary(page) : entry))
+          : [...current.pages, pageSummary(page)],
+        pageViews: { ...current.pageViews, [page.pageId]: page },
+      }));
+    },
+  };
+}
+
+function focusPlaced(nodeId: string): void {
+  const state = useBoardStore.getState();
+  useBoardStore.setState({
+    selectedNodeIds: [nodeId],
+    focusNodeId: nodeId,
+    focusNodeRequestId: state.focusNodeRequestId + 1,
+  });
 }
 
 function newId(prefix: string): string {
@@ -282,6 +357,8 @@ function defaultData(type: NodeType): NodeData {
       return { kind: 'group', title: 'Untitled group' };
     case 'deck':
       return { kind: 'deck', title: 'Deck', memberOrder: [], expanded: false };
+    case 'page':
+      return { kind: 'page', pageId: '' };
     default: {
       const exhaustive: never = type;
       return exhaustive;
@@ -381,55 +458,62 @@ async function publish(
   after?: (saved: BoardDocument) => Partial<BoardState>,
   expectedBoardId?: string,
 ): Promise<BoardDocument | null> {
-  return enqueue(async () => {
-    const current = useBoardStore.getState().document;
-    if (!current) return null;
-    if (expectedBoardId && current.id !== expectedBoardId) return null;
-    let snapshot = clone(current);
-    const draft = clone(current);
-    recipe(draft);
-    if (signature(draft) === signature(snapshot)) return current;
-    let saved: BoardDocument;
+  return enqueue(() => applyBoardChange(recipe, sound, after, expectedBoardId));
+}
+
+async function applyBoardChange(
+  recipe: (draft: BoardDocument) => void,
+  sound?: UiSound,
+  after?: (saved: BoardDocument) => Partial<BoardState>,
+  expectedBoardId?: string,
+): Promise<BoardDocument | null> {
+  const current = useBoardStore.getState().document;
+  if (!current) return null;
+  if (expectedBoardId && current.id !== expectedBoardId) return null;
+  let snapshot = clone(current);
+  const draft = clone(current);
+  recipe(draft);
+  if (signature(draft) === signature(snapshot)) return current;
+  let saved: BoardDocument;
+  try {
+    saved = await api.boardSave(draft, current.revision);
+  } catch (saveError) {
+    if (!(saveError instanceof ApiError) || saveError.code !== 'revisionConflict' || useBoardStore.getState().document?.id !== current.id) throw saveError;
+    useBoardStore.setState({ undoStack: [], redoStack: [] });
+    useBoardStore.getState().pushToast('The board changed elsewhere. Your change is being applied to the latest version.', 'warning');
     try {
-      saved = await api.boardSave(draft, current.revision);
-    } catch (saveError) {
-      if (!(saveError instanceof ApiError) || saveError.code !== 'revisionConflict' || useBoardStore.getState().document?.id !== current.id) throw saveError;
-      useBoardStore.setState({ undoStack: [], redoStack: [] });
-      useBoardStore.getState().pushToast('The board changed elsewhere. Your change is being applied to the latest version.', 'warning');
-      try {
-        const latest = await api.boardLoad(current.id);
-        snapshot = clone(latest);
-        const rebase = clone(latest);
-        recipe(rebase);
-        if (signature(rebase) === signature(latest)) {
-          useBoardStore.getState().adoptReloadedBoard(latest);
-          return latest;
-        }
-        saved = await api.boardSave(rebase, latest.revision);
-      } catch {
-        useBoardStore.getState().pushToast('Your change could not be saved because another update conflicts with it. Reload the board and retry.', 'error');
-        throw new Error('Board save conflict');
+      const latest = await api.boardLoad(current.id);
+      snapshot = clone(latest);
+      const rebase = clone(latest);
+      recipe(rebase);
+      if (signature(rebase) === signature(latest)) {
+        useBoardStore.getState().adoptReloadedBoard(latest);
+        return latest;
       }
+      saved = await api.boardSave(rebase, latest.revision);
+    } catch {
+      useBoardStore.getState().pushToast('Your change could not be saved because another update conflicts with it. Reload the board and retry.', 'error');
+      throw new Error('Board save conflict');
     }
-    const state = useBoardStore.getState();
-    if (state.document?.id !== saved.id) {
-      useBoardStore.setState({ boards: state.boards.map((board) => board.id === saved.id ? toSummary(saved) : board) });
-      return saved;
-    }
-    const undoStack = [...state.undoStack, { expectedRevision: saved.revision, snapshot }];
-    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
-    useBoardStore.setState({
-      document: saved,
-      boards: state.boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)),
-      undoStack,
-      redoStack: [],
-      viewMode: saved.viewMode,
-      animatedEdgeIds: animatedFor(saved, state.streamingNodeIds),
-      ...after?.(saved),
-    });
-    if (sound) play(sound);
+  }
+  const state = useBoardStore.getState();
+  if (state.document?.id !== saved.id) {
+    useBoardStore.setState({ boards: state.boards.map((board) => board.id === saved.id ? toSummary(saved) : board) });
     return saved;
+  }
+  const undoStack = [...state.undoStack, { expectedRevision: saved.revision, snapshot }];
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  useBoardStore.setState({
+    document: saved,
+    boards: state.boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)),
+    undoStack,
+    redoStack: [],
+    viewMode: saved.viewMode,
+    animatedEdgeIds: animatedFor(saved, state.streamingNodeIds),
+    ...after?.(saved),
   });
+  if (sound) play(sound);
+  return saved;
 }
 
 async function restore(from: 'undoStack' | 'redoStack', to: 'undoStack' | 'redoStack'): Promise<void> {
@@ -620,6 +704,7 @@ export function resetBoardSessionForTests(): void {
   boot = null;
   chain = Promise.resolve();
   removedBoardIds.clear();
+  pagePlacementFlights.clear();
   api.resetBrowserPreview();
   useBoardStore.setState(initialData);
 }
@@ -886,12 +971,13 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
   duplicateSelected: async () => {
     const selected = get().selectedNodeIds;
+    if (!get().document?.nodes.some((node) => selected.includes(node.id) && node.data.kind !== 'page')) return;
     const copies: string[] = [];
     await publish((draft) => {
       const idMap = new Map<string, string>();
       const created: BoardNode[] = [];
       for (const node of draft.nodes) {
-        if (!selected.includes(node.id)) continue;
+        if (!selected.includes(node.id) || node.data.kind === 'page') continue;
         const copy = clone(node);
         copy.id = newId('n');
         copy.position = { x: node.position.x + 32, y: node.position.y + 32 };
@@ -1215,6 +1301,131 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
   focusNode: (nodeId) => set({ focusNodeId: nodeId, focusNodeRequestId: get().focusNodeRequestId + 1, searchOpen: false }),
+  placePage: (pageId, position) => {
+    const boardId = get().document?.id;
+    if (!boardId) return Promise.reject(new Error('Board switched'));
+    const key = `${boardId}:${pageId}`;
+    const inflight = pagePlacementFlights.get(key);
+    if (inflight) return inflight;
+    const flight = enqueue(async () => {
+      const current = useBoardStore.getState().document;
+      if (!current || current.id !== boardId) throw new Error('Board switched');
+      const existing = lowestPageNode(current.nodes, pageId);
+      if (existing) {
+        if (useBoardStore.getState().document?.id !== boardId) throw new Error('Board switched');
+        focusPlaced(existing.id);
+        return existing.id;
+      }
+      const modules = await liveModules();
+      const size = NODE_SIZE.page;
+      const explicit = position;
+      const desired = explicit ?? viewportCenter(current, size.width, size.height);
+      const cachedTitle = modules.pageViews[pageId]?.title.trim();
+      const created = { id: '' };
+      const saved = await applyBoardChange((draft) => {
+        const again = lowestPageNode(draft.nodes, pageId);
+        if (again) {
+          created.id = again.id;
+          return;
+        }
+        const spot = explicit ?? findFreeSpot(draft.nodes.map(nodeOccupied), desired, size.width, size.height, PAGE_GAP);
+        const node = makeNode('page', spot, size);
+        node.data = cachedTitle ? { kind: 'page', pageId, title: cachedTitle } : { kind: 'page', pageId };
+        draft.nodes.push(node);
+        created.id = node.id;
+      }, 'addNode', () => ({ selectedNodeIds: created.id ? [created.id] : [] }), boardId);
+      if (useBoardStore.getState().document?.id !== boardId) {
+        if (saved && created.id && saved.nodes.some((node) => node.id === created.id)) return created.id;
+        throw new Error('Board switched');
+      }
+      if (!created.id) throw new Error('Board switched');
+      focusPlaced(created.id);
+      return created.id;
+    }).finally(() => {
+      if (pagePlacementFlights.get(key) === flight) pagePlacementFlights.delete(key);
+    });
+    pagePlacementFlights.set(key, flight);
+    return flight;
+  },
+  createAndPlacePage: async (title, markdown) => {
+    const boardId = get().document?.id;
+    if (!boardId) throw new Error('Board switched');
+    const resolved = title?.trim() ? title.trim() : 'Untitled';
+    const page = await modulesApi.createPage(resolved, markdown ?? '');
+    const modules = await liveModules();
+    modules.publishPage(page);
+    if (get().document?.id !== boardId) throw new Error('Board switched');
+    return get().placePage(page.pageId);
+  },
+  expandRelatedPages: (sourceNodeId) => {
+    const boardId = get().document?.id;
+    return enqueue(async () => {
+      const current = useBoardStore.getState().document;
+      if (!boardId || !current || current.id !== boardId) return { added: 0, alreadyPlaced: 0, remaining: 0 };
+      const source = current.nodes.find((node) => node.id === sourceNodeId);
+      if (!source || source.data.kind !== 'page') return { added: 0, alreadyPlaced: 0, remaining: 0 };
+      const modules = await liveModules();
+      const plan = planRelatedExpansion(source, current.nodes, modules.relevance, modules.pageViews, 8);
+      const placedIds = lowestPageNodeIds(current.nodes);
+      const alreadyNodeIds = [...new Set(plan.alreadyPlacedIds)].flatMap((pageId) => {
+        const nodeId = placedIds.get(pageId);
+        return nodeId ? [nodeId] : [];
+      });
+      const added: string[] = [];
+      const size = NODE_SIZE.page;
+      await applyBoardChange((draft) => {
+        const occupied = draft.nodes.map(nodeOccupied);
+        const placedNow = new Set(draft.nodes.flatMap((node) => (node.data.kind === 'page' ? [node.data.pageId] : [])));
+        for (const placement of plan.placements) {
+          if (placedNow.has(placement.pageId)) continue;
+          const desired = { x: placement.x, y: placement.y };
+          const spot = findFreeSpot(occupied, desired, size.width, size.height, PAGE_GAP);
+          const liveTitle = modules.pageViews[placement.pageId]?.title.trim() || placement.title.trim();
+          const node = makeNode('page', spot, size);
+          node.data = liveTitle ? { kind: 'page', pageId: placement.pageId, title: liveTitle } : { kind: 'page', pageId: placement.pageId };
+          draft.nodes.push(node);
+          occupied.push({ x: spot.x, y: spot.y, width: size.width, height: size.height });
+          placedNow.add(placement.pageId);
+          added.push(node.id);
+        }
+      }, 'addNode', undefined, boardId);
+      if (useBoardStore.getState().document?.id === boardId && (added.length > 0 || alreadyNodeIds.length > 0)) {
+        set({ selectedNodeIds: [...added, ...alreadyNodeIds] });
+      }
+      return { added: added.length, alreadyPlaced: alreadyNodeIds.length, remaining: plan.remainingCount };
+    });
+  },
+  setEdgeLabel: async (edgeId, label) => {
+    const boardId = get().document?.id;
+    await publish((draft) => {
+      const edge = draft.edges.find((item) => item.id === edgeId);
+      if (!edge) return;
+      const next = clampEdgeLabel(label);
+      if (next) edge.label = next;
+      else delete edge.label;
+    }, undefined, undefined, boardId);
+  },
+  pinRelevanceEdge: (sourceNodeId, targetNodeId, label) => {
+    const boardId = get().document?.id;
+    return publish((draft) => {
+      if (sourceNodeId === targetNodeId) return;
+      if (!draft.nodes.some((node) => node.id === sourceNodeId) || !draft.nodes.some((node) => node.id === targetNodeId)) return;
+      const exists = draft.edges.some(
+        (edge) =>
+          (edge.source === sourceNodeId && edge.target === targetNodeId) ||
+          (edge.source === targetNodeId && edge.target === sourceNodeId),
+      );
+      if (exists) return;
+      const next = label === undefined ? undefined : clampEdgeLabel(label);
+      const edge: BoardEdge = {
+        id: newId('e'),
+        source: sourceNodeId,
+        target: targetNodeId,
+        ...(next ? { label: next } : {}),
+      };
+      draft.edges.push(edge);
+    }, 'connect', undefined, boardId).then(() => undefined);
+  },
   setNodeStreaming: (nodeId, streaming) => {
     const streamingNodeIds = streaming
       ? [...new Set([...get().streamingNodeIds, nodeId])]

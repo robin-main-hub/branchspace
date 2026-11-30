@@ -413,6 +413,11 @@ fn node_label(node: &BoardNode) -> String {
         NodeData::Sketch(_) => "Sketch".to_owned(),
         NodeData::Group(group) => group.title.clone(),
         NodeData::Deck(deck) => deck.title.clone(),
+        NodeData::Page(page) => page
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| page.page_id.clone()),
     }
 }
 
@@ -452,6 +457,11 @@ fn node_snippet(node: &BoardNode) -> String {
         NodeData::Sketch(_) => String::new(),
         NodeData::Group(group) => group.title.clone(),
         NodeData::Deck(deck) => deck.title.clone(),
+        NodeData::Page(page) => page
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| page.page_id.clone()),
     };
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() > 140 {
@@ -1466,6 +1476,7 @@ pub(crate) async fn media_extract_stills(
         target: deck_id,
         source_handle: None,
         target_handle: None,
+        label: None,
     });
     state.forwarder.track(&board_id);
     let saved = state
@@ -2280,7 +2291,10 @@ pub(crate) async fn share_prepare(
     state: State<'_, state::AppState>,
     board_id: String,
 ) -> Result<SharePrepared, CoreErrorPayload> {
-    share::prepare_share(&state.storage, &board_id)
+    let page_bodies = share_page_bodies(&state, &board_id)
+        .await
+        .map_err(|error| error.payload())?;
+    share::prepare_share_with_pages(&state.storage, &board_id, &page_bodies)
         .await
         .map_err(|error| error.payload())
 }
@@ -2292,9 +2306,19 @@ pub(crate) async fn share_publish(
     choices: ShareChoices,
 ) -> Result<SharePublished, CoreErrorPayload> {
     let (cfg, token) = share_relay(&state).map_err(|error| error.payload())?;
-    share::publish_share_to_relay(&state.storage, &cfg, &token, &board_id, &choices)
+    let page_bodies = share_page_bodies(&state, &board_id)
         .await
-        .map_err(|error| error.payload())
+        .map_err(|error| error.payload())?;
+    share::publish_share_to_relay_with_pages(
+        &state.storage,
+        &cfg,
+        &token,
+        &board_id,
+        &choices,
+        &page_bodies,
+    )
+    .await
+    .map_err(|error| error.payload())
 }
 
 #[tauri::command]
@@ -2324,9 +2348,13 @@ pub(crate) async fn share_export_html(
     board_id: String,
     choices: ShareChoices,
 ) -> Result<Option<ShareExportResult>, CoreErrorPayload> {
-    let (package, audit) = share::build_portable_package(&state.storage, &board_id, &choices)
+    let page_bodies = share_page_bodies(&state, &board_id)
         .await
         .map_err(|error| error.payload())?;
+    let (package, audit) =
+        share::build_portable_package_with_pages(&state.storage, &board_id, &choices, &page_bodies)
+            .await
+            .map_err(|error| error.payload())?;
     let html = share::render_share_html(&package.bundle, Some(&package.inline_assets), None);
     let bytes = html.into_bytes();
     let stem = package
@@ -2352,9 +2380,13 @@ pub(crate) async fn share_export_bundle(
     board_id: String,
     choices: ShareChoices,
 ) -> Result<Option<ShareExportResult>, CoreErrorPayload> {
-    let (bytes, exported) = share::export_portable(&state.storage, &board_id, &choices)
+    let page_bodies = share_page_bodies(&state, &board_id)
         .await
         .map_err(|error| error.payload())?;
+    let (bytes, exported) =
+        share::export_portable_with_pages(&state.storage, &board_id, &choices, &page_bodies)
+            .await
+            .map_err(|error| error.payload())?;
     save_export(
         &app,
         &exported.file_name,
@@ -2409,6 +2441,17 @@ fn remember_synced_board(state: &state::AppState, board_id: &str) -> Result<(), 
         cfg.synced_board_ids.push(board_id.to_owned());
     }
     state.storage.save_sync_config(&cfg)
+}
+
+async fn share_page_bodies(
+    state: &state::AppState,
+    board_id: &str,
+) -> Result<std::collections::HashMap<String, String>, CoreError> {
+    let board = state.storage.load_board(board_id).await?;
+    Ok(crate::page_bridge::page_bodies(
+        &board,
+        state.storage.data_root(),
+    ))
 }
 
 fn share_relay(state: &state::AppState) -> Result<(SyncConfig, String), CoreError> {
@@ -2595,11 +2638,11 @@ mod tests {
     #[test]
     fn command_names_cover_the_api_surface() {
         let command_names = crate::command_acl::COMMAND_NAMES;
-        assert_eq!(command_names.len(), 92);
+        assert_eq!(command_names.len(), 97);
         let mut unique = command_names.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), 92);
+        assert_eq!(unique.len(), 97);
         let source = include_str!("lib.rs");
         let registered = source
             .lines()
@@ -2608,7 +2651,7 @@ mod tests {
                 trimmed.starts_with("commands::") || trimmed.starts_with("module_commands::")
             })
             .count();
-        assert_eq!(registered, 92);
+        assert_eq!(registered, 97);
         for name in command_names {
             assert!(
                 source.contains(&format!("commands::{name}"))

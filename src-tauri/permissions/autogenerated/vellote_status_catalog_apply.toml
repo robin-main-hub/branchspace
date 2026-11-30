@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-status-catalog-apply"
+description = "Enables the vellote_status_catalog_apply command without any pre-configured scope."
+commands.allow = ["vellote_status_catalog_apply"]
+
+[[permission]]
+identifier = "deny-vellote-status-catalog-apply"
+description = "Denies the vellote_status_catalog_apply command without any pre-configured scope."
+commands.deny = ["vellote_status_catalog_apply"]

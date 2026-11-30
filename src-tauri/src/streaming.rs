@@ -832,6 +832,10 @@ pub async fn chat_stream(
             files.insert(context_node.id.clone(), text);
         }
     }
+    files.extend(crate::page_bridge::page_bodies(
+        &board,
+        state.storage.data_root(),
+    ));
     let provider = config
         .providers
         .iter()
@@ -2008,7 +2012,12 @@ pub async fn edit_text_ai(
         .iter()
         .find(|node| node.id == request.node_id)
         .ok_or(CoreError::InvalidId)?;
-    let node_excerpt = node_excerpt(node);
+    let live_page = if matches!(node.data, NodeData::Page(_)) {
+        crate::page_bridge::page_bodies(&board, state.storage.data_root()).remove(&node.id)
+    } else {
+        None
+    };
+    let node_excerpt = live_page.unwrap_or_else(|| node_excerpt(node));
     let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
     let model = config
         .default_chat_model
@@ -2214,6 +2223,11 @@ fn node_excerpt(node: &branchspace_core::models::BoardNode) -> String {
             .unwrap_or_default(),
         NodeData::Note(note) => note.markdown.clone(),
         NodeData::Document(document) => document.text.clone().unwrap_or_default(),
+        NodeData::Page(page) => page
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| page.page_id.clone()),
         _ => String::new(),
     }
 }
@@ -2358,6 +2372,7 @@ mod tests {
                 target: "chat".to_owned(),
                 source_handle: None,
                 target_handle: None,
+                label: None,
             }],
         }
     }
@@ -2657,6 +2672,7 @@ mod tests {
             target: "chat".to_owned(),
             source_handle: None,
             target_handle: None,
+            label: None,
         });
         let prompt = reference_image_prompt(&document, "chat");
         assert!(prompt.contains("connected image"));

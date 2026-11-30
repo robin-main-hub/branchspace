@@ -7,6 +7,7 @@ import { copyText } from '../../lib/clipboard';
 import { useSettingsStore } from '../../store/settings-store';
 import { useBoardStore } from '../../store/board-store';
 import { useSyncStore } from '../../store/sync-store';
+import { useModulesStore } from '../../store/modules-store';
 import { canvasNodeLabel } from '../nodes/NodeShell';
 
 const icon = { strokeWidth: 1.75, size: 16 } as const;
@@ -21,6 +22,8 @@ function countMatches(pattern: RegExp, text: string): number {
 function nodeTexts(node: BoardNode): string[] {
   const data = node.data;
   switch (data.kind) {
+    case 'page':
+      return [data.title ?? '문서'];
     case 'chat':
       return data.messages.flatMap((message) =>
         message.parts.flatMap((part) => (part.kind === 'text' || part.kind === 'reasoning' ? [part.text] : [])),
@@ -129,8 +132,12 @@ export function ShareModal() {
     const timer = window.setTimeout(() => setMarkdownFeedback(''), 2500);
     return () => window.clearTimeout(timer);
   }, [markdownFeedback]);
-  const markdownSource = document ? buildBoardMarkdown(document, { hiddenNodeIds: choices?.hiddenNodeIds }) : '';
+  const pages = useModulesStore((state) => state.pageViews);
+  const statuses = useModulesStore((state) => state.statusCatalog);
+  const markdownSource = document ? buildBoardMarkdown(document, { hiddenNodeIds: choices?.hiddenNodeIds, pages, statuses }) : '';
   const markdown = document ? buildBoardMarkdown(document, {
+    pages: useModulesStore.getState().pageViews,
+    statuses: useModulesStore.getState().statusCatalog,
     hiddenNodeIds: choices?.hiddenNodeIds,
     aiSummary: summary?.source === markdownSource ? summary.text : undefined,
   }) : '';

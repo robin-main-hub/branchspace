@@ -1,6 +1,7 @@
-import { Clapperboard, FileText, Globe, Image as ImageIcon, MessageSquare, PenLine, Search, StickyNote } from 'lucide-react';
+import { BookOpen, Clapperboard, FileText, Globe, Image as ImageIcon, MessageSquare, PenLine, Search, StickyNote } from 'lucide-react';
 import type { NodeType } from '../../lib/bindings';
 import { useBoardStore } from '../../store/board-store';
+import { reportModuleError } from '../../store/modules-store';
 
 const icon = { strokeWidth: 2, size: 18 } as const;
 
@@ -27,6 +28,7 @@ export function BottomDock() {
         style={{ boxShadow: '0 8px 28px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05)' }}
         aria-label="Create nodes"
       >
+        <button type="button" className="bs-dock-button inline-flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10" style={{ color: 'var(--bs-ink)' }} aria-label="문서" title="문서 (Page)" onClick={() => void useBoardStore.getState().createAndPlacePage().catch(reportModuleError)}><BookOpen {...icon} /></button>
         {TOOLS.map((tool) => {
           const Icon = tool.icon;
           return (

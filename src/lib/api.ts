@@ -545,6 +545,8 @@ function commitDocument(document: BoardDocument, baseRevision: number): BoardDoc
 function nodeLabel(node: BoardNode): string {
   const data = node.data;
   switch (data.kind) {
+    case 'page':
+      return data.title ?? data.pageId;
     case 'chat':
       return data.title?.trim() || 'Chat';
     case 'note':
@@ -574,6 +576,8 @@ function nodeSnippet(node: BoardNode): string {
   const data = node.data;
   const text = (() => {
     switch (data.kind) {
+      case 'page':
+        return data.title ?? data.pageId;
       case 'chat':
         return data.messages
           .flatMap((message) => message.parts.filter((part) => part.kind === 'text').map((part) => part.text))

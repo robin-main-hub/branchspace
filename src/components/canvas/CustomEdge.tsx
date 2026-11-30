@@ -10,6 +10,8 @@ import {
 import type { EdgeStyle } from '../../lib/bindings';
 import { useBoardStore } from '../../store/board-store';
 import { useSettingsStore } from '../../store/settings-store';
+import { EdgeLabel } from './EdgeLabel';
+import { reportModuleError } from '../../store/modules-store';
 
 type FlowStyle = EdgeStyle | 'bezier';
 
@@ -73,11 +75,6 @@ export function CustomEdge({
   markerEnd,
   interactionWidth,
   label,
-  labelStyle,
-  labelShowBg,
-  labelBgStyle,
-  labelBgPadding,
-  labelBgBorderRadius,
   data,
   animated,
   selected,
@@ -108,14 +105,6 @@ export function CustomEdge({
       <BaseEdge
         id={id}
         path={path}
-        labelX={labelX}
-        labelY={labelY}
-        label={label}
-        labelStyle={labelStyle}
-        labelShowBg={labelShowBg}
-        labelBgStyle={labelBgStyle}
-        labelBgPadding={labelBgPadding}
-        labelBgBorderRadius={labelBgBorderRadius}
         markerStart={markerStart}
         markerEnd={markerEnd}
         interactionWidth={interactionWidth ?? 28}
@@ -130,6 +119,7 @@ export function CustomEdge({
           fill: 'none',
         }}
       />
+      <EdgeLabel x={labelX} y={labelY} label={typeof label === 'string' ? label : null} selected={selected === true} onSave={(next) => void useBoardStore.getState().setEdgeLabel(id, next).catch(reportModuleError)} />
       {flowing ? (
         <path
           d={path}

@@ -29,6 +29,7 @@ import { TypedTableView } from './modules/vellote/TypedTableView';
 // and extra inspector chrome. Translate into the existing --bs-* component grammar.
 
 export function App() {
+  useEffect(() => useModulesStore.getState().subscribeNativeEvents(), []);
   const modules = useModulesStore();
   const activeTable = modules.tables.find((table) => table.schema.id === modules.activeTableId);
   useEffect(() => {

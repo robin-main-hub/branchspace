@@ -9,8 +9,9 @@ use crate::error::CoreError;
 use crate::extractors::build_safe_web_client;
 use crate::history::{build_replay_snapshots, compute_history_diff};
 use crate::models::{
-    BoardDocument, BoardEdge, BoardNode, HistoryEntry, HistoryEvent, NodeData, ShareAssetAudit,
-    ShareChoices, ShareExportResult, SharePrepared, SharePublished, ShareStatus,
+    BoardDocument, BoardEdge, BoardNode, HistoryEntry, HistoryEvent, NodeData, NodeType,
+    NoteNodeData, NoteSize, PageNodeData, ShareAssetAudit, ShareChoices, ShareExportResult,
+    SharePrepared, SharePublished, ShareStatus,
 };
 use crate::security::{sha256_hex, validate_entity_id, validate_sha256_hex, validate_slug};
 use crate::storage::StorageManager;
@@ -108,7 +109,17 @@ pub fn sanitize_for_share(
     history: &[HistoryEntry],
     choices: &ShareChoices,
 ) -> Result<SanitizedShare, CoreError> {
-    let staged = stage_share(storage, document, history, choices)?;
+    sanitize_for_share_with_pages(storage, document, history, choices, &HashMap::new())
+}
+
+pub fn sanitize_for_share_with_pages(
+    storage: &StorageManager,
+    document: &BoardDocument,
+    history: &[HistoryEntry],
+    choices: &ShareChoices,
+    page_bodies: &HashMap<String, String>,
+) -> Result<SanitizedShare, CoreError> {
+    let staged = stage_share(storage, document, history, choices, page_bodies)?;
     Ok(SanitizedShare {
         document: staged.document,
         history: staged.history,
@@ -125,6 +136,14 @@ pub async fn prepare_share(
     storage: &StorageManager,
     board_id: &str,
 ) -> Result<SharePrepared, CoreError> {
+    prepare_share_with_pages(storage, board_id, &HashMap::new()).await
+}
+
+pub async fn prepare_share_with_pages(
+    storage: &StorageManager,
+    board_id: &str,
+    page_bodies: &HashMap<String, String>,
+) -> Result<SharePrepared, CoreError> {
     validate_entity_id(board_id)?;
     let document = storage.load_board(board_id).await?;
     let history = storage.read_history(board_id)?;
@@ -135,7 +154,7 @@ pub async fn prepare_share(
         allow_remix: false,
         hidden_node_ids: Vec::new(),
     };
-    let staged = stage_share(storage, &document, &history, &choices)?;
+    let staged = stage_share(storage, &document, &history, &choices, page_bodies)?;
     choices.title = redact_copy(&choices.title, &mut ShareAssetAudit::default()).0;
     let existing = find_published(storage, board_id)?;
     let steps = replay_steps(&staged.history, &staged.document);
@@ -157,7 +176,17 @@ pub async fn build_portable_package(
     board_id: &str,
     choices: &ShareChoices,
 ) -> Result<(PortableSharePackage, ShareAssetAudit), CoreError> {
-    let (bundle, assets, audit) = bundle_from_board(storage, board_id, choices, None).await?;
+    build_portable_package_with_pages(storage, board_id, choices, &HashMap::new()).await
+}
+
+pub async fn build_portable_package_with_pages(
+    storage: &StorageManager,
+    board_id: &str,
+    choices: &ShareChoices,
+    page_bodies: &HashMap<String, String>,
+) -> Result<(PortableSharePackage, ShareAssetAudit), CoreError> {
+    let (bundle, assets, audit) =
+        bundle_from_board(storage, board_id, choices, None, page_bodies).await?;
     let inline_assets = inline_map(&assets)?;
     Ok((
         PortableSharePackage {
@@ -173,7 +202,17 @@ pub async fn export_portable(
     board_id: &str,
     choices: &ShareChoices,
 ) -> Result<(Vec<u8>, ShareExportResult), CoreError> {
-    let (package, audit) = build_portable_package(storage, board_id, choices).await?;
+    export_portable_with_pages(storage, board_id, choices, &HashMap::new()).await
+}
+
+pub async fn export_portable_with_pages(
+    storage: &StorageManager,
+    board_id: &str,
+    choices: &ShareChoices,
+    page_bodies: &HashMap<String, String>,
+) -> Result<(Vec<u8>, ShareExportResult), CoreError> {
+    let (package, audit) =
+        build_portable_package_with_pages(storage, board_id, choices, page_bodies).await?;
     let bytes = serde_json::to_vec(&package).map_err(|_| CoreError::SerializationError)?;
     let stem = package
         .bundle
@@ -214,7 +253,7 @@ pub async fn import_remix_package(
     }
     let mut document = package.bundle.document;
     for node in &mut document.nodes {
-        scrub_node(node);
+        scrub_node(node, &HashMap::new());
     }
     let kept: HashSet<String> = document.nodes.iter().map(|node| node.id.clone()).collect();
     document
@@ -333,12 +372,24 @@ pub async fn publish_share_to_relay(
     board_id: &str,
     choices: &ShareChoices,
 ) -> Result<SharePublished, CoreError> {
+    publish_share_to_relay_with_pages(storage, cfg, token, board_id, choices, &HashMap::new()).await
+}
+
+pub async fn publish_share_to_relay_with_pages(
+    storage: &StorageManager,
+    cfg: &crate::models::SyncConfig,
+    token: &str,
+    board_id: &str,
+    choices: &ShareChoices,
+    page_bodies: &HashMap<String, String>,
+) -> Result<SharePublished, CoreError> {
     let existing = find_published(storage, board_id)?;
     let (mut bundle, assets, _) = bundle_from_board(
         storage,
         board_id,
         choices,
         existing.as_ref().map(|item| item.slug.clone()),
+        page_bodies,
     )
     .await?;
     let base = sync::normalize_relay_url(
@@ -556,9 +607,10 @@ fn stage_share(
     document: &BoardDocument,
     history: &[HistoryEntry],
     choices: &ShareChoices,
+    page_bodies: &HashMap<String, String>,
 ) -> Result<StagedShare, CoreError> {
     let hidden = hidden_set(&choices.hidden_node_ids)?;
-    let mut projected = project_document(document.clone(), &hidden, None);
+    let mut projected = project_document(document.clone(), &hidden, None, page_bodies);
     let live: HashSet<String> = projected.nodes.iter().map(|node| node.id.clone()).collect();
     let mut filtered = Vec::new();
     for entry in history {
@@ -567,6 +619,7 @@ fn stage_share(
             &hidden,
             &live,
             choices.include_deleted_nodes,
+            page_bodies,
         ) {
             filtered.push(HistoryEntry {
                 v: entry.v,
@@ -604,6 +657,7 @@ async fn bundle_from_board(
     board_id: &str,
     choices: &ShareChoices,
     slug: Option<String>,
+    page_bodies: &HashMap<String, String>,
 ) -> Result<
     (
         ShareBundle,
@@ -615,7 +669,7 @@ async fn bundle_from_board(
     validate_entity_id(board_id)?;
     let document = storage.load_board(board_id).await?;
     let history = storage.read_history(board_id)?;
-    let staged = stage_share(storage, &document, &history, choices)?;
+    let staged = stage_share(storage, &document, &history, choices, page_bodies)?;
     let (title, _) = redact_copy(&choices.title, &mut ShareAssetAudit::default());
     let title = if title.trim().is_empty() {
         staged.document.name.clone()
@@ -654,6 +708,7 @@ fn project_document(
     mut document: BoardDocument,
     hidden: &HashSet<String>,
     live_only: Option<&HashSet<String>>,
+    page_bodies: &HashMap<String, String>,
 ) -> BoardDocument {
     document.nodes.retain(|node| {
         !hidden.contains(&node.id)
@@ -663,7 +718,7 @@ fn project_document(
             }
     });
     for node in &mut document.nodes {
-        scrub_node(node);
+        scrub_node(node, page_bodies);
     }
     let ids: HashSet<String> = document.nodes.iter().map(|node| node.id.clone()).collect();
     document.edges.retain(|edge| edge_kept(edge, &ids));
@@ -679,19 +734,20 @@ fn filter_event(
     hidden: &HashSet<String>,
     live: &HashSet<String>,
     include_deleted: bool,
+    page_bodies: &HashMap<String, String>,
 ) -> Option<HistoryEvent> {
     match event {
         HistoryEvent::Baseline { document } => {
             let live_only = if include_deleted { None } else { Some(live) };
             Some(HistoryEvent::Baseline {
-                document: project_document(document, hidden, live_only),
+                document: project_document(document, hidden, live_only, page_bodies),
             })
         }
         HistoryEvent::NodeAdd { mut node } => {
             if drop_id(&node.id, hidden, live, include_deleted) {
                 return None;
             }
-            scrub_node(&mut node);
+            scrub_node(&mut node, page_bodies);
             Some(HistoryEvent::NodeAdd { node })
         }
         HistoryEvent::NodeRemove { node_id } => {
@@ -727,7 +783,7 @@ fn filter_event(
             if drop_id(&node_id, hidden, live, include_deleted) {
                 return None;
             }
-            scrub_data(&mut data);
+            scrub_data(&node_id, &mut data, page_bodies);
             Some(HistoryEvent::NodeUpdate { node_id, data })
         }
         HistoryEvent::MessageAdd { node_id, message } => {
@@ -779,11 +835,40 @@ fn drop_id(
     hidden.contains(id) || (!include_deleted && !live.contains(id))
 }
 
-fn scrub_node(node: &mut BoardNode) {
-    scrub_data(&mut node.data);
+fn scrub_node(node: &mut BoardNode, page_bodies: &HashMap<String, String>) {
+    scrub_data(&node.id, &mut node.data, page_bodies);
+    if node.node_type == NodeType::Page {
+        node.node_type = NodeType::Note;
+    }
 }
 
-fn scrub_data(data: &mut NodeData) {
+fn page_markdown(
+    node_id: &str,
+    page: &PageNodeData,
+    page_bodies: &HashMap<String, String>,
+) -> String {
+    page_bodies.get(node_id).cloned().unwrap_or_else(|| {
+        format!(
+            "# {}\n\n[page unavailable]",
+            page.title.as_deref().unwrap_or(page.page_id.as_str())
+        )
+    })
+}
+
+fn scrub_data(node_id: &str, data: &mut NodeData, page_bodies: &HashMap<String, String>) {
+    let materialized = if let NodeData::Page(page) = &data {
+        Some(page_markdown(node_id, page, page_bodies))
+    } else {
+        None
+    };
+    if let Some(markdown) = materialized {
+        *data = NodeData::Note(NoteNodeData {
+            markdown,
+            size: NoteSize::Portrait,
+            version: 1,
+            extra: serde_json::Map::new(),
+        });
+    }
     match data {
         NodeData::Chat(chat) => {
             chat.workspace_grant = None;
@@ -797,6 +882,7 @@ fn scrub_data(data: &mut NodeData) {
         NodeData::Sketch(sketch) => strip_extra(&mut sketch.extra),
         NodeData::Group(group) => strip_extra(&mut group.extra),
         NodeData::Deck(deck) => strip_extra(&mut deck.extra),
+        NodeData::Page(_) => {}
     }
 }
 
@@ -1332,7 +1418,12 @@ fn collect_assets(
                     }
                 }
             }
-            _ => {}
+            NodeData::Document(_)
+            | NodeData::Note(_)
+            | NodeData::Webpage(_)
+            | NodeData::Group(_)
+            | NodeData::Deck(_)
+            | NodeData::Page(_) => {}
         }
     }
     names.sort();
@@ -2319,6 +2410,85 @@ mod tests {
         let board = storage.create_board("Demo", None).expect("board");
         let prepared = prepare_share(&storage, &board.id).await.expect("prepare");
         assert!(!prepared.choices.allow_remix);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn page_node(id: &str, page_id: &str, title: Option<&str>) -> BoardNode {
+        BoardNode {
+            id: id.to_owned(),
+            node_type: NodeType::Page,
+            position: NodePosition { x: 3.0, y: 4.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Page(PageNodeData {
+                page_id: page_id.to_owned(),
+                title: title.map(str::to_owned),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn page_nodes_materialize_into_notes_for_share_and_portable() {
+        let (root, storage) = temp_storage();
+        let mut board = storage.create_board("Pages", None).expect("board");
+        board
+            .nodes
+            .push(page_node("page1234", "doc-9", Some("Spec")));
+        board.nodes.push(page_node("page5678", "missing", None));
+        let saved = storage
+            .save_board(board.revision, board)
+            .await
+            .expect("save");
+        let mut secret_pages = HashMap::new();
+        secret_pages.insert(
+            "page1234".to_owned(),
+            "AKIAIOSFODNN7EXAMPLE live".to_owned(),
+        );
+        let prepared = prepare_share_with_pages(&storage, &saved.id, &secret_pages)
+            .await
+            .expect("prepare");
+        assert_eq!(prepared.node_count, 2);
+        assert!(prepared.audit.redacted_secrets >= 1);
+
+        let mut pages = HashMap::new();
+        pages.insert("page1234".to_owned(), "live page body".to_owned());
+        let choices = ShareChoices {
+            title: "Pages".to_owned(),
+            include_deleted_nodes: true,
+            fold_long_messages: true,
+            allow_remix: false,
+            hidden_node_ids: Vec::new(),
+        };
+        let (bytes, _) = export_portable_with_pages(&storage, &saved.id, &choices, &pages)
+            .await
+            .expect("export");
+        let raw = String::from_utf8(bytes.clone()).expect("utf8");
+        assert!(!raw.contains("\"kind\":\"page\""));
+        assert!(!raw.contains("\"type\":\"page\""));
+        let package: PortableSharePackage = serde_json::from_slice(&bytes).expect("package");
+        assert_eq!(package.bundle.document.nodes.len(), 2);
+        match &package.bundle.document.nodes[0].data {
+            NodeData::Note(note) => {
+                assert_eq!(note.markdown, "live page body");
+                assert_eq!(note.size, NoteSize::Portrait);
+                assert_eq!(note.version, 1);
+            }
+            other => panic!("expected note, got {other:?}"),
+        }
+        assert_eq!(package.bundle.document.nodes[0].node_type, NodeType::Note);
+        match &package.bundle.document.nodes[1].data {
+            NodeData::Note(note) => {
+                assert_eq!(note.markdown, "# missing\n\n[page unavailable]");
+            }
+            other => panic!("expected fallback note, got {other:?}"),
+        }
+        assert!(package
+            .bundle
+            .history
+            .iter()
+            .all(|entry| !format!("{:?}", entry.event).contains("Page(")));
         let _ = std::fs::remove_dir_all(root);
     }
 }

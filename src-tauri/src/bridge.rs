@@ -211,7 +211,8 @@ impl BridgeHub {
         let document = self.storage.load_board(&session.board_id).await?;
         let node_id = string_field(input, "nodeId", "node_id")
             .unwrap_or_else(|| session.chat_node_id.clone());
-        let rendered = render_board_context_md(&document, &HashMap::new());
+        let page_bodies = crate::page_bridge::page_bodies(&document, self.storage.data_root());
+        let rendered = render_board_context_md(&document, &page_bodies);
         Ok(json!({
             "nodeId": node_id,
             "context": rendered,
@@ -466,6 +467,7 @@ fn apply_board_tool(
                 target,
                 source_handle: None,
                 target_handle: None,
+                label: None,
             });
             Ok(())
         }

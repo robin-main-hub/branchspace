@@ -5,6 +5,7 @@ import type { BoardNode, NodeData } from '../../lib/bindings';
 import { HalfMoonHandle } from '../canvas/HalfMoonHandle';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
+import { useModulesStore } from '../../store/modules-store';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
@@ -59,6 +60,7 @@ export type NodeShellProps = {
   frameless?: boolean;
   variant?: 'card' | 'group' | 'deck';
   headerExtra?: ReactNode;
+  hideDuplicate?: boolean;
   openLabel?: string;
   onOpen?: () => void;
   onTitleChange?: (title: string) => void;
@@ -88,6 +90,7 @@ function NodeShellBody({
   frameless = false,
   variant = 'card',
   headerExtra,
+  hideDuplicate = false,
   openLabel = 'Focus',
   onOpen,
   onTitleChange,
@@ -301,7 +304,7 @@ function NodeShellBody({
                 >
                   Color
                 </button>
-                <button
+                {!hideDuplicate ? <button
                   type="button"
                   className="bs-btn-subtle nodrag nopan flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
                   aria-label="Duplicate"
@@ -314,7 +317,7 @@ function NodeShellBody({
                 >
                   <Copy {...icon} />
                   Duplicate
-                </button>
+                </button> : null}
                 <button
                   type="button"
                   className="bs-btn-subtle nodrag nopan block w-full rounded-lg px-2 py-1.5 text-left"
@@ -401,6 +404,8 @@ function labelFor(data: NodeData): string {
       return data.title.trim() || 'Group';
     case 'deck':
       return data.title.trim() || 'Deck';
+    case 'page':
+      return useModulesStore.getState().pageViews[data.pageId]?.title.trim() || data.title?.trim() || 'Page';
     default: {
       const unreachable: never = data;
       return String(unreachable);

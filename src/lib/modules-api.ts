@@ -1,13 +1,30 @@
 import { invoke } from '@tauri-apps/api/core';
 import { api } from './api';
-import type { PageView, PageSummary, PageMutationRequest, PageRestoreRequest, NoteProvenance, TableSchema, TableColumn, TableRow, LinkSource } from '../modules/vellote/types';
-import { deriveLinks } from '../modules/vellote/links';
+import type { PageView, PageSummary, PageMutationRequest, PageRestoreRequest, NoteProvenance, TableSchema, TableColumn, TableRow, LinkSource, TaskSetRequest, PageMetaPatchRequest, StatusCatalog, StatusCatalogOp, StatusDef, StatusColor, RelevanceIndex } from '../modules/vellote/types';
+import { STATUS_COLORS } from '../modules/vellote/types';
+import { deriveLinks, parseTasks, applyTaskChanges, normalizeTags, computeRelevance } from '../modules/vellote/links';
 import type { BoardNode, BoardEdge } from './bindings';
+
+export class ModuleApiError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'ModuleApiError';
+    this.code = code;
+  }
+}
 
 export type ModuleTable = { schema: TableSchema; rows: readonly TableRow[] };
 export type ModulePlan = { nodes: BoardNode[]; edges: BoardEdge[] };
-type PreviewData = { pages: PageView[]; tables: ModuleTable[] };
+type OperationReceipt = { operationId: string; pageId: string; digest: string };
+type PreviewData = { pages: PageView[]; tables: ModuleTable[]; catalog?: StatusCatalog; receipts?: OperationReceipt[] };
 const KEY = 'branchspace.modules.v1';
+const ACTIVE_STATUS_LIMIT = 32;
+const REMOVED_STATUS_LIMIT = 32;
+const TASK_BATCH_LIMIT = 64;
+const HISTORY_LIMIT = 50;
+const RECEIPT_LIMIT = 200;
+const OPERATION_ID_BYTE_LIMIT = 200;
 let memory: PreviewData | undefined;
 const now = () => new Date().toISOString();
 export const moduleId = () => crypto.randomUUID();
@@ -33,10 +50,18 @@ async function call<T>(command: string, args: Record<string, unknown>, preview: 
   // Never conceal a native command failure by writing to a different browser database.
   if (!api.isTauriRuntime()) return structuredClone(await preview());
   try { return fromWire(await invoke<unknown>(command, args)) as T; }
-  catch (error) {
-    if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') throw new Error(error.message);
-    throw error;
+  catch (error) { throw nativeFailure(error); }
+}
+function nativeFailure(error: unknown): never {
+  if (error instanceof ModuleApiError) throw error;
+  if (error && typeof error === 'object') {
+    const payload = error as { code?: unknown; message?: unknown };
+    const code = typeof payload.code === 'string' ? payload.code : undefined;
+    const message = typeof payload.message === 'string' ? payload.message : undefined;
+    if (code) throw new ModuleApiError(code, message ?? code);
+    if (message) throw new Error(message);
   }
+  throw error;
 }
 function fromWire(value: unknown, dictionary = false): unknown {
   if (Array.isArray(value)) return value.map((entry) => fromWire(entry));
@@ -166,35 +191,298 @@ function page(id: string): PageView {
   if (!found) throw new Error('문서를 찾을 수 없습니다.');
   return found;
 }
-function revisionCheck(value: PageView, expected: number) {
-  if (value.revision !== expected) throw new Error(`Revision conflict: expected ${expected}, actual ${value.revision}`);
+function requirePage(id: string): PageView {
+  const found = db().pages.find((entry) => entry.pageId === id);
+  if (!found) throw new ModuleApiError('notFound', '문서를 찾을 수 없습니다.');
+  return found;
+}
+function revisionCheck(value: PageView, expected: number): void {
+  if (value.revision !== expected) throw conflict(expected, value.revision);
+}
+function conflict(expected: number, actual: number): ModuleApiError {
+  return new ModuleApiError('revisionConflict', `revision conflict: expected ${expected}, actual ${actual}`);
 }
 function snapshot(value: PageView, operationId: string) {
-  return { revision: value.revision, title: value.title, markdown: value.markdown, author: value.author, tags: value.tags, contentSha256: value.contentSha256, savedAt: value.updatedAt, operationId };
+  return { revision: value.revision, title: value.title, markdown: value.markdown, author: value.author, tags: value.tags, statusId: value.statusId ?? null, contentSha256: value.contentSha256, savedAt: value.updatedAt, operationId };
+}
+function isStatusColor(value: string): value is StatusColor {
+  return (STATUS_COLORS as readonly string[]).includes(value);
+}
+function fallbackColor(color: string): string {
+  const trimmed = color.trim();
+  return isStatusColor(trimmed) ? trimmed : 'stone';
+}
+function requireColor(color: string): string {
+  const trimmed = color.trim();
+  if (!isStatusColor(trimmed)) throw new ModuleApiError('invalidColor', `invalid status color: ${color}`);
+  return trimmed;
+}
+function normalizeStatusName(name: string): string {
+  const trimmed = name.trim();
+  const length = Array.from(trimmed).length;
+  if (length < 1 || length > 24) throw new ModuleApiError('invalidName', 'invalid status name');
+  return trimmed;
+}
+function ensureUniqueName(statuses: readonly StatusDef[], name: string, exceptId?: string): void {
+  const key = name.toLowerCase();
+  if (statuses.some((status) => status.id !== exceptId && status.name.toLowerCase() === key)) {
+    throw new ModuleApiError('duplicateName', 'duplicate status name');
+  }
+}
+function defaultCatalog(): StatusCatalog {
+  return {
+    schemaVersion: 1,
+    revision: 0,
+    statuses: [
+      { id: 'status-todo', name: '대기', color: 'stone' },
+      { id: 'status-doing', name: '진행중', color: 'sky' },
+      { id: 'status-done', name: '완료', color: 'sage' },
+    ],
+    removed: [],
+  };
+}
+function catalog(): StatusCatalog {
+  const data = db();
+  if (!data.catalog) data.catalog = defaultCatalog();
+  if (!data.catalog.schemaVersion) data.catalog.schemaVersion = 1;
+  return data.catalog;
+}
+function viewStatus(status: StatusDef): StatusDef {
+  return { id: status.id, name: status.name, color: fallbackColor(status.color) };
+}
+function viewCatalog(value: StatusCatalog): StatusCatalog {
+  return {
+    schemaVersion: value.schemaVersion || 1,
+    revision: value.revision,
+    statuses: value.statuses.map(viewStatus),
+    removed: value.removed.map(viewStatus),
+  };
+}
+function resolvedStatus(raw: string | null | undefined): string | null {
+  const id = raw?.trim();
+  if (!id) return null;
+  return catalog().statuses.some((status) => status.id === id) ? id : null;
+}
+function viewPage(value: PageView): PageView {
+  return { ...value, tags: value.tags ?? [], statusId: resolvedStatus(value.statusId), tasks: parseTasks(value.markdown ?? ''), history: value.history ?? [] };
+}
+function summaryOf(value: PageView): PageSummary {
+  const tasks = parseTasks(value.markdown ?? '');
+  return {
+    pageId: value.pageId,
+    title: value.title,
+    revision: value.revision,
+    updatedAt: value.updatedAt,
+    tags: value.tags ?? [],
+    statusId: resolvedStatus(value.statusId),
+    taskDone: tasks.filter((task) => task.checked).length,
+    taskTotal: tasks.length,
+  };
+}
+function operationReceipts(): OperationReceipt[] {
+  const data = db();
+  if (!data.receipts) data.receipts = [];
+  return data.receipts;
+}
+function appendHistory(value: PageView, operationId: string): void {
+  value.history = [...(value.history ?? []), snapshot(value, operationId)].slice(-HISTORY_LIMIT);
+}
+function requireOperationId(operationId: string): void {
+  const bytes = new TextEncoder().encode(operationId).length;
+  if (bytes < 1 || bytes > OPERATION_ID_BYTE_LIMIT || /[\u0000-\u001F\u007F-\u009F\\/]/.test(operationId)) {
+    throw new ModuleApiError('invalidId', 'invalid operation id');
+  }
+}
+function replay(operationId: string, digest: string): PageView | undefined {
+  const existing = operationReceipts().find((entry) => entry.operationId === operationId);
+  if (!existing) return undefined;
+  if (existing.digest !== digest) throw new ModuleApiError('idempotencyConflict', `idempotency conflict for ${operationId}`);
+  return viewPage(requirePage(existing.pageId));
+}
+function remember(operationId: string, pageId: string, digest: string): void {
+  const receipts = operationReceipts();
+  receipts.push({ operationId, pageId, digest });
+  if (receipts.length > RECEIPT_LIMIT) receipts.splice(0, receipts.length - RECEIPT_LIMIT);
+}
+function freshStatusId(value: StatusCatalog): string {
+  const used = new Set([...value.statuses, ...value.removed].map((status) => status.id));
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const id = `status-${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+    if (!used.has(id)) return id;
+  }
+  throw new ModuleApiError('statusError', 'status id exhausted');
+}
+function applyCatalogOp(value: StatusCatalog, op: StatusCatalogOp): void {
+  if (op.op === 'add') {
+    const name = normalizeStatusName(op.name);
+    const color = requireColor(op.color);
+    ensureUniqueName(value.statuses, name);
+    if (value.statuses.length >= ACTIVE_STATUS_LIMIT) throw new ModuleApiError('limitExceeded', 'status catalog is full');
+    value.statuses = [...value.statuses, { id: freshStatusId(value), name, color }];
+    return;
+  }
+  if (op.op === 'rename') {
+    const name = normalizeStatusName(op.name);
+    ensureUniqueName(value.statuses, name, op.id);
+    const status = value.statuses.find((entry) => entry.id === op.id);
+    if (!status) throw new ModuleApiError('unknownStatus', `unknown status: ${op.id}`);
+    status.name = name;
+    return;
+  }
+  if (op.op === 'recolor') {
+    const color = requireColor(op.color);
+    const status = value.statuses.find((entry) => entry.id === op.id);
+    if (!status) throw new ModuleApiError('unknownStatus', `unknown status: ${op.id}`);
+    status.color = color;
+    return;
+  }
+  if (op.op === 'reorder') {
+    const ids = [...op.ids];
+    const next = new Set(ids);
+    const current = new Set(value.statuses.map((status) => status.id));
+    if (ids.length !== value.statuses.length || next.size !== ids.length || next.size !== current.size || [...next].some((id) => !current.has(id))) {
+      throw new ModuleApiError('invalidReorder', 'reorder is not an exact permutation');
+    }
+    value.statuses = ids.map((id) => {
+      const status = value.statuses.find((entry) => entry.id === id);
+      if (!status) throw new ModuleApiError('invalidReorder', 'reorder is not an exact permutation');
+      return status;
+    });
+    return;
+  }
+  if (op.op === 'remove') {
+    const position = value.statuses.findIndex((status) => status.id === op.id);
+    if (position < 0) throw new ModuleApiError('unknownStatus', `unknown status: ${op.id}`);
+    const status = value.statuses[position];
+    if (!status) throw new ModuleApiError('unknownStatus', `unknown status: ${op.id}`);
+    value.statuses = value.statuses.filter((entry) => entry.id !== op.id);
+    value.removed = [...value.removed.filter((entry) => entry.id !== status.id), status];
+    if (value.removed.length > REMOVED_STATUS_LIMIT) value.removed = value.removed.slice(value.removed.length - REMOVED_STATUS_LIMIT);
+    return;
+  }
+  if (value.statuses.some((status) => status.id === op.id)) throw new ModuleApiError('notFound', `status is not removed: ${op.id}`);
+  const position = value.removed.findIndex((status) => status.id === op.id);
+  if (position < 0) throw new ModuleApiError('notFound', `status is not removed: ${op.id}`);
+  if (value.statuses.length >= ACTIVE_STATUS_LIMIT) throw new ModuleApiError('limitExceeded', 'status catalog is full');
+  const status = value.removed[position];
+  if (!status) throw new ModuleApiError('notFound', `status is not removed: ${op.id}`);
+  const restored = { ...status, color: fallbackColor(status.color) };
+  ensureUniqueName(value.statuses, restored.name);
+  value.removed = value.removed.filter((entry) => entry.id !== op.id);
+  value.statuses = [...value.statuses, restored];
+}
+function previewSetTasks(request: TaskSetRequest): PageView {
+  requireOperationId(request.operationId);
+  const digest = JSON.stringify({ pageId: request.pageId, expectedRevision: request.expectedRevision, operationId: request.operationId, changes: request.changes });
+  const replayed = replay(request.operationId, digest);
+  if (replayed) return replayed;
+  const value = requirePage(request.pageId);
+  if (value.revision !== request.expectedRevision) throw conflict(request.expectedRevision, value.revision);
+  if (request.changes.length === 0) throw new ModuleApiError('invalidTaskBatch', 'empty task changes');
+  if (request.changes.length > TASK_BATCH_LIMIT) throw new ModuleApiError('invalidTaskBatch', 'too many task changes');
+  let markdown: string;
+  try { markdown = applyTaskChanges(value.markdown, request.changes); }
+  catch (error) {
+    if (error instanceof Error && error.message === 'taskAnchorMismatch') throw new ModuleApiError('taskAnchorMismatch', error.message);
+    throw error;
+  }
+  appendHistory(value, request.operationId);
+  value.markdown = markdown;
+  value.tasks = parseTasks(markdown);
+  value.revision += 1;
+  value.updatedAt = now();
+  remember(request.operationId, value.pageId, digest);
+  persist();
+  return viewPage(value);
+}
+function tagFailure(error: unknown): never {
+  if (error instanceof Error && (error.message === 'invalidTag' || error.message === 'tooManyTags')) {
+    throw new ModuleApiError('invalidTag', error.message);
+  }
+  throw error;
+}
+function previewPatchMeta(request: PageMetaPatchRequest): PageView {
+  requireOperationId(request.operationId);
+  const digest = JSON.stringify({ pageId: request.pageId, expectedRevision: request.expectedRevision, operationId: request.operationId, status: request.status ?? null, tags: request.tags ?? null });
+  const replayed = replay(request.operationId, digest);
+  if (replayed) return replayed;
+  const value = requirePage(request.pageId);
+  if (value.revision !== request.expectedRevision) throw conflict(request.expectedRevision, value.revision);
+  let nextStatus: string | null | undefined;
+  if (request.status?.op === 'set') {
+    const id = request.status.statusId.trim();
+    if (!id || !catalog().statuses.some((status) => status.id === id)) throw new ModuleApiError('unknownStatus', `unknown status: ${request.status.statusId}`);
+    nextStatus = id;
+  } else if (request.status?.op === 'clear') nextStatus = null;
+  let nextTags: string[] | undefined;
+  if (request.tags) {
+    try { nextTags = normalizeTags(request.tags); }
+    catch (error) { tagFailure(error); }
+  }
+  appendHistory(value, request.operationId);
+  if (nextStatus !== undefined) value.statusId = nextStatus;
+  if (nextTags) value.tags = nextTags;
+  value.revision += 1;
+  value.updatedAt = now();
+  remember(request.operationId, value.pageId, digest);
+  persist();
+  return viewPage(value);
+}
+function previewApplyCatalog(expectedRevision: number, op: StatusCatalogOp): StatusCatalog {
+  const current = catalog();
+  if (current.revision !== expectedRevision) throw conflict(expectedRevision, current.revision);
+  const next = structuredClone(current);
+  applyCatalogOp(next, op);
+  next.revision += 1;
+  db().catalog = next;
+  persist();
+  return viewCatalog(next);
+}
+function relevanceSources(): RelevanceIndex {
+  return computeRelevance(db().pages.map((entry) => ({ pageId: entry.pageId, title: entry.title, tags: entry.tags ?? [], markdown: entry.markdown })));
 }
 
 export const modulesApi = {
-  listPages: (): Promise<PageSummary[]> => call('vellote_page_list', {}, () => db().pages.map(({ pageId, title, revision, updatedAt }) => ({ pageId, title, revision, updatedAt }))),
-  getPage: (pageId: string): Promise<PageView> => call('vellote_page_get', { pageId }, () => page(pageId)),
+  listPages: (): Promise<PageSummary[]> => call('vellote_page_list', {}, () => db().pages.map(summaryOf)),
+  getPage: (pageId: string): Promise<PageView> => call('vellote_page_get', { pageId }, () => viewPage(page(pageId))),
   createPage: (title: string, markdown = '', provenance: NoteProvenance | null = null): Promise<PageView> => api.isTauriRuntime() ? nativePageWrite(provenance ? 'vellote_page_promote_note' : 'vellote_page_create', { title, markdown, ...(provenance ?? {}), operationId: moduleId() }) : call('vellote_page_create', {}, () => {
     const stamp = now();
-    const value: PageView = { pageId: moduleId(), title, markdown, revision: 1, author: null, tags: [], createdAt: stamp, updatedAt: stamp, contentSha256: '', provenance, history: [] };
-    db().pages.push(value); persist(); return value;
+    const value: PageView = { pageId: moduleId(), title, markdown, revision: 1, author: null, tags: [], statusId: null, tasks: parseTasks(markdown), createdAt: stamp, updatedAt: stamp, contentSha256: '', provenance, history: [] };
+    db().pages.push(value); persist(); return viewPage(value);
   }),
   savePage: (request: PageMutationRequest): Promise<PageView> => api.isTauriRuntime() ? nativePageWrite('vellote_page_mutate', { request: toWire(request) }) : call('vellote_page_mutate', {}, () => {
     const value = page(request.pageId); revisionCheck(value, request.expectedRevision);
-    value.history = [...value.history, snapshot(value, request.operationId)];
+    appendHistory(value, request.operationId);
     Object.assign(value, { title: request.title ?? value.title, markdown: request.markdown, author: request.author, tags: request.tags ?? value.tags, revision: value.revision + 1, updatedAt: now(), contentSha256: '' });
-    persist(); return value;
+    value.tasks = parseTasks(value.markdown);
+    persist(); return viewPage(value);
   }),
   restorePage: (request: PageRestoreRequest): Promise<PageView> => api.isTauriRuntime() ? nativePageWrite('vellote_page_restore', { pageId: request.pageId, targetRevision: request.targetRevision, expectedRevision: request.expectedRevision, operationId: request.operationId }) : call('vellote_page_restore', {}, () => {
     const value = page(request.pageId); revisionCheck(value, request.expectedRevision);
     const target = value.revision === request.targetRevision ? snapshot(value, request.operationId) : value.history.find((entry) => entry.revision === request.targetRevision);
     if (!target) throw new Error('복원할 기록을 찾을 수 없습니다.');
-    value.history = [...value.history, snapshot(value, request.operationId)];
+    const rawStatus = value.statusId ?? null;
+    appendHistory(value, request.operationId);
     Object.assign(value, { title: target.title, markdown: target.markdown, author: target.author, tags: target.tags, contentSha256: target.contentSha256, revision: value.revision + 1, updatedAt: now() });
-    persist(); return value;
+    value.statusId = rawStatus;
+    value.tasks = parseTasks(value.markdown);
+    persist(); return viewPage(value);
   }),
+  setPageTasks: async (request: TaskSetRequest): Promise<PageView> => {
+    requireOperationId(request.operationId);
+    return api.isTauriRuntime()
+      ? nativePageWrite('vellote_page_set_tasks', { request: toWire(request) })
+      : call('vellote_page_set_tasks', {}, () => previewSetTasks(request));
+  },
+  patchPageMeta: async (request: PageMetaPatchRequest): Promise<PageView> => {
+    requireOperationId(request.operationId);
+    return api.isTauriRuntime()
+      ? nativePageWrite('vellote_page_patch_meta', { request: toWire(request) })
+      : call('vellote_page_patch_meta', {}, () => previewPatchMeta(request));
+  },
+  getStatusCatalog: (): Promise<StatusCatalog> => call('vellote_status_catalog_get', {}, () => viewCatalog(catalog())),
+  applyStatusCatalog: (expectedRevision: number, op: StatusCatalogOp): Promise<StatusCatalog> => call('vellote_status_catalog_apply', { expectedRevision, op: toWire(op) }, () => previewApplyCatalog(expectedRevision, op)),
+  getRelevanceIndex: (): Promise<RelevanceIndex> => call('vellote_relevance_index', {}, relevanceSources),
   listTables: async (): Promise<ModuleTable[]> => {
     if (!api.isTauriRuntime()) return structuredClone(db().tables);
     const schemas = await call<TableSchema[]>('vellote_table_list', {}, () => []);

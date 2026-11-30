@@ -89,11 +89,92 @@ export type PageRevisionSnapshot = HistorySnapshot & {
   excerpt: string;
 };
 
+export type StatusColor = "stone" | "sky" | "sage" | "warm" | "rose" | "lavender" | "paper";
+
+export const STATUS_COLORS: readonly StatusColor[] = ["stone", "sky", "sage", "warm", "rose", "lavender", "paper"];
+
+export type TaskItem = {
+  index: number;
+  line: number;
+  depth: number;
+  checked: boolean;
+  text: string;
+};
+
+export type TaskChange = {
+  taskIndex: number;
+  expectedText: string;
+  checked: boolean;
+};
+
+export type TaskSetRequest = {
+  pageId: string;
+  expectedRevision: number;
+  operationId: string;
+  changes: readonly TaskChange[];
+};
+
+export type StatusDef = {
+  id: string;
+  name: string;
+  color: StatusColor | string;
+};
+
+export type StatusCatalog = {
+  schemaVersion: number;
+  revision: number;
+  statuses: readonly StatusDef[];
+  removed: readonly StatusDef[];
+};
+
+export type StatusCatalogOp =
+  | { op: "add"; name: string; color: StatusColor }
+  | { op: "rename"; id: string; name: string }
+  | { op: "recolor"; id: string; color: StatusColor }
+  | { op: "reorder"; ids: readonly string[] }
+  | { op: "remove"; id: string }
+  | { op: "restore"; id: string };
+
+export type StatusPatch = { op: "set"; statusId: string } | { op: "clear" };
+
+export type PageMetaPatchRequest = {
+  pageId: string;
+  expectedRevision: number;
+  operationId: string;
+  status?: StatusPatch | null;
+  tags?: readonly string[] | null;
+};
+
+export type RelevanceEdge = {
+  a: string;
+  b: string;
+  aLinksB: boolean;
+  bLinksA: boolean;
+  sharedTags: readonly string[];
+  score: number;
+};
+
+export type UnresolvedLink = {
+  sourcePageId: string;
+  raw: string;
+  reason: string;
+  candidates: readonly string[];
+};
+
+export type RelevanceIndex = {
+  edges: readonly RelevanceEdge[];
+  unresolved: readonly UnresolvedLink[];
+};
+
 export type PageSummary = {
   pageId: string;
   title: string;
   revision: number;
   updatedAt: string;
+  tags: readonly string[];
+  statusId: string | null;
+  taskDone: number;
+  taskTotal: number;
 };
 
 export type PageView = {
@@ -103,6 +184,8 @@ export type PageView = {
   revision: number;
   author: string | null;
   tags: readonly string[];
+  statusId: string | null;
+  tasks: readonly TaskItem[];
   createdAt: string;
   updatedAt: string;
   contentSha256: string;

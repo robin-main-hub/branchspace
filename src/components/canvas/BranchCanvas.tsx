@@ -36,6 +36,13 @@ import { useBoardStore } from '../../store/board-store';
 import { resolvedTheme, useSettingsStore } from '../../store/settings-store';
 import { nodeTypes } from '../nodes';
 import { CustomEdge } from './CustomEdge';
+import { reportModuleError, useModulesStore } from '../../store/modules-store';
+import { CanvasFilterBar } from '../../modules/vellote/canvas/CanvasFilterBar';
+import { RelevanceEdge } from '../../modules/vellote/canvas/RelevanceEdge';
+import { useCanvasFilterStore } from '../../modules/vellote/canvas/filter-store';
+import { getNodeFacets, isFilterActive, matchesFilter, type CanvasFilter } from '../../modules/vellote/canvas/facets';
+import { buildRelevanceOverlayEdges } from '../../modules/vellote/canvas/relevance-overlay';
+import type { PageView } from '../../modules/vellote/types';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 const dropPositionRef: { current: { x: number; y: number } | null } = { current: null };
@@ -57,7 +64,7 @@ const ADDABLE: Array<{ type: NodeType; label: string; icon: typeof MessageSquare
   { type: 'deck', label: 'Deck', icon: Layers },
 ];
 
-const edgeTypes = { custom: CustomEdge };
+const edgeTypes = { custom: CustomEdge, relevance: RelevanceEdge };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -88,7 +95,7 @@ function parentsFirst(nodes: BoardNode[]): BoardNode[] {
   return ordered;
 }
 
-function toFlowNodes(nodes: BoardNode[], selected: string[]): Node[] {
+export function toFlowNodes(nodes: BoardNode[], selected: string[], pageViews: Readonly<Record<string, PageView>> = {}, filter: CanvasFilter = { statusIds: [], tags: [], onlyOpenTasks: false }): Node[] {
   const selectedSet = new Set(selected);
   const deckIds = new Set(nodes.filter((node) => node.type === 'deck').map((node) => node.id));
   return parentsFirst(nodes).map((node) => {
@@ -98,6 +105,7 @@ function toFlowNodes(nodes: BoardNode[], selected: string[]): Node[] {
       position: { x: node.position.x, y: node.position.y },
       data: nodeRecord(node.data),
       selected: selectedSet.has(node.id),
+      className: node.data.kind === 'page' && isFilterActive(filter) && !matchesFilter(getNodeFacets(node, pageViews), filter) ? 'bs-node-dimmed' : undefined,
     };
     if (node.width !== undefined) flow.width = node.width;
     if (node.height !== undefined) flow.height = node.height;
@@ -113,7 +121,7 @@ function toFlowNodes(nodes: BoardNode[], selected: string[]): Node[] {
   });
 }
 
-function toFlowEdges(edges: BoardEdge[], animated: string[]): Edge[] {
+export function toFlowEdges(edges: BoardEdge[], animated: string[], dimmed: ReadonlySet<string> = new Set()): Edge[] {
   const animatedSet = new Set(animated);
   return edges.map((edge) => ({
     id: edge.id,
@@ -121,6 +129,8 @@ function toFlowEdges(edges: BoardEdge[], animated: string[]): Edge[] {
     target: edge.target,
     type: 'custom',
     animated: animatedSet.has(edge.id),
+    label: edge.label,
+    className: dimmed.has(edge.source) && dimmed.has(edge.target) ? 'bs-node-dimmed' : undefined,
     ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
     ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
   }));
@@ -145,6 +155,7 @@ function sameFlowNodes(prev: Node[], next: Node[]): boolean {
     if (left.id !== right.id || left.type !== right.type || left.parentId !== right.parentId) return false;
     if (Boolean(left.hidden) !== Boolean(right.hidden)) return false;
     if (Boolean(left.selected) !== Boolean(right.selected)) return false;
+    if (left.className !== right.className) return false;
     if (left.position.x !== right.position.x || left.position.y !== right.position.y) return false;
     if (left.width !== right.width || left.height !== right.height) return false;
     if (JSON.stringify(left.data) !== JSON.stringify(right.data)) return false;
@@ -160,6 +171,8 @@ function sameFlowEdges(prev: Edge[], next: Edge[]): boolean {
     if (!left || !right) return false;
     if (left.id !== right.id || left.source !== right.source || left.target !== right.target) return false;
     if (Boolean(left.animated) !== Boolean(right.animated)) return false;
+    if (left.className !== right.className || left.label !== right.label || left.type !== right.type) return false;
+    if (JSON.stringify(left.data) !== JSON.stringify(right.data)) return false;
     if (left.sourceHandle !== right.sourceHandle || left.targetHandle !== right.targetHandle) return false;
   }
   return true;
@@ -427,6 +440,9 @@ export function BranchCanvas() {
 }
 
 function CanvasSurface() {
+  const pageViews = useModulesStore((state) => state.pageViews);
+  const relevance = useModulesStore((state) => state.relevance);
+  const filter = useCanvasFilterStore();
   useBridgeSubscription();
   useEffect(() => {
     let stop = (): void => undefined;
@@ -495,8 +511,12 @@ function CanvasSurface() {
     }
     const selected = useBoardStore.getState().selectedNodeIds;
     appliedSelection.current = selectionSignature(selected);
-    const nextNodes = toFlowNodes(current.nodes, selected);
-    const nextEdges = toFlowEdges(current.edges, useBoardStore.getState().animatedEdgeIds);
+    const nextNodes = toFlowNodes(current.nodes, selected, pageViews, filter);
+    const dimmed = new Set(nextNodes.filter((node) => node.className === 'bs-node-dimmed').map((node) => node.id));
+    const nextEdges = toFlowEdges(current.edges, useBoardStore.getState().animatedEdgeIds, dimmed);
+    if (filter.showRelevanceOverlay) nextEdges.push(...buildRelevanceOverlayEdges(current.nodes, relevance).map((edge) => ({
+      ...edge, className: dimmed.has(edge.source) && dimmed.has(edge.target) ? 'bs-node-dimmed' : undefined,
+    })));
     setNodes((prev) => {
       const prevById = new Map(prev.map((item) => [item.id, item]));
       const merged = nextNodes.map((nextNode) => {
@@ -514,7 +534,7 @@ function CanvasSurface() {
       return merged;
     });
     setEdges((prev) => (sameFlowEdges(prev, nextEdges) ? prev : nextEdges));
-  }, [document, animatedKey, setNodes, setEdges]);
+  }, [document, animatedKey, setNodes, setEdges, pageViews, relevance, filter]);
 
   useEffect(() => {
     const selectedIds = selectedKey.length > 0 ? selectedKey.split('|') : [];
@@ -599,7 +619,8 @@ function CanvasSurface() {
 
   const onEdgesChange = useCallback(
     (changes: EdgeChange[]): void => {
-      const removed = changes.flatMap((change) => (change.type === 'remove' ? [change.id] : []));
+      const persisted = new Set(useBoardStore.getState().document?.edges.map((edge) => edge.id) ?? []);
+      const removed = changes.flatMap((change) => (change.type === 'remove' && persisted.has(change.id) ? [change.id] : []));
       const kept = changes.filter((change) => change.type !== 'remove');
       if (kept.length > 0) applyEdgeChanges(kept);
       if (removed.length > 0) void deleteEdges(removed);
@@ -747,15 +768,21 @@ function CanvasSurface() {
   return (
     <div
       ref={canvasRef}
-      className="h-full w-full"
+      className="relative h-full w-full"
       aria-label="Infinite canvas"
       onDragOverCapture={(event) => {
         event.preventDefault();
+        if (event.dataTransfer.types.includes('application/x-branchspace-page-id')) event.dataTransfer.dropEffect = 'copy';
         dropPositionRef.current = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
       }}
       onDropCapture={(event) => {
         event.preventDefault();
         dropPositionRef.current = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+        if (event.dataTransfer.types.includes('application/x-branchspace-page-id')) {
+          event.stopPropagation();
+          const pageId = event.dataTransfer.getData('application/x-branchspace-page-id');
+          if (pageId) void useBoardStore.getState().placePage(pageId, dropPositionRef.current).catch(reportModuleError);
+        }
       }}
       onContextMenu={(event) => {
         if (isTypingTarget(event.target)) return;
@@ -768,6 +795,7 @@ function CanvasSurface() {
         closeContextMenu();
       }}
     >
+      <CanvasFilterBar />
       <ReactFlow
         nodes={nodes}
         edges={edges}

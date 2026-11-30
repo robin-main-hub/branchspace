@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-relevance-index"
+description = "Enables the vellote_relevance_index command without any pre-configured scope."
+commands.allow = ["vellote_relevance_index"]
+
+[[permission]]
+identifier = "deny-vellote-relevance-index"
+description = "Denies the vellote_relevance_index command without any pre-configured scope."
+commands.deny = ["vellote_relevance_index"]

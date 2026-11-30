@@ -669,6 +669,12 @@
           "markdownDescription": "Enables the vellote_page_mutate command without any pre-configured scope."
         },
         {
+          "description": "Enables the vellote_page_patch_meta command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vellote-page-patch-meta",
+          "markdownDescription": "Enables the vellote_page_patch_meta command without any pre-configured scope."
+        },
+        {
           "description": "Enables the vellote_page_promote_note command without any pre-configured scope.",
           "type": "string",
           "const": "allow-vellote-page-promote-note",
@@ -679,6 +685,30 @@
           "type": "string",
           "const": "allow-vellote-page-restore",
           "markdownDescription": "Enables the vellote_page_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vellote_page_set_tasks command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vellote-page-set-tasks",
+          "markdownDescription": "Enables the vellote_page_set_tasks command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vellote_relevance_index command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vellote-relevance-index",
+          "markdownDescription": "Enables the vellote_relevance_index command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vellote_status_catalog_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vellote-status-catalog-apply",
+          "markdownDescription": "Enables the vellote_status_catalog_apply command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vellote_status_catalog_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vellote-status-catalog-get",
+          "markdownDescription": "Enables the vellote_status_catalog_get command without any pre-configured scope."
         },
         {
           "description": "Enables the vellote_table_add_column command without any pre-configured scope.",
@@ -1221,6 +1251,12 @@
           "markdownDescription": "Denies the vellote_page_mutate command without any pre-configured scope."
         },
         {
+          "description": "Denies the vellote_page_patch_meta command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vellote-page-patch-meta",
+          "markdownDescription": "Denies the vellote_page_patch_meta command without any pre-configured scope."
+        },
+        {
           "description": "Denies the vellote_page_promote_note command without any pre-configured scope.",
           "type": "string",
           "const": "deny-vellote-page-promote-note",
@@ -1231,6 +1267,30 @@
           "type": "string",
           "const": "deny-vellote-page-restore",
           "markdownDescription": "Denies the vellote_page_restore command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vellote_page_set_tasks command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vellote-page-set-tasks",
+          "markdownDescription": "Denies the vellote_page_set_tasks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vellote_relevance_index command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vellote-relevance-index",
+          "markdownDescription": "Denies the vellote_relevance_index command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vellote_status_catalog_apply command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vellote-status-catalog-apply",
+          "markdownDescription": "Denies the vellote_status_catalog_apply command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vellote_status_catalog_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vellote-status-catalog-get",
+          "markdownDescription": "Denies the vellote_status_catalog_get command without any pre-configured scope."
         },
         {
           "description": "Denies the vellote_table_add_column command without any pre-configured scope.",

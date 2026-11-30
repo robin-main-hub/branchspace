@@ -112,7 +112,7 @@ it('flushes cleanup using the editing board identity after switching boards', as
 });
 
 it('restores page A unsaved title and body after mounting page B', async () => {
-  const page = (pageId: string): PageView => ({ pageId, title: pageId, markdown: 'Saved', revision: 1, author: null, tags: [], createdAt: '', updatedAt: '', contentSha256: '', provenance: null, history: [] });
+  const page = (pageId: string): PageView => ({ pageId, title: pageId, markdown: 'Saved', revision: 1, author: null, tags: [], statusId: null, tasks: [], createdAt: '', updatedAt: '', contentSha256: '', provenance: null, history: [] });
   useModulesStore.setState({ pageViews: { A: page('A'), B: page('B') }, activePageId: 'A' });
   await act(async () => root.render(<RightDocumentDrawer />));
   const edit = async (selector: string, value: string) => {

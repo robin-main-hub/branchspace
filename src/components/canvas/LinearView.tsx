@@ -13,6 +13,7 @@ import { api, type ModelGroup } from '../../lib/api';
 import { personaIdFromNode } from '../../lib/chat-persona';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
+import { useModulesStore } from '../../store/modules-store';
 import { useSettingsStore } from '../../store/settings-store';
 import { MessageItem, messageText, SafeMarkdown } from '../chat/MessageItem';
 import { canvasNodeLabel } from '../nodes/NodeShell';
@@ -144,6 +145,9 @@ export function LinearView() {
   const addNode = useBoardStore((state) => state.addNode);
   const setSelectedNodeIds = useBoardStore((state) => state.setSelectedNodeIds);
   const setActiveNoteId = useBoardStore((state) => state.setActiveNoteId);
+  const pageViews = useModulesStore((state) => state.pageViews);
+  const statuses = useModulesStore((state) => state.statusCatalog.statuses);
+  const openPage = useModulesStore((state) => state.openPage);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -152,7 +156,7 @@ export function LinearView() {
   const items = useMemo(() => {
     const nodes = document?.nodes ?? [];
     return nodes
-      .filter((node) => node.type === 'chat' || node.type === 'note')
+      .filter((node) => node.type === 'chat' || node.type === 'note' || node.type === 'page')
       .slice()
       .sort((left, right) => left.position.y - right.position.y || left.position.x - right.position.x);
   }, [document]);
@@ -169,6 +173,11 @@ export function LinearView() {
   const active = items.find((node) => node.id === activeId) ?? null;
   const chat = active?.data.kind === 'chat' ? active.data : null;
   const note = active?.data.kind === 'note' ? active.data : null;
+  const page = active?.data.kind === 'page' ? active.data : null;
+  const livePage = page ? pageViews[page.pageId] : undefined;
+  const pageTitle = page ? livePage?.title.trim() || page.title?.trim() || 'Page' : '';
+  const pageStatus = livePage?.statusId ? statuses.find((status) => status.id === livePage.statusId)?.name : undefined;
+  const pageDone = livePage ? livePage.tasks.filter((task) => task.checked).length : 0;
   const streaming = active ? streamingIds.includes(active.id) || Boolean(chat?.isStreaming) : false;
 
   useEffect(() => {
@@ -332,7 +341,7 @@ export function LinearView() {
         <div className="min-h-0 flex-1 overflow-auto px-2 pb-4">
           {items.length === 0 ? (
             <p className="px-2" style={{ color: 'var(--bs-muted)' }}>
-              No chats or notes on this board yet.
+              No chats, notes, or pages on this board yet.
             </p>
           ) : (
             items.map((node) => {
@@ -346,8 +355,10 @@ export function LinearView() {
                   style={{ background: selected ? 'var(--bs-card)' : 'transparent', boxShadow: selected ? 'var(--bs-node-shadow)' : undefined }}
                   onClick={() => choose(node.id)}
                 >
-                  <span className="truncate font-medium">{canvasNodeLabel(node)}</span>
-                  <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{node.type === 'chat' ? 'Chat' : 'Note'}</span>
+                  <span className="truncate font-medium">
+                    {node.data.kind === 'page' ? pageViews[node.data.pageId]?.title.trim() || node.data.title?.trim() || 'Page' : canvasNodeLabel(node)}
+                  </span>
+                  <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{node.type === 'chat' ? 'Chat' : node.type === 'note' ? 'Note' : 'Page'}</span>
                 </button>
               );
             })
@@ -498,9 +509,37 @@ export function LinearView() {
               </article>
             </div>
           </>
+        ) : active && page ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{pageTitle}</h1>
+              <button
+                type="button"
+                className="rounded-full px-3 py-1"
+                style={{ background: 'var(--bs-well)' }}
+                onClick={() => void openPage(page.pageId)}
+              >
+                Open
+              </button>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <article className="bs-prose mx-auto flex max-w-2xl flex-col gap-3">
+                {livePage ? (
+                  <>
+                    {pageStatus ? <p style={{ color: 'var(--bs-secondary)' }}>상태: {pageStatus}</p> : null}
+                    {livePage.tags.length > 0 ? <p style={{ color: 'var(--bs-secondary)' }}>태그: {livePage.tags.join(', ')}</p> : null}
+                    <p style={{ color: 'var(--bs-secondary)' }}>완료: {pageDone}/{livePage.tasks.length}</p>
+                    {livePage.markdown.trim().length > 0 ? <SafeMarkdown text={livePage.markdown} /> : null}
+                  </>
+                ) : (
+                  <p style={{ color: 'var(--bs-muted)' }}>이 기기에 없는 문서</p>
+                )}
+              </article>
+            </div>
+          </>
         ) : (
           <div className="flex flex-1 items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-            Select a chat or note.
+            Select a chat, note, or page.
           </div>
         )}
       </section>

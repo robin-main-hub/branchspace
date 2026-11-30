@@ -11,6 +11,8 @@ import { BacklinksPanel } from '../../modules/vellote/BacklinksPanel';
 import { PageHistoryPanel } from '../../modules/vellote/PageHistoryPanel';
 import type { LinkSource, PageView } from '../../modules/vellote/types';
 import { copyText } from '../../lib/clipboard';
+import { StatusPill } from '../../modules/vellote/status/StatusPill';
+import { TagChips } from '../../modules/vellote/tags/TagChips';
 
 const icon = { strokeWidth: 1.75, size: 15 } as const;
 
@@ -366,8 +368,8 @@ function DocumentBacklinks({ uri }: { uri: string }) {
   const pages = useModulesStore((state) => state.pageViews);
   const sources: LinkSource[] = (board?.nodes ?? []).map((node) => ({
     kind: 'node', id: node.id,
-    title: node.data.kind === 'chat' ? node.data.title ?? '대화' : node.data.kind === 'document' ? node.data.meta.displayName : node.data.kind === 'note' ? node.data.markdown.split('\n')[0] ?? '노트' : node.type,
-    text: node.data.kind === 'note' ? node.data.markdown : node.data.kind === 'document' ? node.data.text ?? '' : node.data.kind === 'chat' ? node.data.messages.flatMap((message) => message.parts.flatMap((part) => part.kind === 'text' ? [part.text] : [])).join('\n') : '',
+    title: node.data.kind === 'page' ? pages[node.data.pageId]?.title ?? node.data.title ?? '문서' : node.data.kind === 'chat' ? node.data.title ?? '대화' : node.data.kind === 'document' ? node.data.meta.displayName : node.data.kind === 'note' ? node.data.markdown.split('\n')[0] ?? '노트' : node.type,
+    text: node.data.kind === 'page' ? pages[node.data.pageId]?.markdown ?? '' : node.data.kind === 'note' ? node.data.markdown : node.data.kind === 'document' ? node.data.text ?? '' : node.data.kind === 'chat' ? node.data.messages.flatMap((message) => message.parts.flatMap((part) => part.kind === 'text' ? [part.text] : [])).join('\n') : '',
   }));
   for (const value of Object.values(pages)) sources.push({ kind: 'page', id: value.pageId, title: value.title, text: value.markdown });
   return <div className="max-h-60 shrink-0 overflow-auto p-2"><BacklinksPanel documentUri={uri} sources={sources} onJumpToTarget={(ref) => {
@@ -377,6 +379,12 @@ function DocumentBacklinks({ uri }: { uri: string }) {
 }
 
 function PageEditor({ page }: { page: PageView }) {
+  const catalog = useModulesStore((state) => state.statusCatalog);
+  const pageViews = useModulesStore((state) => state.pageViews);
+  const [removedStatus, setRemovedStatus] = useState<string | null>(null);
+  const affected: Record<string, number> = {};
+  for (const entry of Object.values(pageViews)) if (entry.statusId) affected[entry.statusId] = (affected[entry.statusId] ?? 0) + 1;
+  const suggestions = [...new Set(Object.values(pageViews).filter((entry) => entry.pageId !== page.pageId).flatMap((entry) => [...entry.tags]))];
   const mode = useModulesStore((state) => state.drawerWidthMode);
   const storedDraft = useModulesStore((state) => state.pageDrafts[page.pageId]);
   const storedRevision = useModulesStore((state) => state.pageDraftRevisions[page.pageId]);
@@ -420,6 +428,19 @@ function PageEditor({ page }: { page: PageView }) {
       <button type="button" disabled={saving} onClick={() => void copyText(draft).then(discard).catch(reportModuleError)}>Copy mine</button>
       <button type="button" disabled={saving} onClick={() => { discard(); void useModulesStore.getState().openPage(null); }}>{conflict ? '충돌 무시하고 닫기' : '변경을 버리고 닫기'}</button>
     </div></div> : null}
+    <div className="flex flex-wrap items-center gap-2 px-3 pb-2">
+      <StatusPill catalog={catalog} statusId={page.statusId} affectedCountByStatusId={affected}
+        onSelect={(patch) => void useModulesStore.getState().setPageStatus(page.pageId, patch).catch(reportModuleError)}
+        onCatalogOp={async (op) => {
+          try { await useModulesStore.getState().applyStatusOp(op); if (op.op === 'remove') setRemovedStatus(op.id); }
+          catch (error) { reportModuleError(error); throw error; }
+        }} />
+      <TagChips tags={page.tags} suggestions={suggestions} maxVisible={2} onChange={(tags) => void useModulesStore.getState().setPageTags(page.pageId, tags).catch(reportModuleError)} />
+      <button type="button" className="bs-btn-subtle rounded-lg px-2 py-1 text-xs" onClick={() => void useBoardStore.getState().placePage(page.pageId).catch(reportModuleError)}>캔버스에 올리기</button>
+    </div>
+    {removedStatus ? <div role="status" className="px-3 pb-2 text-xs">상태를 삭제했습니다 <button type="button" className="underline" onClick={() => {
+      void useModulesStore.getState().applyStatusOp({ op: 'restore', id: removedStatus }).then(() => setRemovedStatus(null)).catch(reportModuleError);
+    }}>되돌리기</button></div> : null}
     <input aria-label="문서 제목" className="m-3 rounded-lg bg-transparent p-2 text-lg outline-none" value={title} onChange={(event) => setTitle(event.target.value)} />
     <textarea aria-label="문서 본문" className="mx-3 min-h-32 flex-1 resize-none bg-transparent p-2 outline-none" value={draft} onChange={(event) => setDraft(event.target.value)} />
     {history && dirty ? <p className="px-3 text-xs" style={{ color: 'var(--bs-secondary)' }}>이전 기록을 복원하려면 현재 편집을 먼저 저장해주세요.</p> : null}

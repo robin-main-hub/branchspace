@@ -1,9 +1,22 @@
 import type { BoardDocument, BoardNode } from './bindings';
+import type { PageView, StatusCatalog } from '../modules/vellote/types';
+
+export type BoardMarkdownOptions = {
+  hiddenNodeIds?: string[];
+  aiSummary?: string;
+  pages?: Readonly<Record<string, PageView>>;
+  statuses?: StatusCatalog;
+};
+
+function statusName(statusId: string | null, statuses: StatusCatalog | undefined): string | null {
+  if (!statusId || !statuses) return null;
+  return statuses.statuses.find((status) => status.id === statusId)?.name ?? null;
+}
 
 /** A portable, deterministic reading view. No IDs, metadata, or AI calls. */
 export function buildBoardMarkdown(
   document: BoardDocument,
-  options: { hiddenNodeIds?: string[]; aiSummary?: string } = {},
+  options: BoardMarkdownOptions = {},
 ): string {
   const clean = (text: string): string => text
     .replace(/\[([^\]]*)\]\((?:branchspace:\/\/|#)(?:[^)]*)\)/g, '$1')
@@ -50,6 +63,27 @@ export function buildBoardMarkdown(
         heading = title(data.title ?? '', '미디어');
         body = [data.url, data.transcript].filter(Boolean).join('\n\n');
         break;
+      case 'page': {
+        const cached = data.title?.trim() ?? '';
+        const live = data.pageId ? options.pages?.[data.pageId] : undefined;
+        if (!live) {
+          heading = title(cached, '페이지');
+          body = '이 기기에 없는 문서';
+          break;
+        }
+        heading = title(live.title.trim() || cached, '페이지');
+        const done = live.tasks.filter((task) => task.checked).length;
+        const total = live.tasks.length;
+        const status = statusName(live.statusId, options.statuses);
+        const lines = [
+          status ? `상태: ${status}` : '',
+          live.tags.length > 0 ? `태그: ${live.tags.join(', ')}` : '',
+          `완료: ${done}/${total}`,
+          live.markdown,
+        ].filter((line) => line.trim().length > 0);
+        body = lines.join('\n\n');
+        break;
+      }
       default:
         return null;
     }

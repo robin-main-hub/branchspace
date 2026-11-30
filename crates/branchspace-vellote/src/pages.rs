@@ -4,19 +4,23 @@
 //! compare-and-swap, then a new revision. Storage is a directory of atomic renames, not a
 //! shared database. Restoring a revision appends a new revision; it never rewrites history.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::fsio::atomic_write;
+use crate::relevance::RelevanceSource;
+use crate::statuses::{StatusError, StatusStore};
+use crate::tasks::{self, TaskChange, TaskItem};
 
 const HISTORY_LIMIT: usize = 50;
 const NOTE_NAMESPACE: Uuid = Uuid::from_bytes([
@@ -38,6 +42,34 @@ pub struct PageMutationRequest {
     pub title: Option<String>,
     pub markdown: String,
     pub author: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSetRequest {
+    pub page_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    pub changes: Vec<TaskChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum StatusPatch {
+    Set { status_id: String },
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageMetaPatchRequest {
+    pub page_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+    #[serde(default)]
+    pub status: Option<StatusPatch>,
+    #[serde(default)]
     pub tags: Option<Vec<String>>,
 }
 
@@ -78,9 +110,17 @@ pub struct HistorySnapshot {
     pub markdown: String,
     pub author: Option<String>,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub status_id: Option<String>,
     pub content_sha256: String,
     pub saved_at: String,
     pub operation_id: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub task_only: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +129,10 @@ pub struct PageSummary {
     pub title: String,
     pub revision: u64,
     pub updated_at: String,
+    pub tags: Vec<String>,
+    pub status_id: Option<String>,
+    pub task_done: u32,
+    pub task_total: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +148,8 @@ pub struct PageView {
     pub content_sha256: String,
     pub provenance: Option<NoteProvenance>,
     pub history: Vec<HistorySnapshot>,
+    pub status_id: Option<String>,
+    pub tasks: Vec<TaskItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +159,8 @@ struct PageMeta {
     revision: u64,
     author: Option<String>,
     tags: Vec<String>,
+    #[serde(default)]
+    status_id: Option<String>,
     content_sha256: String,
     created_at: String,
     updated_at: String,
@@ -136,6 +184,14 @@ pub enum PageError {
     RevisionNotFound { page_id: String, revision: u64 },
     #[error("invalid id")]
     InvalidId,
+    #[error("task anchor mismatch: {task_index}")]
+    TaskAnchorMismatch { task_index: u32 },
+    #[error("invalid task batch: {0}")]
+    InvalidTaskBatch(String),
+    #[error("unknown status: {0}")]
+    UnknownStatus(String),
+    #[error("invalid tag: {0}")]
+    InvalidTag(String),
     #[error("page integrity failure for {0}")]
     Integrity(String),
     #[error("lock poisoned")]
@@ -149,7 +205,8 @@ pub enum PageError {
 }
 
 pub struct PageStore {
-    root: PathBuf,
+    data_dir: PathBuf,
+    pages_root: PathBuf,
     gate: Mutex<()>,
 }
 
@@ -163,6 +220,10 @@ impl PageService {
             store: PageStore::open(data_dir)?,
         })
     }
+
+    pub fn list_relevance_sources(&self) -> Result<Vec<RelevanceSource>, PageError> {
+        self.store.read_relevance_sources()
+    }
 }
 
 impl Deref for PageService {
@@ -175,25 +236,30 @@ impl Deref for PageService {
 
 impl PageStore {
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, PageError> {
-        let root = data_dir.as_ref().join("pages");
-        fs::create_dir_all(root.join("operations"))?;
+        let data_dir = data_dir.as_ref().to_path_buf();
+        let pages_root = data_dir.join("pages");
+        fs::create_dir_all(pages_root.join("operations"))?;
         Ok(Self {
-            root,
+            data_dir,
+            pages_root,
             gate: Mutex::new(()),
         })
     }
 
+    pub fn root(&self) -> &Path {
+        &self.data_dir
+    }
+
     pub fn list_pages(&self) -> Result<Vec<PageSummary>, PageError> {
         let _guard = self.lock()?;
+        let catalog = StatusStore::open(self.root())
+            .map_err(map_status_err)?
+            .get()
+            .map_err(map_status_err)?;
         let mut pages: Vec<PageSummary> = self
             .read_all_metas()?
             .into_iter()
-            .map(|meta| PageSummary {
-                page_id: meta.page_id,
-                title: meta.title,
-                revision: meta.revision,
-                updated_at: meta.updated_at,
-            })
+            .map(|meta| summary_of(meta, &catalog))
             .collect();
         pages.sort_by(|left, right| left.page_id.cmp(&right.page_id));
         Ok(pages)
@@ -205,7 +271,8 @@ impl PageStore {
             .load_meta(page_id)?
             .ok_or_else(|| PageError::NotFound(page_id.to_owned()))?;
         self.repair_projection(&meta)?;
-        Ok(view_of(meta))
+        let status_id = self.resolved_status(&meta.status_id)?;
+        Ok(view_of(meta, status_id))
     }
 
     pub fn create_page(
@@ -334,7 +401,7 @@ impl PageStore {
             meta.author = Some(author.clone());
         }
         if let Some(tags) = &request.tags {
-            meta.tags = tags.clone();
+            meta.tags = normalize_tags(tags)?;
         }
         meta.current_markdown = request.markdown.clone();
         meta.content_sha256 = content_hash(&meta.current_markdown);
@@ -407,6 +474,7 @@ impl PageStore {
         meta.title = restored.title;
         meta.author = restored.author;
         meta.tags = restored.tags;
+        // Workflow status is independent of restored content.
         meta.current_markdown = restored.markdown;
         meta.content_sha256 = content_hash(&meta.current_markdown);
         meta.updated_at = now.clone();
@@ -430,6 +498,130 @@ impl PageStore {
         Ok(receipt)
     }
 
+    pub fn set_tasks(&self, request: &TaskSetRequest) -> Result<PageReceipt, PageError> {
+        let _guard = self.lock()?;
+        validate_operation_id(&request.operation_id)?;
+        validate_storage_id(&request.page_id)?;
+        let digest = digest_value(&serde_json::to_value(request)?)?;
+        if let Some(existing) = self.find_receipt(&request.operation_id)? {
+            return replay(existing, &digest);
+        }
+        let mut meta = self
+            .load_meta(&request.page_id)?
+            .ok_or_else(|| PageError::NotFound(request.page_id.clone()))?;
+        if meta.revision != request.expected_revision {
+            return Err(PageError::RevisionConflict {
+                expected: request.expected_revision,
+                actual: meta.revision,
+            });
+        }
+        let markdown = tasks::set_tasks(&meta.current_markdown, &request.changes).map_err(
+            |err| match err {
+                tasks::TaskError::AnchorMismatch { task_index } => {
+                    PageError::TaskAnchorMismatch { task_index }
+                }
+                tasks::TaskError::EmptyChanges => {
+                    PageError::InvalidTaskBatch("empty task changes".to_owned())
+                }
+                tasks::TaskError::TooManyChanges => {
+                    PageError::InvalidTaskBatch("too many task changes".to_owned())
+                }
+            },
+        )?;
+        let now = now_rfc3339();
+        let mut previous = snapshot_of(&meta);
+        previous.task_only = true;
+        match meta.history.last_mut() {
+            Some(last) if last.task_only => *last = previous,
+            _ => push_history(&mut meta.history, previous),
+        }
+        meta.revision = meta.revision.checked_add(1).ok_or(PageError::Overflow)?;
+        meta.current_markdown = markdown;
+        meta.content_sha256 = content_hash(&meta.current_markdown);
+        meta.updated_at = now.clone();
+        meta.last_operation_id = request.operation_id.clone();
+        let receipt = receipt_for(
+            &meta.page_id,
+            meta.revision,
+            &request.operation_id,
+            &meta.current_markdown,
+            &now,
+            &digest,
+        );
+        meta.outbox.push(PageChanged {
+            page_id: meta.page_id.clone(),
+            revision: meta.revision,
+            operation_id: request.operation_id.clone(),
+        });
+        meta.receipts
+            .insert(request.operation_id.clone(), receipt.clone());
+        self.commit(&meta, &receipt)?;
+        Ok(receipt)
+    }
+
+    pub fn patch_meta(&self, request: &PageMetaPatchRequest) -> Result<PageReceipt, PageError> {
+        let _guard = self.lock()?;
+        validate_operation_id(&request.operation_id)?;
+        validate_storage_id(&request.page_id)?;
+        let digest = digest_value(&serde_json::to_value(request)?)?;
+        if let Some(existing) = self.find_receipt(&request.operation_id)? {
+            return replay(existing, &digest);
+        }
+        let mut meta = self
+            .load_meta(&request.page_id)?
+            .ok_or_else(|| PageError::NotFound(request.page_id.clone()))?;
+        if meta.revision != request.expected_revision {
+            return Err(PageError::RevisionConflict {
+                expected: request.expected_revision,
+                actual: meta.revision,
+            });
+        }
+        let next_status = match &request.status {
+            Some(StatusPatch::Set { status_id }) => {
+                let id = status_id.trim();
+                if id.is_empty() || !self.status_is_active(id)? {
+                    return Err(PageError::UnknownStatus(status_id.clone()));
+                }
+                Some(Some(id.to_owned()))
+            }
+            Some(StatusPatch::Clear) => Some(None),
+            None => None,
+        };
+        let next_tags = if let Some(tags) = &request.tags {
+            Some(normalize_tags(tags)?)
+        } else {
+            None
+        };
+        let now = now_rfc3339();
+        if let Some(status_id) = next_status {
+            meta.status_id = status_id;
+        }
+        if let Some(tags) = next_tags {
+            meta.tags = tags;
+        }
+        meta.revision = meta.revision.checked_add(1).ok_or(PageError::Overflow)?;
+        meta.content_sha256 = content_hash(&meta.current_markdown);
+        meta.updated_at = now.clone();
+        meta.last_operation_id = request.operation_id.clone();
+        let receipt = receipt_for(
+            &meta.page_id,
+            meta.revision,
+            &request.operation_id,
+            &meta.current_markdown,
+            &now,
+            &digest,
+        );
+        meta.outbox.push(PageChanged {
+            page_id: meta.page_id.clone(),
+            revision: meta.revision,
+            operation_id: request.operation_id.clone(),
+        });
+        meta.receipts
+            .insert(request.operation_id.clone(), receipt.clone());
+        self.commit(&meta, &receipt)?;
+        Ok(receipt)
+    }
+
     pub fn outbox(&self) -> Result<Vec<PageChanged>, PageError> {
         let _guard = self.lock()?;
         let mut events = Vec::new();
@@ -441,10 +633,12 @@ impl PageStore {
     }
 
     fn commit(&self, meta: &PageMeta, receipt: &PageReceipt) -> Result<(), PageError> {
-        write_json(&self.meta_path(&meta.page_id)?, meta)?;
+        let mut stored = meta.clone();
+        cap_logs(&mut stored, &receipt.operation_id);
+        write_json(&self.meta_path(&stored.page_id)?, &stored)?;
         atomic_write(
-            &self.md_path(&meta.page_id)?,
-            meta.current_markdown.as_bytes(),
+            &self.md_path(&stored.page_id)?,
+            stored.current_markdown.as_bytes(),
         )?;
         write_json(&self.operation_path(&receipt.operation_id), receipt)?;
         self.project_outbox()?;
@@ -462,7 +656,7 @@ impl PageStore {
             body.push_str(&serde_json::to_string(&event)?);
             body.push('\n');
         }
-        atomic_write(&self.root.join("outbox.jsonl"), body.as_bytes())?;
+        atomic_write(&self.pages_root.join("outbox.jsonl"), body.as_bytes())?;
         Ok(())
     }
 
@@ -508,7 +702,7 @@ impl PageStore {
 
     fn read_all_metas(&self) -> Result<Vec<PageMeta>, PageError> {
         let mut metas = Vec::new();
-        for entry in fs::read_dir(&self.root)? {
+        for entry in fs::read_dir(&self.pages_root)? {
             let entry = entry?;
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
@@ -523,22 +717,59 @@ impl PageStore {
         Ok(metas)
     }
 
+    fn resolved_status(&self, status_id: &Option<String>) -> Result<Option<String>, PageError> {
+        let catalog = StatusStore::open(self.root())
+            .map_err(map_status_err)?
+            .get()
+            .map_err(map_status_err)?;
+        Ok(catalog.resolve_status_id(status_id.as_deref()))
+    }
+
+    fn status_is_active(&self, status_id: &str) -> Result<bool, PageError> {
+        StatusStore::open(self.root())
+            .map_err(map_status_err)?
+            .has_active(status_id)
+            .map_err(map_status_err)
+    }
+
+    fn read_relevance_sources(&self) -> Result<Vec<RelevanceSource>, PageError> {
+        let _guard = self.lock()?;
+        let mut sources = Vec::new();
+        for entry in fs::read_dir(&self.pages_root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') || !name.ends_with(".meta.json") {
+                continue;
+            }
+            let source = read_relevance_record(&fs::read(entry.path())?)?;
+            if source.page_id.is_empty() {
+                continue;
+            }
+            sources.push(source);
+        }
+        sources.sort_by(|left, right| left.page_id.cmp(&right.page_id));
+        Ok(sources)
+    }
+
     fn lock(&self) -> Result<MutexGuard<'_, ()>, PageError> {
         self.gate.lock().map_err(|_| PageError::LockPoisoned)
     }
 
     fn meta_path(&self, page_id: &str) -> Result<PathBuf, PageError> {
         validate_storage_id(page_id)?;
-        Ok(self.root.join(format!("{page_id}.meta.json")))
+        Ok(self.pages_root.join(format!("{page_id}.meta.json")))
     }
 
     fn md_path(&self, page_id: &str) -> Result<PathBuf, PageError> {
         validate_storage_id(page_id)?;
-        Ok(self.root.join(format!("{page_id}.md")))
+        Ok(self.pages_root.join(format!("{page_id}.md")))
     }
 
     fn operation_path(&self, operation_id: &str) -> PathBuf {
-        self.root
+        self.pages_root
             .join("operations")
             .join(format!("{}.json", operation_file_key(operation_id)))
     }
@@ -559,6 +790,7 @@ fn fresh_meta(page_id: &str, title: &str, markdown: &str, seed: FreshMetaSeed<'_
         revision: seed.receipt.revision,
         author: seed.author,
         tags: seed.tags.unwrap_or_default(),
+        status_id: None,
         content_sha256: content_hash(markdown),
         created_at: seed.now.to_owned(),
         updated_at: seed.now.to_owned(),
@@ -600,10 +832,30 @@ fn snapshot_of(meta: &PageMeta) -> HistorySnapshot {
         markdown: meta.current_markdown.clone(),
         author: meta.author.clone(),
         tags: meta.tags.clone(),
+        status_id: meta.status_id.clone(),
         content_sha256: meta.content_sha256.clone(),
         saved_at: meta.updated_at.clone(),
         operation_id: meta.last_operation_id.clone(),
+        task_only: false,
     }
+}
+
+fn read_relevance_record(bytes: &[u8]) -> Result<RelevanceSource, PageError> {
+    #[derive(Deserialize)]
+    struct RelevanceMeta {
+        page_id: String,
+        title: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        current_markdown: String,
+    }
+    let record: RelevanceMeta = serde_json::from_slice(bytes)?;
+    Ok(RelevanceSource {
+        page_id: record.page_id,
+        title: record.title,
+        tags: record.tags,
+        text: record.current_markdown,
+    })
 }
 
 fn push_history(history: &mut Vec<HistorySnapshot>, snapshot: HistorySnapshot) {
@@ -614,7 +866,8 @@ fn push_history(history: &mut Vec<HistorySnapshot>, snapshot: HistorySnapshot) {
     }
 }
 
-fn view_of(meta: PageMeta) -> PageView {
+fn view_of(meta: PageMeta, status_id: Option<String>) -> PageView {
+    let tasks = tasks::parse_tasks(&meta.current_markdown);
     PageView {
         page_id: meta.page_id,
         title: meta.title,
@@ -627,7 +880,92 @@ fn view_of(meta: PageMeta) -> PageView {
         content_sha256: meta.content_sha256,
         provenance: meta.provenance,
         history: meta.history,
+        status_id,
+        tasks,
     }
+}
+
+fn summary_of(meta: PageMeta, catalog: &crate::statuses::StatusCatalog) -> PageSummary {
+    let parsed = tasks::parse_tasks(&meta.current_markdown);
+    PageSummary {
+        page_id: meta.page_id,
+        title: meta.title,
+        revision: meta.revision,
+        updated_at: meta.updated_at,
+        tags: meta.tags,
+        status_id: catalog.resolve_status_id(meta.status_id.as_deref()),
+        task_done: u32::try_from(parsed.iter().filter(|task| task.checked).count())
+            .unwrap_or(u32::MAX),
+        task_total: u32::try_from(parsed.len()).unwrap_or(u32::MAX),
+    }
+}
+
+fn map_status_err(err: StatusError) -> PageError {
+    match err {
+        StatusError::Io(source) => PageError::Io(source),
+        StatusError::Json(source) => PageError::Json(source),
+        StatusError::LockPoisoned => PageError::LockPoisoned,
+        StatusError::Overflow => PageError::Overflow,
+        other => PageError::UnknownStatus(other.to_string()),
+    }
+}
+
+const LOG_LIMIT: usize = 200;
+
+fn cap_logs(meta: &mut PageMeta, keep_operation: &str) {
+    if meta.outbox.len() > LOG_LIMIT {
+        let overflow = meta.outbox.len() - LOG_LIMIT;
+        meta.outbox.drain(0..overflow);
+    }
+    if meta.receipts.len() <= LOG_LIMIT {
+        return;
+    }
+    let mut ordered: Vec<PageReceipt> = meta.receipts.values().cloned().collect();
+    ordered.sort_by(|left, right| {
+        left.committed_at
+            .cmp(&right.committed_at)
+            .then(left.operation_id.cmp(&right.operation_id))
+    });
+    let mut extra = meta.receipts.len() - LOG_LIMIT;
+    for receipt in ordered {
+        if extra == 0 {
+            break;
+        }
+        if receipt.operation_id == keep_operation {
+            continue;
+        }
+        meta.receipts.remove(&receipt.operation_id);
+        extra -= 1;
+    }
+}
+
+fn normalize_tags(tags: &[String]) -> Result<Vec<String>, PageError> {
+    let mut normalized = Vec::new();
+    let mut seen = BTreeSet::new();
+    for raw in tags {
+        let tag = normalize_tag(raw)?;
+        let key = tag.to_lowercase();
+        if seen.insert(key) {
+            normalized.push(tag);
+        }
+    }
+    if normalized.len() > 16 {
+        return Err(PageError::InvalidTag("too many tags".to_owned()));
+    }
+    Ok(normalized)
+}
+
+fn normalize_tag(raw: &str) -> Result<String, PageError> {
+    if raw.contains(',') || raw.contains('\n') || raw.contains('\r') {
+        return Err(PageError::InvalidTag(raw.to_owned()));
+    }
+    let trimmed = raw.trim().trim_start_matches('#').trim();
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let len = collapsed.chars().count();
+    if !(1..=32).contains(&len) {
+        return Err(PageError::InvalidTag(raw.to_owned()));
+    }
+    Ok(collapsed)
 }
 
 fn replay(existing: PageReceipt, digest: &str) -> Result<PageReceipt, PageError> {
@@ -707,43 +1045,6 @@ fn operation_file_key(operation_id: &str) -> String {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
-    fs::create_dir_all(parent)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?
-        .as_nanos();
-    let tmp = parent.join(format!(
-        ".{}.{}.{nanos}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let write_result = (|| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok::<(), io::Error>(())
-    })();
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Ok(dir) = File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
-}
-
 fn write_json(path: &Path, value: &impl Serialize) -> Result<(), PageError> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
@@ -773,7 +1074,7 @@ mod tests {
             operation_id: operation_id.to_owned(),
             title: None,
             markdown: markdown.to_owned(),
-            author: Some("author-a".to_owned()),
+            author: Some("robin".to_owned()),
             tags: Some(vec!["vellote".to_owned()]),
         }
     }
@@ -950,6 +1251,285 @@ mod tests {
         assert_eq!(replay.page_id, created.page_id);
         assert_eq!(replay.revision, 1);
         assert_eq!(pages.list_pages().expect("list").len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn task_edits_replay_and_anchor_mismatch_does_not_commit() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages
+            .create_page("Tasks", "- [ ] alpha\n- [x] beta\n", "op-task-create")
+            .expect("create");
+        let request = TaskSetRequest {
+            page_id: created.page_id.clone(),
+            expected_revision: 1,
+            operation_id: "op-task-set".to_owned(),
+            changes: vec![TaskChange {
+                task_index: 0,
+                expected_text: "alpha".to_owned(),
+                checked: true,
+            }],
+        };
+        let first = pages.set_tasks(&request).expect("set");
+        let replay = pages.set_tasks(&request).expect("replay");
+        assert_eq!(first, replay);
+        assert_eq!(first.revision, 2);
+        let page = pages.get_page(&created.page_id).expect("get");
+        assert!(page.tasks[0].checked);
+        assert_eq!(page.revision, 2);
+        let mismatch = pages
+            .set_tasks(&TaskSetRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 2,
+                operation_id: "op-task-bad".to_owned(),
+                changes: vec![TaskChange {
+                    task_index: 0,
+                    expected_text: "nope".to_owned(),
+                    checked: false,
+                }],
+            })
+            .expect_err("anchor");
+        assert!(matches!(
+            mismatch,
+            PageError::TaskAnchorMismatch { task_index: 0 }
+        ));
+        assert_eq!(
+            pages.get_page(&created.page_id).expect("stable").revision,
+            2
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_meta_without_status_id_still_opens() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages
+            .create_page("Old", "- [ ] keep\n", "op-old")
+            .expect("create");
+        let path = dir
+            .join("pages")
+            .join(format!("{}.meta.json", created.page_id));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("meta")).expect("json");
+        value.as_object_mut().expect("object").remove("status_id");
+        fs::write(&path, serde_json::to_vec_pretty(&value).expect("encode")).expect("rewrite");
+        let page = pages.get_page(&created.page_id).expect("old meta");
+        assert_eq!(page.status_id, None);
+        assert_eq!(page.tasks.len(), 1);
+        assert_eq!(page.tasks[0].text, "keep");
+        let listed = pages.list_pages().expect("list");
+        assert_eq!(listed[0].task_total, 1);
+        assert_eq!(listed[0].task_done, 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn patch_meta_sets_status_and_restore_keeps_workflow_status() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages
+            .create_page("Status", "one", "op-status-c")
+            .expect("create");
+        let patched = pages
+            .patch_meta(&PageMetaPatchRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 1,
+                operation_id: "op-status-set".to_owned(),
+                status: Some(StatusPatch::Set {
+                    status_id: "status-doing".to_owned(),
+                }),
+                tags: Some(vec![
+                    " #Alpha ".to_owned(),
+                    "alpha".to_owned(),
+                    "Beta  One".to_owned(),
+                ]),
+            })
+            .expect("patch");
+        assert_eq!(patched.revision, 2);
+        let replay = pages
+            .patch_meta(&PageMetaPatchRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 1,
+                operation_id: "op-status-set".to_owned(),
+                status: Some(StatusPatch::Set {
+                    status_id: "status-doing".to_owned(),
+                }),
+                tags: Some(vec![
+                    " #Alpha ".to_owned(),
+                    "alpha".to_owned(),
+                    "Beta  One".to_owned(),
+                ]),
+            })
+            .expect("replay");
+        assert_eq!(patched, replay);
+        let page = pages.get_page(&created.page_id).expect("get");
+        assert_eq!(page.status_id.as_deref(), Some("status-doing"));
+        assert_eq!(page.tags, vec!["Alpha".to_owned(), "Beta One".to_owned()]);
+        assert!(page.history.is_empty());
+        assert!(pages
+            .outbox()
+            .expect("outbox")
+            .iter()
+            .any(|event| event.operation_id == "op-status-set" && event.revision == 2));
+        pages
+            .mutate(&request(&created.page_id, 2, "op-status-m", "two"))
+            .expect("mutate");
+        let restored = pages
+            .restore_revision(&created.page_id, 2, 3, "op-status-restore")
+            .expect("restore");
+        assert_eq!(restored.revision, 4);
+        let after = pages.get_page(&created.page_id).expect("after");
+        assert_eq!(after.markdown, "one");
+        assert_eq!(after.status_id.as_deref(), Some("status-doing"));
+        let unknown = pages
+            .patch_meta(&PageMetaPatchRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 4,
+                operation_id: "op-status-unknown".to_owned(),
+                status: Some(StatusPatch::Set {
+                    status_id: "status-missing".to_owned(),
+                }),
+                tags: None,
+            })
+            .expect_err("unknown");
+        assert!(matches!(unknown, PageError::UnknownStatus(_)));
+        let bad_tag = pages
+            .patch_meta(&PageMetaPatchRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 4,
+                operation_id: "op-tag-bad".to_owned(),
+                status: None,
+                tags: Some(vec!["has,comma".to_owned()]),
+            })
+            .expect_err("tag");
+        assert!(matches!(bad_tag, PageError::InvalidTag(_)));
+        assert_eq!(
+            pages
+                .get_page(&created.page_id)
+                .expect("unchanged")
+                .revision,
+            4
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repeated_task_toggles_do_not_evict_prose_history() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages
+            .create_page("Prose", "draft 0\n- [ ] alpha\n", "op-prose-0")
+            .expect("create");
+        for (expected, step) in (1u64..).zip(1..=5) {
+            pages
+                .mutate(&request(
+                    &created.page_id,
+                    expected,
+                    &format!("op-prose-{step}"),
+                    &format!("draft {step}\n- [ ] alpha\n"),
+                ))
+                .expect("prose");
+        }
+        let before = pages.get_page(&created.page_id).expect("before");
+        assert_eq!(before.history.len(), 5);
+        assert!(before.history.iter().all(|snapshot| !snapshot.task_only));
+        let mut expected = before.revision;
+        for step in 1..=60 {
+            let receipt = pages
+                .set_tasks(&TaskSetRequest {
+                    page_id: created.page_id.clone(),
+                    expected_revision: expected,
+                    operation_id: format!("op-toggle-{step}"),
+                    changes: vec![TaskChange {
+                        task_index: 0,
+                        expected_text: "alpha".to_owned(),
+                        checked: step % 2 == 1,
+                    }],
+                })
+                .expect("toggle");
+            expected = receipt.revision;
+        }
+        let after = pages.get_page(&created.page_id).expect("after");
+        assert_eq!(after.revision, before.revision + 60);
+        assert_eq!(
+            after
+                .history
+                .iter()
+                .filter(|snapshot| snapshot.task_only)
+                .count(),
+            1
+        );
+        for snapshot in &before.history {
+            assert!(after.history.iter().any(|kept| {
+                kept.revision == snapshot.revision
+                    && kept.markdown == snapshot.markdown
+                    && !kept.task_only
+            }));
+        }
+        assert!(after.history.len() <= before.history.len() + 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relevance_sources_skip_history_payload() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages
+            .create_page("Linked", "see [[Other]]", "op-rel-create")
+            .expect("create");
+        pages
+            .mutate(&PageMutationRequest {
+                page_id: created.page_id.clone(),
+                expected_revision: 1,
+                operation_id: "op-rel-tags".to_owned(),
+                title: None,
+                markdown: "see [[Other]]".to_owned(),
+                author: None,
+                tags: Some(vec!["Alpha".to_owned()]),
+            })
+            .expect("tags");
+        let path = dir
+            .join("pages")
+            .join(format!("{}.meta.json", created.page_id));
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("meta")).expect("json");
+        value["history"] = serde_json::json!("not-a-snapshot-list");
+        fs::write(&path, serde_json::to_vec(&value).expect("encode")).expect("rewrite");
+        let sources = pages.list_relevance_sources().expect("sources");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].page_id, created.page_id);
+        assert_eq!(sources[0].title, "Linked");
+        assert_eq!(sources[0].tags, vec!["Alpha".to_owned()]);
+        assert_eq!(sources[0].text, "see [[Other]]");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn receipts_and_outbox_keep_the_newest_two_hundred() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let created = pages.create_page("Cap", "v1", "op-cap-0").expect("create");
+        for (expected, step) in (1u64..).zip(1..=200) {
+            pages
+                .mutate(&request(
+                    &created.page_id,
+                    expected,
+                    &format!("op-cap-{step}"),
+                    &format!("v{}", step + 1),
+                ))
+                .expect("step");
+        }
+        let meta_path = dir
+            .join("pages")
+            .join(format!("{}.meta.json", created.page_id));
+        let meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(&meta_path).expect("read")).expect("json");
+        assert_eq!(meta["receipts"].as_object().expect("receipts").len(), 200);
+        assert_eq!(meta["outbox"].as_array().expect("outbox").len(), 200);
+        assert!(meta["receipts"].get("op-cap-0").is_none());
+        assert!(meta["receipts"].get("op-cap-200").is_some());
         let _ = fs::remove_dir_all(dir);
     }
 }

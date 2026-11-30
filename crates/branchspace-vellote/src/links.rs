@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::markdown_scan::{code_mask, region_masked};
+
 const SCHEMES: &[&str] = &["page://", "node://", "table://"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,15 +80,96 @@ pub fn derive_links(sources: &[LinkSource]) -> LinkIndex {
     LinkIndex { forward, backlinks }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WikiLink {
+    pub raw: String,
+    pub target: String,
+    pub label: Option<String>,
+    pub embed: bool,
+}
+
+pub fn extract_wikilinks(text: &str) -> Vec<WikiLink> {
+    let mask = code_mask(text);
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if mask[index] {
+            index += 1;
+            continue;
+        }
+        let embed = bytes[index] == b'!'
+            && index + 2 < bytes.len()
+            && bytes[index + 1] == b'['
+            && bytes[index + 2] == b'['
+            && !mask[index + 1];
+        let bracket = if embed {
+            index + 1
+        } else if bytes[index] == b'[' && index + 1 < bytes.len() && bytes[index + 1] == b'[' {
+            index
+        } else {
+            index += 1;
+            continue;
+        };
+        let Some(end_rel) = text[bracket + 2..].find("]]") else {
+            index = bracket + 1;
+            continue;
+        };
+        let inner_end = bracket + 2 + end_rel;
+        let raw_end = inner_end + 2;
+        let raw_start = if embed { index } else { bracket };
+        let inner = &text[bracket + 2..inner_end];
+        if region_masked(&mask, raw_start, raw_end) || inner.contains(['\n', '\r']) {
+            index = bracket + 1;
+            continue;
+        }
+        let (target, label) = split_wikilink(inner);
+        if target.is_empty() {
+            index = raw_end;
+            continue;
+        }
+        found.push(WikiLink {
+            raw: text[raw_start..raw_end].to_owned(),
+            target,
+            label,
+            embed,
+        });
+        index = raw_end;
+    }
+    found
+}
+
+fn split_wikilink(inner: &str) -> (String, Option<String>) {
+    if let Some((target, label)) = inner.split_once('|') {
+        let target = target.trim().to_owned();
+        let label = label.trim();
+        let label = if label.is_empty() {
+            None
+        } else {
+            Some(label.to_owned())
+        };
+        (target, label)
+    } else {
+        (inner.trim().to_owned(), None)
+    }
+}
+
 fn extract_typed_links(text: &str) -> Vec<(String, Option<String>)> {
+    let mask = code_mask(text);
     let mut found = Vec::new();
     let mut index = 0;
     while index < text.len() {
+        if mask[index] {
+            index += text[index..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
         if text[index..].starts_with('[') {
             if let Some((label, target, next)) = parse_markdown_link(text, index) {
-                if let Some(uri) = typed_uri(target.trim()) {
-                    if uri.len() == target.trim().len() {
-                        found.push((uri, Some(label)));
+                if !region_masked(&mask, index, next) {
+                    if let Some(uri) = typed_uri(target.trim()) {
+                        if uri.len() == target.trim().len() {
+                            found.push((uri, Some(label)));
+                        }
                     }
                 }
                 index = next;
@@ -94,7 +177,9 @@ fn extract_typed_links(text: &str) -> Vec<(String, Option<String>)> {
             }
         }
         if let Some((uri, next)) = parse_bare_uri(text, index) {
-            found.push((uri, None));
+            if !region_masked(&mask, index, next) {
+                found.push((uri, None));
+            }
             index = next;
             continue;
         }
@@ -227,5 +312,30 @@ mod tests {
         )]);
         assert_eq!(index.forward.len(), 1);
         assert_eq!(index.forward[0].target_uri, "page://ok");
+    }
+
+    #[test]
+    fn ignores_links_inside_fences_and_inline_code() {
+        let text =
+            "```\npage://hidden [In](node://nope)\n```\nSee `page://also` and [Ok](page://yes).";
+        let index = derive_links(&[source("page", "p", "P", text)]);
+        assert_eq!(index.forward.len(), 1);
+        assert_eq!(index.forward[0].target_uri, "page://yes");
+    }
+
+    #[test]
+    fn extracts_wikilinks_including_embed_heading_and_label() {
+        let text = "[[Target]] ![[Embed|Shot]] [[Target#heading|Label]] `[[Hidden]]`\n```\n[[Fenced]]\n```\n";
+        let links = extract_wikilinks(text);
+        assert_eq!(links.len(), 3);
+        assert_eq!(links[0].raw, "[[Target]]");
+        assert_eq!(links[0].target, "Target");
+        assert_eq!(links[0].label, None);
+        assert!(!links[0].embed);
+        assert!(links[1].embed);
+        assert_eq!(links[1].target, "Embed");
+        assert_eq!(links[1].label.as_deref(), Some("Shot"));
+        assert_eq!(links[2].target, "Target#heading");
+        assert_eq!(links[2].label.as_deref(), Some("Label"));
     }
 }

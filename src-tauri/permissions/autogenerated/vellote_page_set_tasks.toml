@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-page-set-tasks"
+description = "Enables the vellote_page_set_tasks command without any pre-configured scope."
+commands.allow = ["vellote_page_set_tasks"]
+
+[[permission]]
+identifier = "deny-vellote-page-set-tasks"
+description = "Denies the vellote_page_set_tasks command without any pre-configured scope."
+commands.deny = ["vellote_page_set_tasks"]
