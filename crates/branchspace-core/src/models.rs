@@ -757,6 +757,79 @@ pub struct CliAgentStatus {
     pub version: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "../../src/lib/bindings.ts")]
+pub enum ClaudePermissionMode {
+    #[default]
+    Default,
+    AcceptEdits,
+    Plan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export_to = "../../src/lib/bindings.ts")]
+pub enum CodexApprovalPolicy {
+    #[default]
+    OnRequest,
+    Untrusted,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export_to = "../../src/lib/bindings.ts")]
+pub enum CodexSandboxMode {
+    #[default]
+    WorkspaceWrite,
+    ReadOnly,
+    DangerFullAccess,
+}
+
+pub const DEFAULT_CLAUDE_MAX_TURNS: u32 = 25;
+pub const MIN_CLAUDE_MAX_TURNS: u32 = 1;
+pub const MAX_CLAUDE_MAX_TURNS: u32 = 100;
+
+fn default_claude_max_turns() -> u32 {
+    DEFAULT_CLAUDE_MAX_TURNS
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "../../src/lib/bindings.ts")]
+pub struct ClaudeCodeOptions {
+    #[serde(default)]
+    pub permission_mode: ClaudePermissionMode,
+    #[serde(default = "default_claude_max_turns")]
+    pub max_turns: u32,
+    #[serde(default)]
+    pub cli_path: Option<String>,
+}
+
+impl Default for ClaudeCodeOptions {
+    fn default() -> Self {
+        Self {
+            permission_mode: ClaudePermissionMode::default(),
+            max_turns: DEFAULT_CLAUDE_MAX_TURNS,
+            cli_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "../../src/lib/bindings.ts")]
+#[derive(Default)]
+pub struct CodexOptions {
+    #[serde(default)]
+    pub approval_policy: CodexApprovalPolicy,
+    #[serde(default)]
+    pub sandbox_mode: CodexSandboxMode,
+    #[serde(default)]
+    pub cli_path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/lib/bindings.ts")]
@@ -1445,5 +1518,75 @@ mod tests {
         let serialized = serde_json::to_string(&document.edges[0]).expect("edge");
         assert!(!serialized.contains("label"));
         assert!(!expected.contains("page"));
+    }
+
+    #[test]
+    fn cli_agent_options_default_and_deserialize_backward_compatibly() {
+        let claude = ClaudeCodeOptions::default();
+        assert_eq!(claude.permission_mode, ClaudePermissionMode::Default);
+        assert_eq!(claude.max_turns, DEFAULT_CLAUDE_MAX_TURNS);
+        assert_eq!(claude.cli_path, None);
+        let legacy_claude: ClaudeCodeOptions =
+            serde_json::from_str("{}").expect("legacy claude options");
+        assert_eq!(legacy_claude, claude);
+        let explicit_claude: ClaudeCodeOptions = serde_json::from_str(
+            r#"{"permissionMode":"acceptEdits","maxTurns":7,"cliPath":"/tmp/claude"}"#,
+        )
+        .expect("claude options");
+        assert_eq!(
+            explicit_claude.permission_mode,
+            ClaudePermissionMode::AcceptEdits
+        );
+        assert_eq!(explicit_claude.max_turns, 7);
+        assert_eq!(explicit_claude.cli_path.as_deref(), Some("/tmp/claude"));
+
+        let codex = CodexOptions::default();
+        assert_eq!(codex.approval_policy, CodexApprovalPolicy::OnRequest);
+        assert_eq!(codex.sandbox_mode, CodexSandboxMode::WorkspaceWrite);
+        assert_eq!(codex.cli_path, None);
+        let legacy_codex: CodexOptions = serde_json::from_str("{}").expect("legacy codex options");
+        assert_eq!(legacy_codex, codex);
+        let explicit_codex: CodexOptions = serde_json::from_str(
+            r#"{"approvalPolicy":"untrusted","sandboxMode":"read-only","cliPath":"/tmp/codex"}"#,
+        )
+        .expect("codex options");
+        assert_eq!(
+            explicit_codex.approval_policy,
+            CodexApprovalPolicy::Untrusted
+        );
+        assert_eq!(explicit_codex.sandbox_mode, CodexSandboxMode::ReadOnly);
+        assert_eq!(explicit_codex.cli_path.as_deref(), Some("/tmp/codex"));
+    }
+
+    #[test]
+    fn cli_agent_option_enums_use_cli_string_spellings() {
+        assert_eq!(
+            serde_json::to_string(&ClaudePermissionMode::AcceptEdits).expect("claude mode"),
+            r#""acceptEdits""#
+        );
+        assert_eq!(
+            serde_json::to_string(&ClaudePermissionMode::Plan).expect("claude plan"),
+            r#""plan""#
+        );
+        assert_eq!(
+            serde_json::to_string(&CodexApprovalPolicy::OnRequest).expect("approval"),
+            r#""on-request""#
+        );
+        assert_eq!(
+            serde_json::to_string(&CodexApprovalPolicy::Never).expect("never"),
+            r#""never""#
+        );
+        assert_eq!(
+            serde_json::to_string(&CodexSandboxMode::WorkspaceWrite).expect("workspace"),
+            r#""workspace-write""#
+        );
+        assert_eq!(
+            serde_json::to_string(&CodexSandboxMode::ReadOnly).expect("read only"),
+            r#""read-only""#
+        );
+        assert_eq!(
+            serde_json::to_string(&CodexSandboxMode::DangerFullAccess).expect("full access"),
+            r#""danger-full-access""#
+        );
     }
 }

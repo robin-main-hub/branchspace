@@ -10,6 +10,7 @@ import 'katex/dist/katex.min.css';
 import type { ChatMessage, MessagePart, ToolInvocationView } from '../../lib/bindings';
 import { api } from '../../lib/api';
 import { escapeApprovalPreview, sanitizeMarkdownUrl, sanitizeSvg } from '../../lib/sanitize';
+import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
 import { useModulesStore, reportModuleError } from '../../store/modules-store';
 import { editLockRegistry } from '../ui/useEditGuard';
@@ -28,6 +29,9 @@ type MessageItemProps = {
   onRegenerate: (messageId: string) => void;
   onEditInBranch: (messageId: string) => void;
   onBranchRight: () => void;
+  onEditSaveAndRerun?: (messageId: string, text: string) => void;
+  onSubmitInNewBranch?: (messageId: string, text: string) => void;
+  onAskHere?: (text: string) => void;
 };
 
 type PillState = { x: number; y: number; text: string };
@@ -60,15 +64,20 @@ export function MessageItem({
   onRegenerate,
   onEditInBranch,
   onBranchRight,
+  onEditSaveAndRerun,
+  onSubmitInNewBranch,
+  onAskHere,
 }: MessageItemProps) {
   const articleRef = useRef<HTMLElement>(null);
   const boardId = useBoardStore((state) => state.document?.id ?? '');
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [pill, setPill] = useState<PillState | null>(null);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | null>(null);
+  const aliveRef = useRef(true);
   const user = message.role === 'user';
   const editOwner = useRef(`message:${message.id}:${crypto.randomUUID()}`);
   useEffect(() => {
@@ -80,39 +89,54 @@ export function MessageItem({
 
   useEffect(() => {
     return () => {
+      aliveRef.current = false;
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
     };
   }, []);
 
   useEffect(() => {
-    if (!hovered) return;
+    if (!hovered && !focused) return;
     function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented) return;
+      if (isImeConfirm(event)) return;
       const target = event.target;
       if (target instanceof HTMLElement) {
-        const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+        const typing =
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'BUTTON' ||
+          target.isContentEditable;
         if (typing) return;
+        if (!focused && target.closest('article') && !articleRef.current?.contains(target)) return;
       }
+      if (focused && target instanceof globalThis.Node && !articleRef.current?.contains(target)) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         onBranchRight();
         return;
       }
-      if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
-      const key = event.code;
-      if (key !== 'KeyR' && key !== 'KeyE') return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'r' && key !== 'e') return;
       event.preventDefault();
-      if (key === 'KeyR') onRegenerate(message.id);
+      if (key === 'r') onRegenerate(message.id);
       else onEditInBranch(message.id);
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hovered, message.id, onBranchRight, onEditInBranch, onRegenerate]);
+  }, [focused, hovered, message.id, onBranchRight, onEditInBranch, onRegenerate]);
 
   function onCopy(): void {
     void copyText(messageText(message)).then(() => {
+      if (!aliveRef.current) return;
       setCopied(true);
       if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
       copiedTimer.current = window.setTimeout(() => {
+        if (!aliveRef.current) {
+          copiedTimer.current = null;
+          return;
+        }
         setCopied(false);
         copiedTimer.current = null;
       }, 1500);
@@ -154,8 +178,14 @@ export function MessageItem({
     <article
       ref={articleRef}
       className="group relative"
+      tabIndex={0}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) return;
+        setFocused(false);
+      }}
       onMouseUp={onMouseUp}
     >
       <div
@@ -181,10 +211,10 @@ export function MessageItem({
         <IconButton label="Edit" onClick={openEdit}>
           <Pencil {...icon} />
         </IconButton>
-        <IconButton label="Regenerate (Alt+R)" onClick={() => onRegenerate(message.id)}>
+        <IconButton label="Regenerate (R)" onClick={() => onRegenerate(message.id)}>
           <RefreshCw {...icon} />
         </IconButton>
-        <IconButton label="Edit in new branch (Alt+E)" onClick={() => onEditInBranch(message.id)}>
+        <IconButton label="Edit in new branch (E)" onClick={() => onEditInBranch(message.id)}>
           <GitBranch {...icon} />
         </IconButton>
         <IconButton label="Branch right (Cmd+B)" onClick={onBranchRight}>
@@ -202,15 +232,22 @@ export function MessageItem({
               onChange={setDraft}
               onCancel={() => setEditing(false)}
               onSave={saveEdit}
+              onSaveAndRerun={onEditSaveAndRerun ? () => {
+                onEditSaveAndRerun(message.id, draft);
+                setEditing(false);
+              } : undefined}
+              onSubmitInNewBranch={onSubmitInNewBranch ? () => {
+                onSubmitInNewBranch(message.id, draft);
+                setEditing(false);
+              } : undefined}
             />,
             document.body,
           )
         : null}
       {pill
         ? createPortal(
-            <button
-              type="button"
-              className="nodrag nopan"
+            <div
+              className="nodrag nopan flex items-center gap-1"
               style={{
                 position: 'fixed',
                 left: pill.x,
@@ -222,16 +259,31 @@ export function MessageItem({
                 color: '#FFFFFF',
                 boxShadow: 'var(--bs-node-shadow)',
                 fontSize: 12,
-                padding: '4px 10px',
+                padding: '2px',
               }}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                void useBoardStore.getState().createBranchFromSelection(nodeId, pill.text);
-                setPill(null);
-              }}
             >
-              Branch from selection
-            </button>,
+              <button
+                type="button"
+                className="rounded-full px-2.5 py-1"
+                onClick={() => {
+                  onAskHere?.(pill.text);
+                  setPill(null);
+                }}
+              >
+                Ask here
+              </button>
+              <button
+                type="button"
+                className="rounded-full px-2.5 py-1"
+                onClick={() => {
+                  void useBoardStore.getState().createBranchFromSelection(nodeId, pill.text);
+                  setPill(null);
+                }}
+              >
+                Ask in new branch
+              </button>
+            </div>,
             document.body,
           )
         : null}
@@ -386,11 +438,15 @@ function EditDialog({
   onChange,
   onCancel,
   onSave,
+  onSaveAndRerun,
+  onSubmitInNewBranch,
 }: {
   value: string;
   onChange: (value: string) => void;
   onCancel: () => void;
   onSave: () => void;
+  onSaveAndRerun?: () => void;
+  onSubmitInNewBranch?: () => void;
 }) {
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-6" style={{ background: 'rgba(0,0,0,0.28)' }} onMouseDown={onCancel}>
@@ -421,13 +477,23 @@ function EditDialog({
             <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={onCancel}>
               Cancel
             </button>
+            {onSubmitInNewBranch ? (
+              <button
+                type="button"
+                className="rounded-lg px-2 py-1"
+                style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 12 }}
+                onClick={onSubmitInNewBranch}
+              >
+                Submit in new branch
+              </button>
+            ) : null}
             <button
               type="button"
               className="rounded-lg px-2 py-1"
-              style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
-              onClick={onSave}
+              style={{ background: onSaveAndRerun ? 'var(--bs-well)' : 'var(--bs-cta)', color: onSaveAndRerun ? 'var(--bs-ink)' : 'var(--bs-cta-text)', border: onSaveAndRerun ? '1px solid var(--bs-border)' : '1px solid transparent', fontSize: 12 }}
+              onClick={onSaveAndRerun ?? onSave}
             >
-              Save
+              {onSaveAndRerun ? 'Save & Re-run' : 'Save'}
             </button>
           </div>
         </div>
@@ -517,6 +583,15 @@ const markdownComponents = {
 
 function CodeBlock({ language, source }: { language: string; source: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
   const tokens = useMemo(() => highlightCode(language, source), [language, source]);
   return (
     <div className="overflow-hidden" style={{ border: '1px solid var(--bs-border)', borderRadius: 12, background: 'var(--bs-well)' }}>
@@ -529,10 +604,21 @@ function CodeBlock({ language, source }: { language: string; source: string }) {
           className="bs-btn-subtle nodrag"
           style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
           onClick={() => {
-            void copyText(source).then(() => {
-              setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
-            });
+            void copyText(source)
+              .catch(() => undefined)
+              .then(() => {
+                if (!mountedRef.current) return;
+                setCopied(true);
+                if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+                timerRef.current = window.setTimeout(() => {
+                  if (!mountedRef.current) {
+                    timerRef.current = null;
+                    return;
+                  }
+                  setCopied(false);
+                  timerRef.current = null;
+                }, 1500);
+              });
           }}
         >
           {copied ? 'Copied' : 'Copy'}

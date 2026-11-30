@@ -1,21 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, GitBranch, Square, StickyNote } from 'lucide-react';
-import type {
-  AppConfig,
-  ChatMessage,
-  ChatMode,
-  MessagePart,
-  ModelConfig,
-  NodeData,
-  ToolInvocationView,
-} from '../../lib/bindings';
-import { api, type ModelGroup } from '../../lib/api';
-import { personaIdFromNode } from '../../lib/chat-persona';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { Check, GitBranch, MessageSquare, Pencil, StickyNote, Trash2, X } from 'lucide-react';
+import type { BoardNode, NodeData } from '../../lib/bindings';
+import { api } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
 import { useModulesStore } from '../../store/modules-store';
-import { useSettingsStore } from '../../store/settings-store';
-import { MessageItem, messageText, SafeMarkdown } from '../chat/MessageItem';
+import { SafeMarkdown } from '../chat/MessageItem';
+import { ChatContent } from '../nodes/ChatNode';
 import { canvasNodeLabel } from '../nodes/NodeShell';
 import { useBridgeSubscription } from './BranchCanvas';
 
@@ -23,140 +14,86 @@ const icon = { strokeWidth: 1.75, size: 16 } as const;
 
 type ChatData = Extract<NodeData, { kind: 'chat' }>;
 
-type StreamDraft = {
-  text: string;
-  reasoning: string;
-  tools: ToolInvocationView[];
-  mode: ChatMode;
-  priorMode?: ChatMode;
-  modeSwitched: boolean;
+const TYPE_LABEL: Record<BoardNode['type'], string> = {
+  chat: 'Chat',
+  note: 'Note',
+  page: 'Page',
+  document: 'Document',
+  image: 'Image',
+  webpage: 'Web page',
+  mediaPost: 'Media',
+  sketch: 'Sketch',
+  group: 'Group',
+  deck: 'Deck',
 };
 
-function makeMessage(role: ChatMessage['role'], text: string, isStreaming: boolean): ChatMessage {
-  return {
-    id: `m_${crypto.randomUUID().replace(/-/g, '')}`.slice(0, 64),
-    role,
-    parts: text ? [{ kind: 'text', text }] : [],
-    createdAt: Date.now(),
-    isStreaming,
-  };
-}
-
-function finishedChat(latest: ChatData, draft: StreamDraft, history: ChatMessage[], assistantId: string): ChatData {
-  return {
-    ...latest,
-    ...(draft.modeSwitched
-      ? {
-          chatMode: draft.mode,
-          modeSwitched: true as const,
-          ...(draft.priorMode ? { priorMode: draft.priorMode } : {}),
-        }
-      : {}),
-    isStreaming: false,
-    messages: history.map((message) =>
-      message.id === assistantId ? { ...message, parts: partsFrom(draft), isStreaming: false } : message,
-    ),
-  };
-}
-
-function stoppedText(streamed: string, error: unknown): string {
-  const message = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : 'The response stopped.';
-  if (streamed.trim().length === 0) return message;
-  if (message === 'The response stopped.') return streamed;
-  return `${streamed.trimEnd()}\n\n${message}`;
-}
-
-async function alignPreviewRevision(boardId: string, streamedRevision: number): Promise<void> {
-  const local = useBoardStore.getState().document?.revision;
-  if (local === streamedRevision) return;
-  const reloaded = await api.boardLoad(boardId);
-  useBoardStore.getState().adoptReloadedBoard(reloaded);
-}
-
-async function reloadBeforePatch(boardId: string): Promise<void> {
+function imageSrc(boardId: string, storageName: string | undefined): string {
+  if (!storageName) return '';
+  if (storageName.startsWith('data:')) return storageName;
+  if (!boardId) return '';
   try {
-    const reloaded = await api.boardLoad(boardId);
-    const local = useBoardStore.getState().document;
-    if (api.isTauriRuntime() || !local || local.revision !== reloaded.revision) {
-      useBoardStore.getState().adoptReloadedBoard(reloaded);
-    }
+    return api.assetUrl(boardId, storageName, 'images');
   } catch {
-    // Keep the open document when the reload itself fails.
+    return '';
   }
 }
 
-function partsFrom(draft: StreamDraft): MessagePart[] {
-  const parts: MessagePart[] = [];
-  if (draft.reasoning.length > 0) parts.push({ kind: 'reasoning', text: draft.reasoning });
-  parts.push({ kind: 'text', text: draft.text });
-  for (const tool of draft.tools) parts.push({ kind: 'tool', invocation: { ...tool } });
-  return parts;
-}
-
-function patchMessages(nodeId: string, messages: ChatMessage[], streaming: boolean): void {
-  useBoardStore.setState((state) => {
-    const document = state.document;
-    if (!document) return {};
-    return {
-      document: {
-        ...document,
-        nodes: document.nodes.map((node) => {
-          if (node.id !== nodeId || node.data.kind !== 'chat') return node;
-          return { ...node, data: { ...node.data, messages, isStreaming: streaming } };
-        }),
-      },
-    };
+function openExternal(href: string): void {
+  void api.openExternalUrl(href).catch((error: unknown) => {
+    useBoardStore.getState().pushToast(error instanceof Error ? error.message : 'Could not open link', 'warning');
   });
 }
 
-function readChat(nodeId: string): ChatData | null {
-  const node = useBoardStore.getState().document?.nodes.find((item) => item.id === nodeId);
-  if (!node || node.data.kind !== 'chat') return null;
-  return node.data;
-}
-
-function resolveModel(chat: ChatData, groups: ModelGroup[], config: AppConfig): ModelConfig {
-  if (chat.providerId && chat.modelId) {
-    const displayName = groups
-      .find((group) => group.id === chat.providerId)
-      ?.models.find((model) => model.modelId === chat.modelId)?.displayName;
-    return {
-      providerId: chat.providerId,
-      modelId: chat.modelId,
-      ...(displayName ? { displayName } : {}),
-    };
+function renamedData(node: BoardNode, title: string): NodeData | null {
+  const data = node.data;
+  switch (data.kind) {
+    case 'chat':
+      return { ...data, title };
+    case 'group':
+      return { ...data, title };
+    case 'deck':
+      return { ...data, title };
+    case 'image':
+      return { ...data, alt: title };
+    case 'webpage':
+      return { ...data, title };
+    case 'mediaPost':
+      return { ...data, title };
+    case 'document':
+      return { ...data, meta: { ...data.meta, displayName: title } };
+    case 'note':
+      return {
+        ...data,
+        markdown: `# ${title}\n\n${data.markdown.replace(/^#+\s*.*\n*/, '')}`,
+        version: data.version + 1,
+      };
+    default:
+      return null;
   }
-  return (
-    config.defaultChatModel ?? {
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-5',
-      displayName: 'Claude Sonnet 4.5',
-    }
-  );
 }
 
 export function LinearView() {
   useBridgeSubscription();
   const document = useBoardStore((state) => state.document);
-  const streamingIds = useBoardStore((state) => state.streamingNodeIds);
   const updateNodeData = useBoardStore((state) => state.updateNodeData);
-  const setNodeStreaming = useBoardStore((state) => state.setNodeStreaming);
   const createBranch = useBoardStore((state) => state.createBranch);
   const addNode = useBoardStore((state) => state.addNode);
+  const deleteNodes = useBoardStore((state) => state.deleteNodes);
   const setSelectedNodeIds = useBoardStore((state) => state.setSelectedNodeIds);
   const setActiveNoteId = useBoardStore((state) => state.setActiveNoteId);
   const pageViews = useModulesStore((state) => state.pageViews);
   const statuses = useModulesStore((state) => state.statusCatalog.statuses);
   const openPage = useModulesStore((state) => state.openPage);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
-  const [busy, setBusy] = useState(false);
-  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const boardId = document?.id ?? '';
 
   const items = useMemo(() => {
     const nodes = document?.nodes ?? [];
     return nodes
-      .filter((node) => node.type === 'chat' || node.type === 'note' || node.type === 'page')
       .slice()
       .sort((left, right) => left.position.y - right.position.y || left.position.x - right.position.x);
   }, [document]);
@@ -170,131 +107,64 @@ export function LinearView() {
     if (first) setSelectedNodeIds([first]);
   }, [activeId, itemKey, items, setSelectedNodeIds]);
 
-  const active = items.find((node) => node.id === activeId) ?? null;
-  const chat = active?.data.kind === 'chat' ? active.data : null;
-  const note = active?.data.kind === 'note' ? active.data : null;
-  const page = active?.data.kind === 'page' ? active.data : null;
-  const livePage = page ? pageViews[page.pageId] : undefined;
-  const pageTitle = page ? livePage?.title.trim() || page.title?.trim() || 'Page' : '';
-  const pageStatus = livePage?.statusId ? statuses.find((status) => status.id === livePage.statusId)?.name : undefined;
-  const pageDone = livePage ? livePage.tasks.filter((task) => task.checked).length : 0;
-  const streaming = active ? streamingIds.includes(active.id) || Boolean(chat?.isStreaming) : false;
+  function onRailKey(event: KeyboardEvent<HTMLElement>): void {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (isImeConfirm(event)) return;
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    const target = event.target;
+    if (target instanceof HTMLElement) {
+      const typing =
+        target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+      if (typing) return;
+    }
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.findIndex((node) => node.id === activeId);
+    const next =
+      event.key === 'ArrowDown'
+        ? items[Math.min(items.length - 1, (index < 0 ? -1 : index) + 1)]
+        : items[Math.max(0, (index < 0 ? items.length : index) - 1)];
+    if (!next || next.id === activeId) return;
+    setActiveId(next.id);
+    setSelectedNodeIds([next.id]);
+  }
 
-  useEffect(() => {
-    const element = scrollerRef.current;
-    if (!element) return;
-    element.scrollTop = element.scrollHeight;
-  }, [chat?.messages, streaming, activeId]);
+  const active = items.find((node) => node.id === activeId) ?? null;
+  const activeKind = active?.data.kind ?? null;
+  const chat = activeKind === 'chat' && active ? (active.data as ChatData) : null;
 
   function choose(nodeId: string): void {
     setActiveId(nodeId);
     setSelectedNodeIds([nodeId]);
+    setDeletingId(null);
   }
 
-  async function run(nodeId: string, chatData: ChatData, history: ChatMessage[], prompt: string, assistantId: string): Promise<void> {
-    const board = useBoardStore.getState().document;
-    if (!board) return;
-    setBusy(true);
-    setNodeStreaming(nodeId, true);
-    const stream: StreamDraft = { text: '', reasoning: '', tools: [], mode: chatData.chatMode, modeSwitched: false };
-    try {
-      await updateNodeData(nodeId, { ...chatData, messages: history, isStreaming: true });
-      useSettingsStore.getState().playUiSound('sendMessage');
-      const fresh = readChat(nodeId) ?? chatData;
-      const revision = useBoardStore.getState().document?.revision ?? board.revision;
-      const settings = useSettingsStore.getState();
-      stream.mode = fresh.chatMode;
-      const personaId = personaIdFromNode(fresh);
-      const publish = (): void => {
-        patchMessages(
-          nodeId,
-          history.map((message) => (message.id === assistantId ? { ...message, parts: partsFrom(stream), isStreaming: true } : message)),
-          true,
-        );
-      };
-      const streamedRevision = await api.chatStream(
-        {
-          boardId: board.id,
-          nodeId,
-          text: prompt,
-          model: resolveModel(fresh, settings.modelGroups, settings.config),
-          chatMode: fresh.chatMode,
-          contextMode: fresh.contextMode,
-          baseRevision: revision,
-          ...(fresh.reasoningEffort ? { reasoningEffort: fresh.reasoningEffort } : {}),
-          ...(personaId ? { personaId } : {}),
-        },
-        (event) => {
-          if (event.type === 'textDelta') stream.text += event.text;
-          else if (event.type === 'reasoningDelta') stream.reasoning += event.text;
-          else if (event.type === 'toolCallStart') {
-            stream.tools.push({
-              toolCallId: event.toolCallId,
-              toolName: event.toolName,
-              input: event.input,
-              status: 'running',
-            });
-          } else if (event.type === 'toolCallResult') {
-            const tool = stream.tools.find((item) => item.toolCallId === event.toolCallId);
-            if (tool) {
-              tool.output = event.output;
-              tool.status = 'succeeded';
-            }
-          } else if (event.type === 'approvalRequest') {
-            const tool = [...stream.tools].reverse().find((item) => item.toolName === event.approval.toolName);
-            if (tool) tool.status = 'pending';
-            useBoardStore.getState().pushPendingApproval({ ...event.approval, nodeId, boardId: board.id });
-          } else if (event.type === 'modeSwitch') {
-            stream.mode = event.mode;
-            stream.priorMode = event.priorMode;
-            stream.modeSwitched = true;
-          } else if (event.type === 'error') {
-            stream.text = stream.text.length > 0 ? `${stream.text}\n\n${event.message}` : event.message;
-          }
-          publish();
-        },
-      );
-      if (api.isTauriRuntime()) {
-        const reloaded = await api.boardLoad(board.id);
-        useBoardStore.getState().adoptReloadedBoard(reloaded);
-      } else {
-        await alignPreviewRevision(board.id, streamedRevision);
-        const latest = readChat(nodeId) ?? fresh;
-        await updateNodeData(nodeId, finishedChat(latest, stream, history, assistantId));
-      }
-    } catch (error) {
-      await reloadBeforePatch(board.id);
-      const latest = readChat(nodeId) ?? chatData;
-      const text = stoppedText(stream.text, error);
-      const partial = stream.text.trim().length > 0;
-      await updateNodeData(nodeId, {
-        ...finishedChat(latest, { ...stream, text }, history, assistantId),
-        messages: history.map((item) =>
-          item.id === assistantId
-            ? { ...item, isStreaming: false, parts: partial ? partsFrom({ ...stream, text }) : [{ kind: 'text', text }] }
-            : item,
-        ),
-      });
-    } finally {
-      setBusy(false);
-      setNodeStreaming(nodeId, false);
-    }
+  function startRename(node: BoardNode): void {
+    setDeletingId(null);
+    setRenamingId(node.id);
+    setRenameDraft(canvasNodeLabel(node));
   }
 
-  async function send(): Promise<void> {
-    const prompt = draft.trim();
-    if (!prompt || busy || !active || !chat) return;
-    const user = makeMessage('user', prompt, false);
-    const assistant = makeMessage('assistant', '', true);
-    setDraft('');
-    await run(active.id, chat, [...chat.messages, user, assistant], prompt, assistant.id);
+  function commitRename(node: BoardNode): void {
+    const title = renameDraft.trim();
+    setRenamingId(null);
+    if (title.length === 0 || title === canvasNodeLabel(node)) return;
+    const next = renamedData(node, title);
+    if (!next) return;
+    void updateNodeData(node.id, next);
   }
 
-  async function stop(): Promise<void> {
-    if (!active) return;
-    const turns = await api.turnsListActive();
-    await Promise.all(turns.filter((turn) => turn.nodeId === active.id).map((turn) => api.chatCancel(turn.turnId)));
+  function confirmDelete(nodeId: string): void {
+    setDeletingId(null);
+    setRenamingId(null);
+    void deleteNodes([nodeId]);
   }
+
+  const page = activeKind === 'page' && active && active.data.kind === 'page' ? active.data : null;
+  const livePage = page ? pageViews[page.pageId] : undefined;
+  const pageTitle = page ? livePage?.title.trim() || page.title?.trim() || 'Page' : '';
+  const pageStatus = livePage?.statusId ? statuses.find((status) => status.id === livePage.statusId)?.name : undefined;
+  const pageDone = livePage ? livePage.tasks.filter((task) => task.checked).length : 0;
 
   return (
     <div className="flex h-full min-h-0 pt-12" style={{ color: 'var(--bs-ink)' }}>
@@ -302,6 +172,7 @@ export function LinearView() {
         className="flex h-full w-64 shrink-0 flex-col"
         style={{ borderRight: '1px solid var(--bs-border)', background: 'color-mix(in srgb, var(--bs-card) 88%, transparent)' }}
         aria-label="Reading list"
+        onKeyDown={onRailKey}
       >
         <div className="flex items-center justify-between px-3 py-3">
           <p className="bs-card-header uppercase tracking-wide">On this board</p>
@@ -310,7 +181,6 @@ export function LinearView() {
               type="button"
               className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
               aria-label="New chat"
-              title="New chat"
               onClick={() => {
                 void addNode('chat').then((id) => {
                   if (!id) return;
@@ -319,13 +189,12 @@ export function LinearView() {
                 });
               }}
             >
-              <ArrowUp {...icon} />
+              <MessageSquare {...icon} />
             </button>
             <button
               type="button"
               className="inline-flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
               aria-label="New note"
-              title="New note"
               onClick={() => {
                 void addNode('note').then((id) => {
                   if (!id) return;
@@ -341,25 +210,94 @@ export function LinearView() {
         <div className="min-h-0 flex-1 overflow-auto px-2 pb-4">
           {items.length === 0 ? (
             <p className="px-2" style={{ color: 'var(--bs-muted)' }}>
-              No chats, notes, or pages on this board yet.
+              No nodes on this board yet.
             </p>
           ) : (
             items.map((node) => {
               const selected = node.id === activeId;
+              const renaming = renamingId === node.id;
+              const confirming = deletingId === node.id;
+              const renamable = renamedData(node, canvasNodeLabel(node)) !== null;
               return (
-                <button
+                <div
                   key={node.id}
-                  type="button"
-                  aria-pressed={selected}
-                  className="mb-1 flex w-full flex-col rounded-xl px-2.5 py-2 text-left"
+                  className="mb-1 flex w-full flex-col rounded-xl px-2.5 py-2"
                   style={{ background: selected ? 'var(--bs-card)' : 'transparent', boxShadow: selected ? 'var(--bs-node-shadow)' : undefined }}
-                  onClick={() => choose(node.id)}
                 >
-                  <span className="truncate font-medium">
-                    {node.data.kind === 'page' ? pageViews[node.data.pageId]?.title.trim() || node.data.title?.trim() || 'Page' : canvasNodeLabel(node)}
+                  <button
+                    type="button"
+                    aria-pressed={selected}
+                    className="flex w-full flex-col text-left"
+                    onClick={() => choose(node.id)}
+                    onDoubleClick={() => {
+                      if (renamable) startRename(node);
+                    }}
+                  >
+                    <span className="truncate font-medium">{canvasNodeLabel(node)}</span>
+                    <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{TYPE_LABEL[node.type]}</span>
+                  </button>
+                  {renaming ? (
+                    <input
+                      autoFocus
+                      value={renameDraft}
+                      aria-label="Rename node"
+                      className="mt-1 w-full rounded-lg bg-transparent px-1 py-0.5 outline-none"
+                      style={{ color: 'var(--bs-ink)', fontSize: 13, border: '1px solid var(--bs-border)' }}
+                      onChange={(event) => setRenameDraft(event.target.value)}
+                      onBlur={() => commitRename(node)}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === 'Enter') commitRename(node);
+                        if (event.key === 'Escape') setRenamingId(null);
+                      }}
+                    />
+                  ) : null}
+                  <span className="mt-1 flex items-center gap-1">
+                    {renamable && !renaming && !confirming ? (
+                      <button
+                        type="button"
+                        aria-label={`Rename ${canvasNodeLabel(node)}`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: 'var(--bs-secondary)' }}
+                        onClick={() => startRename(node)}
+                      >
+                        <Pencil strokeWidth={1.75} size={13} />
+                      </button>
+                    ) : null}
+                    {!confirming ? (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${canvasNodeLabel(node)}`}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: 'var(--bs-secondary)' }}
+                        onClick={() => setDeletingId(node.id)}
+                      >
+                        <Trash2 strokeWidth={1.75} size={13} />
+                      </button>
+                    ) : (
+                      <span className="flex items-center gap-1" style={{ fontSize: 12 }}>
+                        <button
+                          type="button"
+                          aria-label="Confirm delete"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md"
+                          style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
+                          onClick={() => confirmDelete(node.id)}
+                        >
+                          <Check strokeWidth={1.75} size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel delete"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-black/5 dark:hover:bg-white/10"
+                          style={{ color: 'var(--bs-secondary)' }}
+                          onClick={() => setDeletingId(null)}
+                        >
+                          <X strokeWidth={1.75} size={13} />
+                        </button>
+                      </span>
+                    )}
                   </span>
-                  <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{node.type === 'chat' ? 'Chat' : node.type === 'note' ? 'Note' : 'Page'}</span>
-                </button>
+                </div>
               );
             })
           )}
@@ -380,106 +318,9 @@ export function LinearView() {
                 Branch
               </button>
             </header>
-            <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto px-6 py-4" role="log" aria-live="polite">
-              <div className="mx-auto flex max-w-2xl flex-col gap-4">
-                {chat.messages.length === 0 ? (
-                  <p style={{ color: 'var(--bs-muted)' }}>Send a message to start this thread.</p>
-                ) : (
-                  chat.messages.map((message) => (
-                    <MessageItem
-                      key={message.id}
-                      nodeId={active.id}
-                      message={message}
-                      onEditSave={(messageId, text) => {
-                        const current = readChat(active.id);
-                        if (!current) return;
-                        void updateNodeData(active.id, {
-                          ...current,
-                          messages: current.messages.map((item) => {
-                            if (item.id !== messageId) return item;
-                            const rest = item.parts.filter((part) => part.kind !== 'text');
-                            return { ...item, parts: [{ kind: 'text', text }, ...rest] };
-                          }),
-                        });
-                      }}
-                      onRegenerate={(messageId) => {
-                        const current = readChat(active.id);
-                        if (!current || busy) return;
-                        const index = current.messages.findIndex((item) => item.id === messageId);
-                        if (index < 0) return;
-                        let userIndex = current.messages[index]?.role === 'user' ? index : -1;
-                        if (userIndex < 0) {
-                          for (let cursor = index; cursor >= 0; cursor -= 1) {
-                            if (current.messages[cursor]?.role === 'user') {
-                              userIndex = cursor;
-                              break;
-                            }
-                          }
-                        }
-                        const source = userIndex >= 0 ? current.messages[userIndex] : undefined;
-                        if (!source) return;
-                        const assistant = makeMessage('assistant', '', true);
-                        void run(active.id, current, [...current.messages.slice(0, userIndex + 1), assistant], messageText(source), assistant.id);
-                      }}
-                      onEditInBranch={(messageId) => void createBranch(active.id, messageId)}
-                      onBranchRight={() => void createBranch(active.id)}
-                    />
-                  ))
-                )}
-              </div>
-            </div>
-            <form
-              className="px-6 pb-6"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void send();
-              }}
-            >
-              <div
-                className="mx-auto flex max-w-2xl items-end gap-2 rounded-2xl px-3 py-2"
-                style={{ background: 'var(--bs-well)' }}
-              >
-                <textarea
-                  value={draft}
-                  aria-label="Message"
-                  rows={2}
-                  placeholder="Message this thread"
-                  className="max-h-36 min-h-10 flex-1 resize-none bg-transparent outline-none"
-                  style={{ color: 'var(--bs-ink)', fontSize: 'var(--bs-prose-size)', lineHeight: 'var(--bs-prose-leading)' }}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (isImeConfirm(event)) return;
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      event.preventDefault();
-                      void send();
-                    }
-                  }}
-                />
-                {streaming ? (
-                  <button
-                    type="button"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full"
-                    style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
-                    aria-label="Stop"
-                    onClick={() => void stop()}
-                  >
-                    <Square strokeWidth={1.75} size={14} />
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-full disabled:opacity-40"
-                    style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
-                    aria-label="Send"
-                    disabled={draft.trim().length === 0 || busy}
-                  >
-                    <ArrowUp {...icon} />
-                  </button>
-                )}
-              </div>
-            </form>
+            <ChatContent key={boardId + active.id} id={active.id} data={active.data} selected />
           </>
-        ) : active && note ? (
+        ) : active && active.data.kind === 'note' ? (
           <>
             <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
               <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
@@ -505,7 +346,7 @@ export function LinearView() {
             </header>
             <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
               <article className="bs-prose mx-auto max-w-2xl">
-                {note.markdown.trim().length > 0 ? <SafeMarkdown text={note.markdown} /> : <p style={{ color: 'var(--bs-muted)' }}>This note is empty.</p>}
+                {active.data.markdown.trim().length > 0 ? <SafeMarkdown text={active.data.markdown} /> : <p style={{ color: 'var(--bs-muted)' }}>This note is empty.</p>}
               </article>
             </div>
           </>
@@ -537,9 +378,198 @@ export function LinearView() {
               </article>
             </div>
           </>
+        ) : active && active.data.kind === 'document' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.data.meta.extension ?? active.data.meta.mime ?? 'Document'}</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <article className="bs-prose mx-auto flex max-w-2xl flex-col gap-3">
+                <p style={{ color: 'var(--bs-secondary)', fontSize: 13 }}>{active.data.meta.displayName}</p>
+                {active.data.spreadsheet ? (
+                  <table style={{ fontSize: 13 }}>
+                    <thead>
+                      <tr>
+                        {active.data.spreadsheet.headers.map((header) => (
+                          <th key={header} className="px-2 py-1 text-left" style={{ borderBottom: '1px solid var(--bs-border)' }}>{header}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {active.data.spreadsheet.rows.slice(0, 6).map((row, index) => (
+                        <tr key={index}>
+                          {row.map((cell, cellIndex) => (
+                            <td key={cellIndex} className="px-2 py-1" style={{ borderBottom: '1px solid var(--bs-border)' }}>{cell}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+                {active.data.text?.trim() ? <SafeMarkdown text={active.data.text} /> : null}
+                {!active.data.spreadsheet && !active.data.text?.trim() ? (
+                  <p style={{ color: 'var(--bs-muted)' }}>No preview available. Open the file from the canvas.</p>
+                ) : null}
+              </article>
+            </div>
+          </>
+        ) : active && active.data.kind === 'image' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              {active.data.generation ? (
+                <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.data.generation.status}</span>
+              ) : null}
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <div className="mx-auto flex max-w-2xl flex-col gap-3">
+                {imageSrc(boardId, active.data.storageName) ? (
+                  <img src={imageSrc(boardId, active.data.storageName)} alt={active.data.alt ?? ''} className="w-full rounded-2xl" />
+                ) : (
+                  <p style={{ color: 'var(--bs-muted)' }}>No image yet. Generate or upload one from the canvas.</p>
+                )}
+                {active.data.generation ? (
+                  <p style={{ color: 'var(--bs-secondary)', fontSize: 13 }}>{active.data.generation.prompt}</p>
+                ) : null}
+              </div>
+            </div>
+          </>
+        ) : active && active.data.kind === 'webpage' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Web page</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <article className="bs-prose mx-auto flex max-w-2xl flex-col gap-3">
+                <a
+                  href={(active.data as Extract<NodeData, { kind: 'webpage' }>).url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ fontSize: 13 }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    const href = (active.data as Extract<NodeData, { kind: 'webpage' }>).url;
+                    openExternal(href);
+                  }}
+                >
+                  {(active.data as Extract<NodeData, { kind: 'webpage' }>).url}
+                </a>
+                {active.data.excerpt ? <p style={{ color: 'var(--bs-secondary)', fontSize: 13 }}>{active.data.excerpt}</p> : null}
+                {active.data.markdown?.trim() ? <SafeMarkdown text={active.data.markdown} /> : null}
+                {!active.data.excerpt && !active.data.markdown?.trim() ? (
+                  <p style={{ color: 'var(--bs-muted)' }}>Fetch the page from the canvas to read it here.</p>
+                ) : null}
+              </article>
+            </div>
+          </>
+        ) : active && active.data.kind === 'mediaPost' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.data.platform}</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <article className="bs-prose mx-auto flex max-w-2xl flex-col gap-3">
+                <a
+                  href={(active.data as Extract<NodeData, { kind: 'mediaPost' }>).url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ fontSize: 13 }}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    const href = (active.data as Extract<NodeData, { kind: 'mediaPost' }>).url;
+                    openExternal(href);
+                  }}
+                >
+                  {(active.data as Extract<NodeData, { kind: 'mediaPost' }>).url}
+                </a>
+                {imageSrc(boardId, active.data.thumbnailStorageName) ? (
+                  <img src={imageSrc(boardId, active.data.thumbnailStorageName)} alt="" className="w-full rounded-2xl" />
+                ) : null}
+                {active.data.transcript?.trim() ? <SafeMarkdown text={active.data.transcript} /> : (
+                  <p style={{ color: 'var(--bs-muted)' }}>
+                    {active.data.transcriptStatus === 'failed' ? active.data.transcriptError ?? 'Transcript failed.' : 'No transcript yet.'}
+                  </p>
+                )}
+              </article>
+            </div>
+          </>
+        ) : active && active.data.kind === 'sketch' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.data.strokes.length} strokes</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <div className="mx-auto flex max-w-2xl flex-col gap-3">
+                {imageSrc(boardId, active.data.storageName) ? (
+                  <img src={imageSrc(boardId, active.data.storageName)} alt="Sketch" className="w-full rounded-2xl" />
+                ) : (
+                  <p style={{ color: 'var(--bs-muted)' }}>Draw on the canvas to see the sketch here.</p>
+                )}
+              </div>
+            </div>
+          </>
+        ) : active && active.data.kind === 'group' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Group</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <div className="mx-auto flex max-w-2xl flex-col gap-2">
+                {(document?.nodes ?? [])
+                  .filter((node) => node.parentId === active.id)
+                  .map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      className="rounded-xl px-3 py-2 text-left"
+                      style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 13 }}
+                      onClick={() => choose(node.id)}
+                    >
+                      {canvasNodeLabel(node)}
+                    </button>
+                  ))}
+                {(document?.nodes ?? []).filter((node) => node.parentId === active.id).length === 0 ? (
+                  <p style={{ color: 'var(--bs-muted)' }}>Empty group.</p>
+                ) : null}
+              </div>
+            </div>
+          </>
+        ) : active && active.data.kind === 'deck' ? (
+          <>
+            <header className="flex items-center justify-between px-6 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
+              <h1 className="truncate text-sm font-medium">{canvasNodeLabel(active)}</h1>
+              <span style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{active.data.memberOrder.length} cards</span>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+              <div className="mx-auto flex max-w-2xl flex-col gap-2">
+                {active.data.memberOrder.map((memberId, index) => {
+                  const member = (document?.nodes ?? []).find((node) => node.id === memberId);
+                  return (
+                    <button
+                      key={memberId}
+                      type="button"
+                      className="rounded-xl px-3 py-2 text-left"
+                      style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', fontSize: 13 }}
+                      onClick={() => choose(memberId)}
+                    >
+                      {index + 1}. {member ? canvasNodeLabel(member) : 'Missing card'}
+                    </button>
+                  );
+                })}
+                {active.data.memberOrder.length === 0 ? (
+                  <p style={{ color: 'var(--bs-muted)' }}>Empty deck.</p>
+                ) : null}
+              </div>
+            </div>
+          </>
         ) : (
           <div className="flex flex-1 items-center justify-center" style={{ color: 'var(--bs-muted)' }}>
-            Select a chat, note, or page.
+            Select a node to read it here.
           </div>
         )}
       </section>

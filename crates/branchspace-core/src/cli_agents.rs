@@ -15,7 +15,11 @@ use tokio::sync::{mpsc, watch, Notify};
 
 use crate::approvals::ApprovalRegistry;
 use crate::error::CoreError;
-use crate::models::{ApprovalDecision, CliAgentKind, CliAgentStatus, McpTransport, StreamEvent};
+use crate::models::{
+    ApprovalDecision, ClaudeCodeOptions, ClaudePermissionMode, CliAgentKind, CliAgentStatus,
+    CodexApprovalPolicy, CodexOptions, CodexSandboxMode, McpTransport, StreamEvent,
+    MAX_CLAUDE_MAX_TURNS, MIN_CLAUDE_MAX_TURNS,
+};
 
 const MODEL_PATTERN: &str = r"^[A-Za-z0-9._:/-]+$";
 
@@ -445,9 +449,18 @@ pub fn claude_command_args(
     mcp_config: &Path,
     model_id: Option<&str>,
 ) -> Result<Vec<String>, CoreError> {
+    claude_command_args_with_options(mcp_config, model_id, &ClaudeCodeOptions::default())
+}
+
+pub fn claude_command_args_with_options(
+    mcp_config: &Path,
+    model_id: Option<&str>,
+    options: &ClaudeCodeOptions,
+) -> Result<Vec<String>, CoreError> {
     if let Some(model_id) = model_id {
         validate_model_id(model_id)?;
     }
+    validate_claude_max_turns(options.max_turns)?;
     let mut args = vec![
         "-p".to_owned(),
         "--input-format".to_owned(),
@@ -461,7 +474,9 @@ pub fn claude_command_args(
         "--permission-prompt-tool".to_owned(),
         "mcp__branchspace_board__approval_prompt".to_owned(),
         "--permission-mode".to_owned(),
-        "default".to_owned(),
+        claude_permission_mode_arg(options.permission_mode).to_owned(),
+        "--max-turns".to_owned(),
+        options.max_turns.to_string(),
         "--setting-sources".to_owned(),
         String::new(),
     ];
@@ -478,17 +493,47 @@ pub fn claude_command_args(
     Ok(args)
 }
 
+fn validate_claude_max_turns(max_turns: u32) -> Result<(), CoreError> {
+    if (MIN_CLAUDE_MAX_TURNS..=MAX_CLAUDE_MAX_TURNS).contains(&max_turns) {
+        Ok(())
+    } else {
+        Err(CoreError::ProcessError)
+    }
+}
+
+fn claude_permission_mode_arg(mode: ClaudePermissionMode) -> &'static str {
+    match mode {
+        ClaudePermissionMode::Default => "default",
+        ClaudePermissionMode::AcceptEdits => "acceptEdits",
+        ClaudePermissionMode::Plan => "plan",
+    }
+}
+
 pub fn codex_command_args(mcp_url: &str) -> Vec<String> {
     codex_command_args_with(mcp_url, &[])
 }
 
 pub fn codex_command_args_with(mcp_url: &str, servers: &[PreparedMcpServer]) -> Vec<String> {
+    codex_command_args_with_options(mcp_url, servers, &CodexOptions::default())
+}
+
+pub fn codex_command_args_with_options(
+    mcp_url: &str,
+    servers: &[PreparedMcpServer],
+    options: &CodexOptions,
+) -> Vec<String> {
     let mut args = vec![
         "app-server".to_owned(),
         "-c".to_owned(),
-        "approval_policy=\"on-request\"".to_owned(),
+        format!(
+            "approval_policy=\"{}\"",
+            codex_approval_policy_arg(options.approval_policy)
+        ),
         "-c".to_owned(),
-        "sandbox_mode=\"workspace-write\"".to_owned(),
+        format!(
+            "sandbox_mode=\"{}\"",
+            codex_sandbox_mode_arg(options.sandbox_mode)
+        ),
         "-c".to_owned(),
         "mcp_servers.branchspace_board.tool_timeout_sec=900".to_owned(),
         "-c".to_owned(),
@@ -503,15 +548,38 @@ pub fn codex_command_args_with(mcp_url: &str, servers: &[PreparedMcpServer]) -> 
 }
 
 pub fn codex_thread_start_params(workspace_dir: Option<&Path>) -> Value {
+    codex_thread_start_params_with_options(workspace_dir, &CodexOptions::default())
+}
+
+pub fn codex_thread_start_params_with_options(
+    workspace_dir: Option<&Path>,
+    options: &CodexOptions,
+) -> Value {
     let mut params = json!({
-        "approvalPolicy": "on-request",
-        "sandbox": "workspace-write",
+        "approvalPolicy": codex_approval_policy_arg(options.approval_policy),
+        "sandbox": codex_sandbox_mode_arg(options.sandbox_mode),
         "approvalsReviewer": "user",
     });
     if let Some(dir) = workspace_dir {
         params["cwd"] = json!(dir.display().to_string());
     }
     params
+}
+
+fn codex_approval_policy_arg(policy: CodexApprovalPolicy) -> &'static str {
+    match policy {
+        CodexApprovalPolicy::OnRequest => "on-request",
+        CodexApprovalPolicy::Untrusted => "untrusted",
+        CodexApprovalPolicy::Never => "never",
+    }
+}
+
+fn codex_sandbox_mode_arg(mode: CodexSandboxMode) -> &'static str {
+    match mode {
+        CodexSandboxMode::WorkspaceWrite => "workspace-write",
+        CodexSandboxMode::ReadOnly => "read-only",
+        CodexSandboxMode::DangerFullAccess => "danger-full-access",
+    }
 }
 
 fn mcp_id_ok(id: &str) -> bool {
@@ -654,10 +722,18 @@ pub fn mcp_process_env(servers: &[PreparedMcpServer]) -> Vec<(String, String)> {
 }
 
 pub async fn run_claude_code(run: CliRun) -> Result<(), CoreError> {
+    run_claude_code_with_options(run, ClaudeCodeOptions::default()).await
+}
+
+pub async fn run_claude_code_with_options(
+    run: CliRun,
+    options: ClaudeCodeOptions,
+) -> Result<(), CoreError> {
     if let Some(model_id) = run.model_id.as_deref() {
         validate_model_id(model_id)?;
     }
-    let binary = resolve_binary(run.binary.as_deref(), "claude")?;
+    let binary =
+        resolve_agent_binary(run.binary.as_deref(), options.cli_path.as_deref(), "claude")?;
     let config_dir = run
         .mcp_config_dir
         .clone()
@@ -669,7 +745,7 @@ pub async fn run_claude_code(run: CliRun) -> Result<(), CoreError> {
         &run.extra_mcp,
     )?;
     let _cleanup = RemoveFile(config_path.clone());
-    let args = claude_command_args(&config_path, run.model_id.as_deref())?;
+    let args = claude_command_args_with_options(&config_path, run.model_id.as_deref(), &options)?;
     let mut env = build_sanitized_env(&[("MCP_TOOL_TIMEOUT", "900000")]);
     env.retain(|(key, _)| key != "MCP_TOOL_TIMEOUT");
     env.push(("MCP_TOOL_TIMEOUT".to_owned(), "900000".to_owned()));
@@ -707,12 +783,19 @@ pub async fn run_claude_code(run: CliRun) -> Result<(), CoreError> {
     read_result
 }
 
-pub async fn run_codex_app_server(mut run: CliRun) -> Result<(), CoreError> {
+pub async fn run_codex_app_server(run: CliRun) -> Result<(), CoreError> {
+    run_codex_app_server_with_options(run, CodexOptions::default()).await
+}
+
+pub async fn run_codex_app_server_with_options(
+    mut run: CliRun,
+    options: CodexOptions,
+) -> Result<(), CoreError> {
     if let Some(model_id) = run.model_id.as_deref() {
         validate_model_id(model_id)?;
     }
-    let binary = resolve_binary(run.binary.as_deref(), "codex")?;
-    let args = codex_command_args_with(&run.board_mcp_url, &run.extra_mcp);
+    let binary = resolve_agent_binary(run.binary.as_deref(), options.cli_path.as_deref(), "codex")?;
+    let args = codex_command_args_with_options(&run.board_mcp_url, &run.extra_mcp, &options);
     if args
         .iter()
         .any(|arg| arg.contains("dangerously-skip-permissions"))
@@ -740,7 +823,7 @@ pub async fn run_codex_app_server(mut run: CliRun) -> Result<(), CoreError> {
     let stdin = child.stdin.take().ok_or(CoreError::ProcessError)?;
     let stdout = child.stdout.take().ok_or(CoreError::ProcessError)?;
     let reaper = run.reaper.clone();
-    let drive_result = drive_codex(stdin, stdout, &mut run).await;
+    let drive_result = drive_codex(stdin, stdout, &mut run, &options).await;
     let failed = *run.cancel.borrow() || drive_result.is_err();
     finish_child(&mut child, &mut kill, pgid, failed).await;
     disarm_and_untrack(kill, reaper.as_ref(), pgid)?;
@@ -830,6 +913,21 @@ fn resolve_binary(explicit: Option<&Path>, name: &str) -> Result<PathBuf, CoreEr
         };
     }
     resolve_cli_binary(name).ok_or(CoreError::ProcessError)
+}
+
+fn resolve_agent_binary(
+    run_binary: Option<&Path>,
+    option_cli_path: Option<&str>,
+    name: &str,
+) -> Result<PathBuf, CoreError> {
+    let override_path = match option_cli_path {
+        Some(path) if path.trim().is_empty() || path.contains('\0') => {
+            return Err(CoreError::ProcessError);
+        }
+        Some(path) => Some(PathBuf::from(path)),
+        None => None,
+    };
+    resolve_binary(override_path.as_deref().or(run_binary), name)
 }
 
 fn write_mcp_config(
@@ -1091,6 +1189,7 @@ async fn drive_codex(
     mut stdin: ChildStdin,
     stdout: ChildStdout,
     run: &mut CliRun,
+    options: &CodexOptions,
 ) -> Result<(), CoreError> {
     let mut reader = BufReader::new(stdout);
     write_rpc(
@@ -1105,7 +1204,7 @@ async fn drive_codex(
         &mut stdin,
         2,
         "thread/start",
-        codex_thread_start_params(run.workspace_dir.as_deref()),
+        codex_thread_start_params_with_options(run.workspace_dir.as_deref(), options),
     )
     .await?;
     let started = read_until_response(&mut reader, &mut stdin, 2, run).await?;
@@ -1710,6 +1809,198 @@ mod tests {
         assert_eq!(params["sandbox"], json!("workspace-write"));
         assert_eq!(params["approvalsReviewer"], json!("user"));
         assert_eq!(params["cwd"], json!("/tmp/branchspace-work"));
+    }
+
+    #[test]
+    fn option_aware_command_args_respect_permission_and_policy_values() {
+        let path = Path::new("/tmp/mcp.json");
+        let claude = ClaudeCodeOptions {
+            permission_mode: ClaudePermissionMode::AcceptEdits,
+            max_turns: 100,
+            cli_path: None,
+        };
+        let args = claude_command_args_with_options(path, None, &claude).expect("claude args");
+        let joined = args.join(" ");
+        assert!(joined.contains("--permission-mode acceptEdits"));
+        assert!(joined.contains("--max-turns 100"));
+        let plan = ClaudeCodeOptions {
+            permission_mode: ClaudePermissionMode::Plan,
+            max_turns: 1,
+            cli_path: None,
+        };
+        let args = claude_command_args_with_options(path, None, &plan).expect("plan args");
+        assert!(args.join(" ").contains("--permission-mode plan"));
+        let too_few = ClaudeCodeOptions {
+            max_turns: 0,
+            ..ClaudeCodeOptions::default()
+        };
+        assert!(claude_command_args_with_options(path, None, &too_few).is_err());
+        let too_many = ClaudeCodeOptions {
+            max_turns: 101,
+            ..ClaudeCodeOptions::default()
+        };
+        assert!(claude_command_args_with_options(path, None, &too_many).is_err());
+
+        let codex = CodexOptions {
+            approval_policy: CodexApprovalPolicy::Untrusted,
+            sandbox_mode: CodexSandboxMode::ReadOnly,
+            cli_path: None,
+        };
+        let args = codex_command_args_with_options("http://127.0.0.1:9/mcp/board", &[], &codex);
+        let joined = args.join(" ");
+        assert!(joined.contains("approval_policy=\"untrusted\""));
+        assert!(joined.contains("sandbox_mode=\"read-only\""));
+        let params = codex_thread_start_params_with_options(None, &codex);
+        assert_eq!(params["approvalPolicy"], json!("untrusted"));
+        assert_eq!(params["sandbox"], json!("read-only"));
+        let full = CodexOptions {
+            approval_policy: CodexApprovalPolicy::Never,
+            sandbox_mode: CodexSandboxMode::DangerFullAccess,
+            cli_path: None,
+        };
+        let joined =
+            codex_command_args_with_options("http://127.0.0.1:9/mcp/board", &[], &full).join(" ");
+        assert!(joined.contains("approval_policy=\"never\""));
+        assert!(joined.contains("sandbox_mode=\"danger-full-access\""));
+        let params = codex_thread_start_params_with_options(None, &full);
+        assert_eq!(params["approvalPolicy"], json!("never"));
+        assert_eq!(params["sandbox"], json!("danger-full-access"));
+    }
+
+    #[test]
+    fn option_cli_path_is_validated_and_takes_precedence() {
+        let binary =
+            std::env::temp_dir().join(format!("branchspace-cli-path-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&binary, b"#!/bin/sh\n").expect("fake binary");
+        let fallback = std::env::temp_dir().join("branchspace-missing-fallback");
+        let resolved = resolve_agent_binary(
+            Some(fallback.as_path()),
+            Some(binary.to_string_lossy().as_ref()),
+            "claude",
+        )
+        .expect("option binary");
+        assert_eq!(resolved, binary);
+        assert!(resolve_agent_binary(Some(fallback.as_path()), Some("   "), "claude").is_err());
+        assert!(resolve_agent_binary(Some(fallback.as_path()), Some("\0bad"), "claude").is_err());
+        let missing =
+            std::env::temp_dir().join(format!("branchspace-missing-cli-{}", uuid::Uuid::new_v4()));
+        assert!(
+            resolve_agent_binary(None, Some(missing.to_string_lossy().as_ref()), "claude").is_err()
+        );
+        let _ = std::fs::remove_file(binary);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn option_aware_run_uses_configured_cli_path_and_args() {
+        let captured =
+            std::env::temp_dir().join(format!("branchspace-claude-args-{}", uuid::Uuid::new_v4()));
+        let binary = script(&format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" > '{}'\n",
+            captured.display()
+        ));
+        let dir =
+            std::env::temp_dir().join(format!("branchspace-claude-opts-{}", uuid::Uuid::new_v4()));
+        let (keep, cancel, notify) = control();
+        let (tx, _rx) = mpsc::channel(4);
+        run_claude_code_with_options(
+            CliRun {
+                prompt: "Hi".into(),
+                model_id: None,
+                board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+                board_mcp_token: "token".into(),
+                turn_id: "turn-options".into(),
+                events: tx,
+                cancel,
+                cancel_notify: notify,
+                binary: None,
+                approvals: Arc::new(ApprovalRegistry::new()),
+                mcp_config_dir: Some(dir.clone()),
+                workspace_dir: None,
+                reaper: None,
+                board_id: None,
+                node_id: None,
+                extra_mcp: Vec::new(),
+            },
+            ClaudeCodeOptions {
+                permission_mode: ClaudePermissionMode::Plan,
+                max_turns: 3,
+                cli_path: Some(binary.to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        .expect("claude options run");
+        drop(keep);
+        let args = std::fs::read_to_string(&captured).expect("captured args");
+        assert!(args.contains("--permission-mode plan"));
+        assert!(args.contains("--max-turns 3"));
+        let _ = std::fs::remove_file(captured);
+        let _ = std::fs::remove_file(binary);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn option_aware_codex_run_sends_thread_start_options() {
+        let captured =
+            std::env::temp_dir().join(format!("branchspace-codex-thread-{}", uuid::Uuid::new_v4()));
+        let binary = script(&format!(
+            r#"#!/bin/bash
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}"
+      ;;
+    thread/start)
+      printf '%s\n' "$line" > '{}'
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"threadId\":\"thr_opts\"}}}}"
+      ;;
+    turn/start)
+      printf '%s\n' "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"status\":\"started\"}}}}"
+      printf '%s\n' '{{"jsonrpc":"2.0","method":"turn/completed","params":{{"finishReason":"stop"}}}}'
+      ;;
+  esac
+done
+"#,
+            captured.display()
+        ));
+        let (keep, cancel, notify) = control();
+        let (tx, _rx) = mpsc::channel(4);
+        run_codex_app_server_with_options(
+            CliRun {
+                prompt: "Hi".into(),
+                model_id: None,
+                board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+                board_mcp_token: "token".into(),
+                turn_id: "turn-codex-options".into(),
+                events: tx,
+                cancel,
+                cancel_notify: notify,
+                binary: None,
+                approvals: Arc::new(ApprovalRegistry::new()),
+                mcp_config_dir: None,
+                workspace_dir: Some(std::env::temp_dir()),
+                reaper: None,
+                board_id: Some("board-1".into()),
+                node_id: Some("node-1".into()),
+                extra_mcp: Vec::new(),
+            },
+            CodexOptions {
+                approval_policy: CodexApprovalPolicy::Never,
+                sandbox_mode: CodexSandboxMode::DangerFullAccess,
+                cli_path: Some(binary.to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        .expect("codex options run");
+        drop(keep);
+        let thread_start = std::fs::read_to_string(&captured).expect("thread start");
+        assert!(thread_start.contains("\"approvalPolicy\":\"never\""));
+        assert!(thread_start.contains("\"sandbox\":\"danger-full-access\""));
+        let _ = std::fs::remove_file(captured);
+        let _ = std::fs::remove_file(binary);
     }
 
     #[cfg(unix)]

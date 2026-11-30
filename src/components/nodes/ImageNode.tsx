@@ -1,12 +1,17 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Upload } from 'lucide-react';
 import { type Node, type NodeProps } from '@xyflow/react';
-import type { ModelConfig } from '../../lib/bindings';
-import { api } from '../../lib/api';
+import type { AppConfig, ModelConfig } from '../../lib/bindings';
+import { api, type ModelGroup } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
 import { useSettingsStore } from '../../store/settings-store';
+import {
+  imageModelOptions as sharedImageModelOptions,
+  isImageCapableModel,
+  type ImageModelOption,
+} from '../chat/FlushComposer';
 import { NodeShell, readKind } from './NodeShell';
 
 const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] as const;
@@ -25,6 +30,67 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
   const uploadLockRef = useRef(false);
   const generateLockRef = useRef(false);
   const [uploading, setUploading] = useState(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+  const revokeTimersRef = useRef<Map<string, number>>(new Map());
+  const downloadControllersRef = useRef<Set<AbortController>>(new Set());
+  const modelGroups = useSettingsStore((state) => state.modelGroups);
+  const settingsConfig = useSettingsStore((state) => state.config);
+  const modelOptions = useMemo(
+    () => resolveImageModelOptions(modelGroups, settingsConfig),
+    [modelGroups, settingsConfig],
+  );
+  const [modelKey, setModelKey] = useState(() => initialModelKey(data, modelOptions));
+  const persistedPrompt = data?.generation?.prompt ?? '';
+  const persistedRatio = data?.generation?.aspectRatio ?? '1:1';
+  const persistedProviderId = data?.generation?.providerId ?? '';
+  const persistedModelId = data?.generation?.modelId ?? '';
+
+  useEffect(() => {
+    setPrompt(persistedPrompt);
+    setRatio(persistedRatio);
+  }, [persistedPrompt, persistedRatio]);
+
+  useEffect(() => {
+    if (!persistedProviderId || !persistedModelId) return;
+    const key = `${persistedProviderId}::${persistedModelId}`;
+    if (modelOptions.some((option) => modelKeyOf(option) === key)) setModelKey(key);
+  }, [persistedProviderId, persistedModelId, modelOptions]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+      for (const controller of downloadControllersRef.current) {
+        try {
+          controller.abort();
+        } catch {
+          // Already settled.
+        }
+      }
+      downloadControllersRef.current.clear();
+      for (const timer of revokeTimersRef.current.values()) window.clearTimeout(timer);
+      revokeTimersRef.current.clear();
+      for (const objectUrl of objectUrlsRef.current) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Already revoked.
+        }
+      }
+      objectUrlsRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (modelOptions.length === 0) return;
+    const current = modelOptions[0];
+    if (current && !modelOptions.some((option) => modelKeyOf(option) === modelKey)) {
+      setModelKey(modelKeyOf(current));
+    }
+  }, [modelOptions, modelKey]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -39,27 +105,46 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
 
   const remote = safeAssetUrl(boardId, data.storageName);
 
+  function selectedModel(): ModelConfig {
+    const found = modelOptions.find((option) => modelKeyOf(option) === modelKey);
+    const fallback = found ?? modelOptions[0] ?? { providerId: 'fal', modelId: 'fal-ai/flux/dev', displayName: 'FLUX.1 dev' };
+    return { providerId: fallback.providerId, modelId: fallback.modelId, displayName: fallback.displayName };
+  }
+
   async function generate() {
     if (generateLockRef.current || busy) return;
     const board = useBoardStore.getState().document;
     const text = prompt.trim();
     if (!board || !text || !data) return;
+    const requestBoardId = board.id;
+    const model = selectedModel();
+    const generation = generationRef.current + 1;
+    generationRef.current = generation;
     generateLockRef.current = true;
-    const model = imageModel();
     setBusy(true);
     setNotice('');
+    const stale = (): boolean =>
+      generationRef.current !== generation ||
+      !mountedRef.current ||
+      useBoardStore.getState().document?.id !== requestBoardId;
     try {
-      await updateNodeData(id, {
-        ...data,
-        alt: text,
-        generation: {
-          prompt: text,
-          aspectRatio: ratio,
-          status: 'running',
-          providerId: model.providerId,
-          modelId: model.modelId,
-        },
-      });
+      try {
+        await updateNodeData(id, {
+          ...data,
+          alt: text,
+          generation: {
+            prompt: text,
+            aspectRatio: ratio,
+            status: 'running',
+            providerId: model.providerId,
+            modelId: model.modelId,
+          },
+        });
+      } catch (error) {
+        if (!stale()) setNotice(error instanceof Error ? error.message : 'Could not start generation');
+        return;
+      }
+      if (stale()) return;
       const revision = useBoardStore.getState().document?.revision ?? board.revision;
       let storageName = data.storageName;
       let failed = '';
@@ -74,42 +159,177 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       } catch (error) {
         failed = error instanceof Error ? error.message : 'Image generation failed';
       }
+      if (stale()) return;
+      if (api.isTauriRuntime()) {
+        try {
+          const reloaded = await api.boardLoad(requestBoardId);
+          if (stale() || reloaded.id !== requestBoardId) return;
+          useBoardStore.getState().adoptReloadedBoard(reloaded);
+        } catch {
+          // Keep the local document; the completion save below still applies.
+        }
+      }
+      if (stale()) return;
       const latest = readKind(
         useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
         'image',
       );
-      await updateNodeData(id, {
-        ...(latest ?? data),
-        alt: text,
-        ...(storageName ? { storageName } : {}),
-        generation: {
-          prompt: text,
-          aspectRatio: ratio,
-          status: failed ? 'failed' : 'succeeded',
-          providerId: model.providerId,
-          modelId: model.modelId,
+      try {
+        await updateNodeData(id, {
+          ...(latest ?? data),
+          alt: text,
           ...(storageName ? { storageName } : {}),
-        },
-      });
-      setNotice(failed);
+          generation: {
+            prompt: text,
+            aspectRatio: ratio,
+            status: failed ? 'failed' : 'succeeded',
+            providerId: model.providerId,
+            modelId: model.modelId,
+            ...(storageName ? { storageName } : {}),
+          },
+        });
+      } catch (error) {
+        failed = error instanceof Error ? error.message : 'Could not save the image';
+        try {
+          const latestFailed = readKind(
+            useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
+            'image',
+          );
+          if (!stale()) {
+            await updateNodeData(id, {
+              ...(latestFailed ?? latest ?? data),
+              alt: text,
+              ...(storageName ? { storageName } : {}),
+              generation: {
+                prompt: text,
+                aspectRatio: ratio,
+                status: 'failed',
+                providerId: model.providerId,
+                modelId: model.modelId,
+                ...(storageName ? { storageName } : {}),
+              },
+            });
+          }
+        } catch {
+          // Best effort only; the notice below still reports the failure.
+        }
+      }
+      if (!stale()) setNotice(failed);
     } finally {
+      if (generationRef.current === generation) generateLockRef.current = false;
+      if (!stale()) setBusy(false);
+    }
+  }
+
+  async function cancel() {
+    generationRef.current += 1;
+    generateLockRef.current = false;
+    const requestBoardId = useBoardStore.getState().document?.id ?? '';
+    if (mountedRef.current) {
       setBusy(false);
-      generateLockRef.current = false;
+      setNotice('Cancelled');
+    }
+    try {
+      const latest = readKind(
+        useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
+        'image',
+      );
+      if (latest?.generation?.status === 'running') {
+        if (requestBoardId && useBoardStore.getState().document?.id !== requestBoardId) return;
+        await updateNodeData(id, {
+          ...latest,
+          generation: { ...latest.generation, status: 'failed' },
+        });
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setNotice(error instanceof Error ? error.message : 'Could not cancel generation');
+      }
     }
   }
 
   async function onFile(file: File) {
     const board = useBoardStore.getState().document;
     if (!board || !data) return;
+    const requestBoardId = board.id;
     if (!api.isTauriRuntime() && file.size > 2 * 1024 * 1024) {
       setNotice('Images over 2 MB require the desktop app');
       return;
     }
     try {
       const dataUrl = await readDataUrl(file);
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       await updateNodeData(id, { ...data, alt: file.name, storageName: dataUrl });
     } catch (error) {
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       setNotice(error instanceof Error ? error.message : 'Could not upload the image');
+    }
+  }
+
+  async function download() {
+    const board = useBoardStore.getState().document;
+    const requestBoardId = board?.id ?? '';
+    if (!remote || !data || !board) return;
+    const controller = new AbortController();
+    downloadControllersRef.current.add(controller);
+    try {
+      await downloadImage(remote, data.alt?.trim() || 'image', {
+        signal: controller.signal,
+        trackUrl: trackObjectUrl,
+      });
+    } catch (error) {
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setNotice(error instanceof Error ? error.message : 'Could not download the image');
+    } finally {
+      downloadControllersRef.current.delete(controller);
+    }
+  }
+
+  function trackObjectUrl(objectUrl: string): void {
+    objectUrlsRef.current.add(objectUrl);
+    while (objectUrlsRef.current.size > 32) {
+      const oldest = objectUrlsRef.current.values().next().value as string | undefined;
+      if (!oldest || oldest === objectUrl) break;
+      objectUrlsRef.current.delete(oldest);
+      const pending = revokeTimersRef.current.get(oldest);
+      if (pending !== undefined) {
+        window.clearTimeout(pending);
+        revokeTimersRef.current.delete(oldest);
+      }
+      try {
+        URL.revokeObjectURL(oldest);
+      } catch {
+        // Already revoked.
+      }
+    }
+    const existing = revokeTimersRef.current.get(objectUrl);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      revokeTimersRef.current.delete(objectUrl);
+      if (!objectUrlsRef.current.delete(objectUrl)) return;
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Already revoked.
+      }
+    }, 60000);
+    revokeTimersRef.current.set(objectUrl, timer);
+  }
+
+  async function reveal() {
+    if (!data) return;
+    const board = useBoardStore.getState().document;
+    if (!board) {
+      setNotice('No board is open');
+      return;
+    }
+    const requestBoardId = board.id;
+    try {
+      await api.revealNodeFile(board.id, id);
+    } catch (error) {
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
+      setNotice(error instanceof Error ? error.message : 'Could not reveal the image');
     }
   }
 
@@ -117,26 +337,31 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     if (uploadLockRef.current || uploading) return;
     uploadLockRef.current = true;
     setUploading(true);
+    const requestBoardId = useBoardStore.getState().document?.id ?? '';
     try {
       if (api.isTauriRuntime()) {
         const grants = await api.pickFiles();
+        if (!mountedRef.current) return;
         const board = useBoardStore.getState().document;
-        if (!board || grants.length === 0) return;
+        if (!board || board.id !== requestBoardId || grants.length === 0) return;
         const saved = await api.importNodeFiles(
           board.id,
           id,
           grants.map((grant) => grant.grant),
           board.revision,
         );
+        if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
+        if (saved.id !== requestBoardId) return;
         useBoardStore.getState().adoptReloadedBoard(saved);
       } else {
         fileRef.current?.click();
       }
     } catch (error) {
+      if (!mountedRef.current) return;
       setNotice(error instanceof Error ? error.message : 'Could not upload the image');
     } finally {
       uploadLockRef.current = false;
-      setUploading(false);
+      if (mountedRef.current) setUploading(false);
     }
   }
 
@@ -147,8 +372,19 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       title={data.alt?.trim() || 'Image'}
       frameless={Boolean(remote)}
       streaming={data.generation?.status === 'running' || busy}
+      bottomHandle
       minWidth={240}
       minHeight={220}
+      menuItems={[
+        {
+          label: 'Download image',
+          disabled: !remote,
+          onClick: () => {
+            void download();
+          },
+        },
+        { label: 'Reveal in folder', onClick: () => void reveal() },
+      ]}
       onTitleChange={(title) => void updateNodeData(id, { ...data, alt: title })}
     >
       <button
@@ -216,15 +452,50 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
           ))}
         </div>
         <div className="nodrag nopan flex items-center gap-1">
-          <button
-            type="button"
-            className="bs-btn-primary nodrag nopan rounded-lg px-2 py-1"
-            style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
-            disabled={busy || prompt.trim().length === 0}
-            onClick={() => void generate()}
+          <select
+            value={modelKey}
+            aria-label="Image model"
+            title={selectedModel().displayName ?? selectedModel().modelId}
+            className="nodrag nopan nowheel min-w-0 max-w-28 flex-1 truncate rounded-lg px-1 py-1 outline-none"
+            style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)', fontSize: 11 }}
+            onChange={(event) => setModelKey(event.target.value)}
           >
-            Generate
-          </button>
+            {modelOptions.map((option) => (
+              <option key={modelKeyOf(option)} value={modelKeyOf(option)}>
+                {option.displayName}
+              </option>
+            ))}
+          </select>
+          {busy ? (
+            <button
+              type="button"
+              className="bs-btn-subtle nodrag nopan rounded-lg px-2 py-1"
+              style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
+              onClick={() => void cancel()}
+            >
+              Cancel
+            </button>
+          ) : data.generation?.status === 'failed' ? (
+            <button
+              type="button"
+              className="bs-btn-primary nodrag nopan rounded-lg px-2 py-1"
+              style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
+              disabled={prompt.trim().length === 0}
+              onClick={() => void generate()}
+            >
+              Retry
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="bs-btn-primary nodrag nopan rounded-lg px-2 py-1"
+              style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
+              disabled={busy || prompt.trim().length === 0}
+              onClick={() => void generate()}
+            >
+              Generate
+            </button>
+          )}
           <button
             type="button"
             className="bs-btn-subtle nodrag nopan inline-flex items-center gap-1 rounded-lg px-2 py-1"
@@ -261,11 +532,19 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => void downloadImage(remote, data.alt?.trim() || 'image', id)}
+                    onClick={() => void download()}
                     className="bs-btn-subtle rounded-lg px-3 py-1"
                     style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
                   >
                     Download
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void reveal()}
+                    className="bs-btn-subtle rounded-lg px-3 py-1"
+                    style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
+                  >
+                    Reveal
                   </button>
                   <button type="button" className="bs-btn-subtle rounded-lg px-3 py-1" style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }} onClick={() => setLightbox(false)}>
                     Close
@@ -280,11 +559,72 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
   );
 }
 
-function imageModel(): ModelConfig {
-  const { modelGroups, config } = useSettingsStore.getState();
-  const fal = modelGroups.find((group) => group.kind === 'fal')?.models[0];
-  if (fal) return { providerId: fal.providerId, modelId: fal.modelId, displayName: fal.displayName };
-  return config.defaultChatModel ?? { providerId: 'fal', modelId: 'fal-ai/flux/dev', displayName: 'FLUX.1 dev' };
+const KNOWN_IMAGE_MODELS: ImageModelOption[] = [
+  { providerId: 'fal', modelId: 'fal-ai/flux/dev', displayName: 'FLUX.1 dev', kind: 'fal', groupLabel: 'Fal' },
+  { providerId: 'fal', modelId: 'fal-ai/flux/schnell', displayName: 'FLUX.1 schnell', kind: 'fal', groupLabel: 'Fal' },
+  { providerId: 'openai', modelId: 'gpt-image-1', displayName: 'GPT Image 1', kind: 'openAi', groupLabel: 'OpenAI' },
+  { providerId: 'google', modelId: 'imagen-3.0-generate-002', displayName: 'Imagen 3', kind: 'google', groupLabel: 'Google' },
+];
+
+function isMediaOnlyModelId(modelId: string): boolean {
+  return /video|audio|music|speech|tts|transcrib|whisper/i.test(modelId);
+}
+
+function isImageModelId(modelId: string): boolean {
+  return /flux|image|imagen|dall|diffus|schnell|ideogram|recraft/i.test(modelId);
+}
+
+function modelKeyOf(option: { providerId: string; modelId: string }): string {
+  return `${option.providerId}::${option.modelId}`;
+}
+
+function resolveImageModelOptions(groups: ModelGroup[], config: AppConfig): ImageModelOption[] {
+  const enabled = new Set(config.providers.filter((provider) => provider.enabled).map((provider) => provider.id));
+  const seen = new Set<string>();
+  const options: ImageModelOption[] = [];
+  const push = (option: ImageModelOption): void => {
+    const key = modelKeyOf(option);
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push(option);
+  };
+  for (const option of sharedImageModelOptions(groups, config)) {
+    if (isMediaOnlyModelId(option.modelId)) continue;
+    push(option);
+  }
+  for (const known of KNOWN_IMAGE_MODELS) {
+    if (!enabled.has(known.providerId)) continue;
+    push(known);
+  }
+  for (const fallback of [config.defaultChatModel, config.defaultTitleModel, config.defaultOrchestratorModel]) {
+    if (!fallback || !isImageModelId(fallback.modelId) || isMediaOnlyModelId(fallback.modelId)) continue;
+    const group = groups.find((item) => item.id === fallback.providerId);
+    if (!group || !isImageCapableModel(group.kind, fallback.modelId)) continue;
+    push({
+      providerId: fallback.providerId,
+      modelId: fallback.modelId,
+      displayName: fallback.displayName ?? fallback.modelId,
+      kind: group.kind,
+      groupLabel: group.label,
+    });
+  }
+  if (options.length === 0) {
+    const first = KNOWN_IMAGE_MODELS[0];
+    if (first) push(first);
+  }
+  return options;
+}
+
+function initialModelKey(
+  data: { generation?: { providerId?: string; modelId?: string } } | null,
+  options: ImageModelOption[],
+): string {
+  const current = data?.generation;
+  if (current?.providerId && current?.modelId) {
+    const key = modelKeyOf({ providerId: current.providerId, modelId: current.modelId });
+    if (options.some((option) => modelKeyOf(option) === key)) return key;
+  }
+  return modelKeyOf(options[0] ?? { providerId: 'fal', modelId: 'fal-ai/flux/dev' });
 }
 
 function safeAssetUrl(boardId: string, storageName?: string): string {
@@ -298,29 +638,30 @@ function safeAssetUrl(boardId: string, storageName?: string): string {
   }
 }
 
-async function downloadImage(url: string, filename: string, nodeId: string): Promise<void> {
+async function downloadImage(
+  url: string,
+  filename: string,
+  options?: { signal?: AbortSignal; trackUrl?: (objectUrl: string) => void },
+): Promise<void> {
   const safeName = filename.replace(/[^\w.-]+/g, '_') || 'image';
-  if (api.isTauriRuntime()) {
-    try {
-      const boardId = useBoardStore.getState().document?.id;
-      if (!boardId) throw new Error('No board is open');
-      await api.revealNodeFile(boardId, nodeId);
-      return;
-    } catch {
-      // Fall through to a browser blob download.
-    }
-  }
+  const anchor = document.createElement('a');
+  anchor.download = safeName;
+  document.body.appendChild(anchor);
   try {
-    const response = await fetch(url);
+    if (url.startsWith('data:')) {
+      anchor.href = url;
+      anchor.click();
+      return;
+    }
+    const response = await fetch(url, options?.signal ? { signal: options.signal } : undefined);
+    if (!response.ok) throw new Error(`Download failed (${response.status})`);
     const blob = await response.blob();
     const objectUrl = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
+    options?.trackUrl?.(objectUrl);
     anchor.href = objectUrl;
-    anchor.download = safeName;
     anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  } catch (error) {
-    console.error('Could not download the image', error);
+  } finally {
+    anchor.remove();
   }
 }
 

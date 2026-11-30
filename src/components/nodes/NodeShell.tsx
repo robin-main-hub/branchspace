@@ -3,9 +3,10 @@ import { Copy, Focus, MoreVertical, Trash2 } from 'lucide-react';
 import { NodeResizer, useViewport } from '@xyflow/react';
 import type { BoardNode, NodeData } from '../../lib/bindings';
 import { HalfMoonHandle } from '../canvas/HalfMoonHandle';
+import { api } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
-import { useModulesStore } from '../../store/modules-store';
+import { reportModuleError, useModulesStore } from '../../store/modules-store';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
@@ -50,9 +51,17 @@ class NodeErrorBoundary extends Component<BoundaryProps, BoundaryState> {
   }
 }
 
+export type NodeMenuItem = {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  title?: string;
+};
+
 export type NodeShellProps = {
   id: string;
   title: string;
+  menuItems?: NodeMenuItem[];
   selected?: boolean;
   streaming?: boolean;
   pendingApproval?: boolean;
@@ -83,6 +92,7 @@ export function NodeShell(props: NodeShellProps) {
 function NodeShellBody({
   id,
   title,
+  menuItems,
   selected = false,
   streaming = false,
   pendingApproval = false,
@@ -330,6 +340,22 @@ function NodeShellBody({
                 >
                   Select
                 </button>
+                {menuEntries(id, menuItems).map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className="bs-btn-subtle nodrag nopan block w-full rounded-lg px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-45"
+                    style={{ color: 'var(--bs-ink)', fontSize: 12 }}
+                    disabled={item.disabled}
+                    title={item.title ?? item.label}
+                    onClick={() => {
+                      setMenu(null);
+                      item.onClick();
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
                 {colorOpen ? (
                   <div
                     className="absolute top-8 right-2 z-30 flex flex-wrap gap-1.5 p-2"
@@ -378,6 +404,96 @@ function HeaderButton({ label, onClick, children }: { label: string; onClick: ()
       {children}
     </button>
   );
+}
+
+function menuEntries(nodeId: string, caller: NodeMenuItem[] | undefined): NodeMenuItem[] {
+  const seen = new Set((caller ?? []).map((item) => item.label));
+  return [...(caller ?? []), ...builtinMenuItems(nodeId).filter((item) => !seen.has(item.label))];
+}
+
+function builtinMenuItems(nodeId: string): NodeMenuItem[] {
+  const state = useBoardStore.getState();
+  const boardId = state.document?.id;
+  const node = state.document?.nodes.find((item) => item.id === nodeId);
+  if (!node) return [];
+  const fail = (error: unknown): void => {
+    reportModuleError(error);
+  };
+  switch (node.data.kind) {
+    case 'chat':
+      return [
+        {
+          label: 'New branch',
+          onClick: () => {
+            void state.createBranch(nodeId).catch(fail);
+          },
+        },
+      ];
+    case 'webpage': {
+      const page = node.data;
+      return [
+        {
+          label: 'Open link',
+          disabled: page.url.trim().length === 0,
+          onClick: () => {
+            void api.openExternalUrl(page.url).catch(fail);
+          },
+        },
+      ];
+    }
+    case 'mediaPost': {
+      const post = node.data;
+      return [
+        {
+          label: 'Open link',
+          disabled: post.url.trim().length === 0,
+          onClick: () => {
+            void api.openExternalUrl(post.url).catch(fail);
+          },
+        },
+      ];
+    }
+    case 'document':
+    case 'image':
+    case 'sketch':
+      if (!boardId) return [];
+      return [
+        {
+          label: 'Reveal in folder',
+          onClick: () => {
+            void api.revealNodeFile(boardId, nodeId).catch(fail);
+          },
+        },
+      ];
+    case 'group':
+      return [
+        {
+          label: 'Ungroup',
+          onClick: () => {
+            void state.ungroupNode(nodeId).catch(fail);
+          },
+        },
+      ];
+    case 'deck': {
+      const deck = node.data;
+      return [
+        {
+          label: deck.expanded ? 'Close deck' : 'Open deck',
+          onClick: () => {
+            void state.toggleDeckExpanded(nodeId).catch(fail);
+          },
+        },
+        {
+          label: 'Unstack',
+          onClick: () => {
+            void state.unstackDeck(nodeId).catch(fail);
+          },
+        },
+      ];
+    }
+    default:
+      return [];
+  }
 }
 
 export function canvasNodeLabel(node: BoardNode): string {

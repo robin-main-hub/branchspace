@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Copy, Plus, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { ArrowUp, ChevronDown, Copy, Plus, Search, Square } from 'lucide-react';
 import type { AppConfig, ApprovalDecision, BoardNode, ChatMessage, ModelConfig } from '../lib/bindings';
 import { uniqueBoardName } from '../lib/board-names';
+import { isImeConfirm } from '../lib/ime';
+import { SafeMarkdown } from '../components/chat/MessageItem';
 import {
   api,
   type BoardSummary,
@@ -10,6 +12,7 @@ import {
   type PendingApproval,
   type QuickSaveResult,
 } from '../lib/api';
+import { useBoardStore } from '../store/board-store';
 import { useSettingsStore } from '../store/settings-store';
 
 const icon = { strokeWidth: 1.75, size: 15 } as const;
@@ -81,6 +84,131 @@ function reconcileApprovals(
   return [...kept, ...extras];
 }
 
+const LAST_BOARD_KEY = 'branchspace.lastBoardId';
+
+function boardLabel(board: BoardSummary): string {
+  return board.folder ? `${board.folder} / ${board.name}` : board.name;
+}
+
+function preferredBoardId(boards: BoardSummary[]): string {
+  let saved = '';
+  try {
+    saved = localStorage.getItem(LAST_BOARD_KEY) ?? '';
+  } catch {
+    saved = '';
+  }
+  const active = useBoardStore.getState().document?.id ?? '';
+  for (const candidate of [saved, active]) {
+    if (candidate && boards.some((board) => board.id === candidate)) return candidate;
+  }
+  return 'new';
+}
+
+function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; value: string; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const current = value === 'new' ? null : boards.find((board) => board.id === value);
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return boards;
+    return boards.filter((board) => boardLabel(board).toLowerCase().includes(needle));
+  }, [boards, query]);
+  const options = useMemo(() => ['new', ...filtered.map((board) => board.id)], [filtered]);
+
+  useEffect(() => {
+    if (open) setActiveIndex(0);
+  }, [open, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: PointerEvent): void {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [open]);
+
+  function choose(id: string): void {
+    onChange(id);
+    setOpen(false);
+    setQuery('');
+  }
+
+  function onSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex((index) => Math.min(options.length - 1, index + 1));
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex((index) => Math.max(0, index - 1));
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const id = options[activeIndex];
+      if (id) choose(id);
+    }
+  }
+
+  return (
+    <div ref={rootRef} className="relative max-w-[280px]">
+      <button
+        type="button"
+        aria-label="Target board"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex max-w-full items-center gap-1 truncate bg-transparent outline-none"
+        style={{ color: 'var(--bs-secondary)' }}
+        onClick={() => setOpen((next) => !next)}
+      >
+        <span className="truncate">{current ? boardLabel(current) : 'New canvas'}</span>
+        <ChevronDown strokeWidth={1.75} size={13} />
+      </button>
+      {open ? (
+        <div className="absolute left-0 top-full z-20 mt-1 w-64 rounded-xl p-1.5" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', boxShadow: 'var(--bs-node-shadow)' }}>
+          <div className="mb-1 flex items-center gap-1 rounded-lg px-2" style={{ background: 'var(--bs-well)' }}>
+            <Search strokeWidth={1.75} size={13} style={{ color: 'var(--bs-muted)' }} />
+            <input
+              autoFocus
+              aria-label="Search boards"
+              className="min-w-0 flex-1 bg-transparent py-1 outline-none"
+              placeholder="Search boards"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={onSearchKeyDown}
+            />
+          </div>
+          <ul role="listbox" aria-label="Boards" className="max-h-40 overflow-auto">
+            <li>
+              <button type="button" role="option" aria-selected={value === 'new'} className="w-full rounded-lg px-2 py-1 text-left" style={{ background: value === 'new' || activeIndex === 0 ? 'var(--bs-well)' : 'transparent' }} onClick={() => choose('new')}>
+                New canvas
+              </button>
+            </li>
+            {filtered.map((board, index) => (
+              <li key={board.id}>
+                <button type="button" role="option" aria-selected={value === board.id} className="w-full truncate rounded-lg px-2 py-1 text-left" style={{ background: value === board.id || activeIndex === index + 1 ? 'var(--bs-well)' : 'transparent' }} onClick={() => choose(board.id)}>
+                  {boardLabel(board)}
+                </button>
+              </li>
+            ))}
+            {filtered.length === 0 ? <li className="px-2 py-1" style={{ color: 'var(--bs-muted)' }}>No boards found.</li> : null}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function QuickWindowApp() {
   const config = useSettingsStore((state) => state.config);
   const groups = useSettingsStore((state) => state.modelGroups);
@@ -98,14 +226,54 @@ export function QuickWindowApp() {
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const targetRef = useRef<QuickSaveResult | null>(null);
+  const targetReadyRef = useRef(false);
+  const targetTouchedRef = useRef(false);
+  const busyRef = useRef(false);
+  const modeRef = useRef<Mode>(mode);
 
   const models = useMemo(() => configuredModels(config, groups), [config, groups]);
 
   useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  useEffect(() => {
+    if (target === 'new') return;
+    try {
+      localStorage.setItem(LAST_BOARD_KEY, target);
+    } catch {
+      // Storage may be unavailable; the picker still works for this session.
+    }
+  }, [target]);
+
+  useEffect(() => {
     void load();
-    void api.boardList().then(setBoards).catch(() => setBoards([]));
+    void api.boardList().then((next) => {
+      setBoards(next);
+      if (!targetReadyRef.current) {
+        targetReadyRef.current = true;
+        setTarget(preferredBoardId(next));
+      }
+    }).catch(() => setBoards([]));
     areaRef.current?.focus();
   }, [load]);
+
+  useEffect(() => {
+    function onFocus(): void {
+      void api.boardList().then((next) => {
+        setBoards(next);
+        if (busyRef.current || modeRef.current === 'answer') return;
+        if (targetTouchedRef.current) return;
+        setTarget(preferredBoardId(next));
+      }).catch(() => undefined);
+    }
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
 
   useEffect(() => {
     let stop = (): void => undefined;
@@ -127,13 +295,49 @@ export function QuickWindowApp() {
   }, []);
 
   useEffect(() => {
-    function onKey(event: KeyboardEvent): void {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      void api.quickWindowHide();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let blurred = false;
+
+    function cancelTimer(): void {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
     }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    function scheduleRecheck(): void {
+      cancelTimer();
+      timer = setTimeout(() => {
+        timer = null;
+        if (blurred && !document.hasFocus()) void api.quickWindowHide();
+      }, 250);
+    }
+    function onInteract(): void {
+      blurred = !document.hasFocus();
+      scheduleRecheck();
+    }
+    function onBlur(): void {
+      blurred = true;
+      scheduleRecheck();
+    }
+    function onWindowFocus(): void {
+      blurred = false;
+      cancelTimer();
+    }
+    window.addEventListener('pointerdown', onInteract, true);
+    window.addEventListener('pointerup', onInteract, true);
+    window.addEventListener('pointercancel', onInteract, true);
+    window.addEventListener('focusin', onInteract, true);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      cancelTimer();
+      window.removeEventListener('pointerdown', onInteract, true);
+      window.removeEventListener('pointerup', onInteract, true);
+      window.removeEventListener('pointercancel', onInteract, true);
+      window.removeEventListener('focusin', onInteract, true);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('blur', onBlur);
+    };
   }, []);
 
   function chosenModel(): ModelConfig {
@@ -142,6 +346,54 @@ export function QuickWindowApp() {
     if (!match) return autoModel(useSettingsStore.getState().config);
     return { providerId: match.providerId, modelId: match.modelId, displayName: match.displayName };
   }
+
+  async function cancelActive(): Promise<void> {
+    const scoped = targetRef.current;
+    if (!scoped) return;
+    try {
+      const turns = await api.turnsListActive();
+      await Promise.all(
+        turns
+          .filter((turn) => turn.boardId === scoped.boardId && turn.nodeId === scoped.nodeId)
+          .map((turn) => api.chatCancel(turn.turnId)),
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not cancel');
+    }
+  }
+
+  function openSelectedBoard(): void {
+    const scoped = mode === 'saved' ? saved : opened;
+    if (scoped && scoped.boardId === target) {
+      void api.quickOpenBoard(scoped.boardId, scoped.nodeId);
+      return;
+    }
+    if (target !== 'new') void api.quickOpenBoard(target);
+  }
+
+  const scopedResult = mode === 'saved' ? saved : opened;
+  const openTarget = scopedResult && scopedResult.boardId === target ? scopedResult : null;
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent): void {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        void api.quickWindowHide();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === '.') {
+        event.preventDefault();
+        void cancelActive();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        openSelectedBoard();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   async function resolveBoard(name: string): Promise<string> {
     if (target !== 'new') return target;
@@ -153,9 +405,9 @@ export function QuickWindowApp() {
     return created.id;
   }
 
-  async function saveNote(): Promise<void> {
+  async function saveNote(): Promise<boolean> {
     const body = text.trim();
-    if (!body || busy) return;
+    if (!body || busy) return false;
     setBusy(true);
     setError('');
     try {
@@ -186,10 +438,18 @@ export function QuickWindowApp() {
       }
       setSaved(result);
       setMode('saved');
-      void api.quickWindowSetMode('saved');
-      setBoards(await api.boardList());
+      setTarget(result.boardId);
+      targetTouchedRef.current = true;
+      await api.quickWindowSetMode('saved').catch(() => undefined);
+      try {
+        setBoards(await api.boardList());
+      } catch {
+        // Save succeeded; a failed list refresh must not block auto-hide.
+      }
+      return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not save the note');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -206,6 +466,8 @@ export function QuickWindowApp() {
     try {
       const model = chosenModel();
       const boardId = await resolveBoard(safeName(prompt, 'Quick ask'));
+      setTarget(boardId);
+      targetTouchedRef.current = true;
       const document = await api.boardLoad(boardId);
       const nodeId = newId('n');
       const user: ChatMessage = {
@@ -303,6 +565,7 @@ export function QuickWindowApp() {
     setOpened(null);
     setApprovals([]);
     targetRef.current = null;
+    targetTouchedRef.current = false;
     setError('');
     setMode('compose');
     void api.quickWindowSetMode('compose');
@@ -326,8 +589,6 @@ export function QuickWindowApp() {
     }
   }
 
-  const openTarget = mode === 'saved' ? saved : opened;
-
   return (
     <main
       className="bs-quick-window flex flex-col"
@@ -345,20 +606,14 @@ export function QuickWindowApp() {
       }}
     >
       <div className="flex items-center justify-between">
-        <select
-          aria-label="Target board"
+        <BoardPicker
+          boards={boards}
           value={target}
-          className="max-w-[240px] truncate bg-transparent outline-none"
-          style={{ color: 'var(--bs-secondary)' }}
-          onChange={(event) => setTarget(event.target.value)}
-        >
-          <option value="new">New canvas</option>
-          {boards.map((board) => (
-            <option key={board.id} value={board.id}>
-              {board.folder ? `${board.folder} / ${board.name}` : board.name}
-            </option>
-          ))}
-        </select>
+          onChange={(id) => {
+            targetTouchedRef.current = true;
+            setTarget(id);
+          }}
+        />
         {error ? (
           <p className="truncate" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
             {error}
@@ -376,10 +631,15 @@ export function QuickWindowApp() {
             style={{ color: 'var(--bs-ink)', fontSize: 16, lineHeight: '24px' }}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                void ask();
+              if (event.key !== 'Enter' || event.shiftKey || isImeConfirm(event)) return;
+              event.preventDefault();
+              if (event.metaKey || event.ctrlKey) {
+                void saveNote().then((ok) => {
+                  if (ok) void api.quickWindowHide();
+                });
+                return;
               }
+              void ask();
             }}
           />
         ) : mode === 'saved' ? (
@@ -417,8 +677,8 @@ export function QuickWindowApp() {
                 ))}
               </div>
             ) : null}
-            <div className="bs-prose min-h-0 flex-1 overflow-auto whitespace-pre-wrap" aria-live="polite">
-              {answer || (busy ? 'Writing...' : '')}
+            <div className="bs-prose min-h-0 flex-1 overflow-auto" aria-live="polite">
+              {answer ? <SafeMarkdown text={answer} /> : busy ? 'Writing...' : ''}
             </div>
           </div>
         )}
@@ -446,7 +706,11 @@ export function QuickWindowApp() {
                 className="rounded-full px-3 py-1.5 disabled:opacity-40"
                 style={{ color: 'var(--bs-secondary)' }}
                 disabled={text.trim().length === 0 || busy}
-                onClick={() => void saveNote()}
+                onClick={() => {
+                  void saveNote().then((ok) => {
+                    if (ok) void api.quickWindowHide();
+                  });
+                }}
               >
                 Save as note
               </button>
@@ -497,17 +761,7 @@ export function QuickWindowApp() {
                   className="inline-flex h-8 w-8 items-center justify-center rounded-full"
                   style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
                   aria-label="Stop"
-                  onClick={() => {
-                    const scoped = targetRef.current;
-                    if (!scoped) return;
-                    void api.turnsListActive().then((turns) =>
-                      Promise.all(
-                        turns
-                          .filter((turn) => turn.boardId === scoped.boardId && turn.nodeId === scoped.nodeId)
-                          .map((turn) => api.chatCancel(turn.turnId)),
-                      ),
-                    );
-                  }}
+                  onClick={() => void cancelActive()}
                 >
                   <Square strokeWidth={1.75} size={13} />
                 </button>

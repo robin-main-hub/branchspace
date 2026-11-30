@@ -3,6 +3,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 import {
   Background,
   BackgroundVariant,
+  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
@@ -15,20 +16,8 @@ import {
   type NodeChange,
   type OnSelectionChangeParams,
 } from '@xyflow/react';
-import {
-  FileText,
-  Frame,
-  Globe,
-  Image as ImageIcon,
-  Layers,
-  LayoutGrid,
-  MessageSquare,
-  PenLine,
-  Clapperboard,
-  StickyNote,
-  Group,
-} from 'lucide-react';
-import type { BoardDocument, BoardEdge, BoardNode, BridgeRequest, BridgeResult, ModelConfig, NodeData, NodeType } from '../../lib/bindings';
+import { Frame, ZoomIn, ZoomOut } from 'lucide-react';
+import type { BoardDocument, BoardEdge, BoardNode, BridgeRequest, BridgeResult, ModelConfig, NodeData } from '../../lib/bindings';
 import { api, type BoardSummary, type FileGrant } from '../../lib/api';
 import { personaIdFromNode } from '../../lib/chat-persona';
 import { collectAncestorEdgeIds } from '../../lib/context-plan';
@@ -36,6 +25,7 @@ import { useBoardStore } from '../../store/board-store';
 import { resolvedTheme, useSettingsStore } from '../../store/settings-store';
 import { nodeTypes } from '../nodes';
 import { CustomEdge } from './CustomEdge';
+import { CanvasContextMenus } from './CanvasContextMenus';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
 import { CanvasFilterBar } from '../../modules/vellote/canvas/CanvasFilterBar';
 import { RelevanceEdge } from '../../modules/vellote/canvas/RelevanceEdge';
@@ -44,7 +34,6 @@ import { getNodeFacets, isFilterActive, matchesFilter, type CanvasFilter } from 
 import { buildRelevanceOverlayEdges } from '../../modules/vellote/canvas/relevance-overlay';
 import type { PageView } from '../../modules/vellote/types';
 
-const icon = { strokeWidth: 1.75, size: 14 } as const;
 const dropPositionRef: { current: { x: number; y: number } | null } = { current: null };
 
 const DEFAULT_EDGE_OPTIONS = { type: 'custom' } as const;
@@ -52,20 +41,7 @@ const PRO_OPTIONS = { hideAttribution: true } as const;
 const CANVAS_STYLE = { background: 'transparent' } as const;
 const isValidConnection = (connection: Connection | Edge): boolean => connection.source !== connection.target;
 
-const ADDABLE: Array<{ type: NodeType; label: string; icon: typeof MessageSquare }> = [
-  { type: 'chat', label: 'Chat', icon: MessageSquare },
-  { type: 'image', label: 'Image', icon: ImageIcon },
-  { type: 'note', label: 'Note', icon: StickyNote },
-  { type: 'document', label: 'Document', icon: FileText },
-  { type: 'webpage', label: 'Web page', icon: Globe },
-  { type: 'mediaPost', label: 'Media', icon: Clapperboard },
-  { type: 'sketch', label: 'Sketch', icon: PenLine },
-  { type: 'group', label: 'Group', icon: Group },
-  { type: 'deck', label: 'Deck', icon: Layers },
-];
-
 const edgeTypes = { custom: CustomEdge, relevance: RelevanceEdge };
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -121,6 +97,14 @@ export function toFlowNodes(nodes: BoardNode[], selected: string[], pageViews: R
   });
 }
 
+function edgeFlowData(edge: BoardEdge): { data?: Record<string, unknown> } {
+  const record = edge as unknown as Record<string, unknown>;
+  const data: Record<string, unknown> = isRecord(record.data) ? { ...record.data } : {};
+  if (typeof record.color === 'string') data.color = record.color;
+  if (typeof record.edgeStyle === 'string') data.edgeStyle = record.edgeStyle;
+  return Object.keys(data).length > 0 ? { data } : {};
+}
+
 export function toFlowEdges(edges: BoardEdge[], animated: string[], dimmed: ReadonlySet<string> = new Set()): Edge[] {
   const animatedSet = new Set(animated);
   return edges.map((edge) => ({
@@ -131,6 +115,7 @@ export function toFlowEdges(edges: BoardEdge[], animated: string[], dimmed: Read
     animated: animatedSet.has(edge.id),
     label: edge.label,
     className: dimmed.has(edge.source) && dimmed.has(edge.target) ? 'bs-node-dimmed' : undefined,
+    ...edgeFlowData(edge),
     ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
     ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
   }));
@@ -179,9 +164,7 @@ function sameFlowEdges(prev: Edge[], next: Edge[]): boolean {
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return true;
-  return target.closest('[contenteditable="true"]') !== null;
+  return target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]') !== null;
 }
 
 function summaryOf(document: BoardDocument): BoardSummary {
@@ -469,7 +452,6 @@ function CanvasSurface() {
   const searchOpen = useBoardStore((state) => state.searchOpen);
   const navigation = useSettingsStore((state) => state.config.navigation);
   const theme = useSettingsStore((state) => state.config.theme);
-  const updateNodePosition = useBoardStore((state) => state.updateNodePosition);
   const deleteNodes = useBoardStore((state) => state.deleteNodes);
   const deleteEdges = useBoardStore((state) => state.deleteEdges);
   const connectNodes = useBoardStore((state) => state.connectNodes);
@@ -479,6 +461,9 @@ function CanvasSurface() {
   const openContextMenu = useBoardStore((state) => state.openContextMenu);
   const closeContextMenu = useBoardStore((state) => state.closeContextMenu);
   const setLiveViewport = useBoardStore((state) => state.setLiveViewport);
+  const moveNodesAfterDrag = useBoardStore((state) => state.moveNodesAfterDrag);
+  const copySelected = useBoardStore((state) => state.copySelected);
+  const pasteNodes = useBoardStore((state) => state.pasteNodes);
 
   const [initialGraph] = useState(() => ({
     nodes: toFlowNodes(useBoardStore.getState().document?.nodes ?? [], useBoardStore.getState().selectedNodeIds),
@@ -488,6 +473,7 @@ function CanvasSurface() {
   const [edges, setEdges, applyEdgeChanges] = useEdgesState<Edge>(initialGraph.edges);
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const [showMiniMap, setShowMiniMap] = useState(false);
   const flow = useReactFlow();
   const dragRef = useRef(false);
   const resizingRef = useRef<Set<string>>(new Set());
@@ -534,7 +520,7 @@ function CanvasSurface() {
       return merged;
     });
     setEdges((prev) => (sameFlowEdges(prev, nextEdges) ? prev : nextEdges));
-  }, [document, animatedKey, setNodes, setEdges, pageViews, relevance, filter]);
+  }, [document, animatedKey, selectedKey, setNodes, setEdges, pageViews, relevance, filter]);
 
   useEffect(() => {
     const selectedIds = selectedKey.length > 0 ? selectedKey.split('|') : [];
@@ -658,11 +644,12 @@ function CanvasSurface() {
   const stopDrag = useCallback(
     (dragged: Node[]): void => {
       dragRef.current = false;
-      for (const node of dragged) {
-        void updateNodePosition(node.id, { x: node.position.x, y: node.position.y });
-      }
+      if (dragged.length === 0) return;
+      void moveNodesAfterDrag(
+        dragged.map((node) => ({ id: node.id, position: { x: node.position.x, y: node.position.y } })),
+      );
     },
-    [updateNodePosition],
+    [moveNodesAfterDrag],
   );
 
   const onNodeDragStart = useCallback(() => {
@@ -670,8 +657,8 @@ function CanvasSurface() {
   }, []);
 
   const onNodeDragStop = useCallback(
-    (_event: unknown, node: Node) => {
-      stopDrag([node]);
+    (_event: unknown, node: Node, dragged: Node[] = [node]) => {
+      stopDrag(dragged);
     },
     [stopDrag],
   );
@@ -687,9 +674,75 @@ function CanvasSurface() {
     (event: MouseEvent | React.MouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      openContextMenu({ x: event.clientX, y: event.clientY });
+      openContextMenu({ kind: 'pane', x: event.clientX, y: event.clientY });
     },
     [openContextMenu],
+  );
+
+  const onEdgeContextMenu = useCallback(
+    (event: React.MouseEvent, edge: Edge) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const data = isRecord(edge.data) ? edge.data : null;
+      const isRelevance = edge.type === 'relevance';
+      openContextMenu({
+        kind: 'edge',
+        x: event.clientX,
+        y: event.clientY,
+        edgeId: edge.id,
+        isRelevance,
+        ...(isRelevance
+          ? {
+              sourceNodeId: typeof data?.sourceNodeId === 'string' ? data.sourceNodeId : edge.source,
+              targetNodeId: typeof data?.targetNodeId === 'string' ? data.targetNodeId : edge.target,
+              ...(typeof data?.reason === 'string' ? { reason: data.reason } : {}),
+            }
+          : { currentLabel: typeof edge.label === 'string' ? edge.label : null }),
+      });
+    },
+    [openContextMenu],
+  );
+
+  const onNodeContextMenu = useCallback(
+    (event: React.MouseEvent, node: Node) => {
+      if (isTypingTarget(event.target)) return;
+      const activeSelection = typeof window === 'undefined' ? '' : (window.getSelection()?.toString() ?? '');
+      if (activeSelection.trim()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const selected = useBoardStore.getState().selectedNodeIds;
+      if (selected.length > 1 && selected.includes(node.id)) {
+        openContextMenu({ kind: 'selection', x: event.clientX, y: event.clientY, nodeIds: [...selected] });
+        return;
+      }
+      setSelectedNodeIds([node.id]);
+      openContextMenu({ kind: 'node', x: event.clientX, y: event.clientY, nodeId: node.id });
+    },
+    [openContextMenu, setSelectedNodeIds],
+  );
+
+  const onSelectionContextMenu = useCallback(
+    (event: React.MouseEvent, selected: Node[]) => {
+      if (isTypingTarget(event.target) || window.getSelection()?.toString()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const nodeIds = selected.map((node) => node.id);
+      setSelectedNodeIds(nodeIds);
+      openContextMenu({ kind: 'selection', x: event.clientX, y: event.clientY, nodeIds });
+    },
+    [openContextMenu, setSelectedNodeIds],
+  );
+
+  const onPaneClick = useCallback(
+    (event: React.MouseEvent) => {
+      closeContextMenu();
+      if (event.metaKey || event.ctrlKey) {
+        const position = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+        void addNode('chat', position).catch(reportModuleError);
+        return;
+      }
+    },
+    [addNode, closeContextMenu, flow],
   );
 
   useEffect(() => {
@@ -703,6 +756,90 @@ function CanvasSurface() {
   }, [closeContextMenu, contextMenu]);
 
   const canvasRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    let fallback: number | undefined;
+    const readers = new Set<FileReader>();
+    const blocked = (target: EventTarget | null) => {
+      const state = useBoardStore.getState();
+      return isTypingTarget(target) || Boolean(window.getSelection()?.toString()) ||
+        state.searchOpen || state.settingsOpen || state.replayOpen || state.shareOpen || state.remixOpen ||
+        useModulesStore.getState().openModal !== null ||
+        (target instanceof Element && target.closest('[role="dialog"], [role="menu"]') !== null);
+    };
+    const current = () => alive && useBoardStore.getState().document?.id === boardId;
+    const center = () => {
+      const bounds = canvasRef.current?.getBoundingClientRect();
+      return flow.screenToFlowPosition({
+        x: (bounds?.left ?? 0) + (bounds?.width ?? window.innerWidth) / 2,
+        y: (bounds?.top ?? 0) + (bounds?.height ?? window.innerHeight) / 2,
+      });
+    };
+    const insert = async (data: Extract<NodeData, { kind: 'image' | 'webpage' }>, at: { x: number; y: number }) => {
+      if (!current()) return;
+      const id = await addNode(data.kind, at);
+      if (!id || !current()) return;
+      await useBoardStore.getState().updateNodeData(id, data);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing || event.defaultPrevented || blocked(event.target)) return;
+      if (event.code === 'KeyC' || event.key.toLowerCase() === 'c') {
+        if (!useBoardStore.getState().selectedNodeIds.length) return;
+        event.preventDefault();
+        copySelected();
+      } else if (event.code === 'KeyV' || event.key.toLowerCase() === 'v') {
+        // Let the native paste event inspect images/URLs first. The fallback
+        // also supports in-memory copies when the browser emits no paste event.
+        window.clearTimeout(fallback);
+        fallback = window.setTimeout(() => { if (current()) void pasteNodes().catch(reportModuleError); }, 0);
+      }
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      window.clearTimeout(fallback);
+      if (blocked(event.target) || !current()) return;
+      const clipboard = event.clipboardData;
+      const file = Array.from(clipboard?.files ?? []).find((item) => item.type.startsWith('image/')) ??
+        Array.from(clipboard?.items ?? []).find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+      if (file) {
+        event.preventDefault();
+        const at = center();
+        const reader = new FileReader();
+        readers.add(reader);
+        const release = () => { readers.delete(reader); reader.onload = null; reader.onerror = null; reader.onabort = null; };
+        reader.onload = () => {
+          const result = reader.result;
+          release();
+          if (typeof result === 'string' && current()) void insert({ kind: 'image', storageName: result, alt: file.name }, at).catch(reportModuleError);
+        };
+        reader.onerror = () => { release(); if (current()) reportModuleError(new Error('Could not read pasted image')); };
+        reader.onabort = release;
+        reader.readAsDataURL(file);
+        return;
+      }
+      const text = clipboard?.getData('text/plain').trim() ?? '';
+      if (/^https:\/\/\S+$/i.test(text)) {
+        event.preventDefault();
+        void insert({ kind: 'webpage', url: text }, center()).catch(reportModuleError);
+      } else {
+        event.preventDefault();
+        void pasteNodes().catch(reportModuleError);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      alive = false;
+      window.clearTimeout(fallback);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('paste', onPaste);
+      for (const reader of readers) {
+        reader.onload = null; reader.onerror = null; reader.onabort = null;
+        if (reader.readyState === FileReader.LOADING) reader.abort();
+      }
+      readers.clear();
+    };
+  }, [addNode, boardId, copySelected, flow, pasteNodes]);
 
   const trackViewport = useCallback((viewport: { x: number; y: number; zoom: number }) => {
     const bounds = canvasRef.current?.getBoundingClientRect();
@@ -762,8 +899,8 @@ function CanvasSurface() {
   }, [flow]);
 
   const activeColorMode = resolvedTheme(theme);
-  const menuLeft = contextMenu ? Math.min(contextMenu.x, window.innerWidth - 220) : 0;
-  const menuTop = contextMenu ? Math.min(contextMenu.y, window.innerHeight - 360) : 0;
+  const menuLeft = contextMenu ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - 220)) : 0;
+  const menuTop = contextMenu ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - 440)) : 0;
 
   return (
     <div
@@ -785,13 +922,20 @@ function CanvasSurface() {
         }
       }}
       onContextMenu={(event) => {
-        if (isTypingTarget(event.target)) return;
-        event.preventDefault();
+        if (isTypingTarget(event.target) || window.getSelection()?.toString()) return;
+        if (!(event.target instanceof Element)) {
+          closeContextMenu();
+          return;
+        }
         if (
-          event.target instanceof Element &&
-          event.target.closest('.react-flow__pane') &&
-          !event.target.closest('.react-flow__node')
+          event.target.closest('.react-flow__edge') ||
+          event.target.closest('.react-flow__node') ||
+          event.target.closest('.react-flow__nodesselection') ||
+          event.target.closest('.react-flow__edge-interaction') ||
+          event.target.closest('[role="menu"]')
         ) return;
+        if (event.target.closest('.react-flow__pane') && !event.target.closest('.react-flow__node')) return;
+        event.preventDefault();
         closeContextMenu();
       }}
     >
@@ -811,10 +955,11 @@ function CanvasSurface() {
         colorMode={activeColorMode}
         panOnScroll={trackpad}
         panOnScrollSpeed={Math.max(0.2, navigation.pinchZoomSensitivity / 10)}
-        zoomOnPinch={trackpad}
+        zoomOnPinch
         zoomOnScroll={!trackpad}
         panOnDrag={!trackpad}
         selectionOnDrag={trackpad}
+        multiSelectionKeyCode="Shift"
         minZoom={0.15}
         maxZoom={2}
         style={CANVAS_STYLE}
@@ -823,75 +968,87 @@ function CanvasSurface() {
         onNodeDragStop={onNodeDragStop}
         onSelectionDragStart={onNodeDragStart}
         onSelectionDragStop={onSelectionDragStop}
-        onPaneClick={closeContextMenu}
+        onPaneClick={onPaneClick}
         onMoveStart={closeContextMenu}
         onInit={(instance) => trackViewport(instance.getViewport())}
         onMove={(_event, viewport) => trackViewport(viewport)}
         onMoveEnd={(_event, viewport) => trackViewport(viewport)}
         onPaneContextMenu={onPaneContextMenu}
+        onEdgeContextMenu={onEdgeContextMenu}
+        onNodeContextMenu={onNodeContextMenu}
+        onSelectionContextMenu={onSelectionContextMenu}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="var(--bs-dot)" />
       </ReactFlow>
       {contextMenu && !settingsOpen && !replayOpen && !searchOpen ? (
-        <div
-          role="menu"
-          aria-label="Canvas menu"
-          className="fixed z-50 w-52 p-1.5"
-          style={{
-            top: menuTop,
-            left: menuLeft,
-            background: 'var(--bs-card)',
-            border: '1px solid var(--bs-border)',
-            borderRadius: 12,
-            boxShadow: 'var(--bs-node-shadow)',
-            color: 'var(--bs-ink)',
-          }}
+        <CanvasContextMenus menu={contextMenu} top={menuTop} left={menuLeft} />
+      ) : null}
+      <div
+        className="absolute right-3 bottom-3 z-30 flex flex-col gap-1"
+        role="toolbar"
+        aria-label="Canvas zoom controls"
+      >
+        <button
+          type="button"
+          aria-label="Zoom in"
+          title="Zoom in"
+          onClick={() => void flow.zoomIn({ duration: 200 })}
+          className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
         >
-          {ADDABLE.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.type}
-                type="button"
-                role="menuitem"
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-                onClick={() => {
-                  const position = flow.screenToFlowPosition({ x: contextMenu.x, y: contextMenu.y });
-                  void addNode(item.type, position);
-                  closeContextMenu();
-                }}
-              >
-                <Icon {...icon} />
-                {item.label}
-              </button>
-            );
-          })}
-          <div className="my-1 h-px" style={{ background: 'var(--bs-border)' }} />
-          <button
-            type="button"
-            role="menuitem"
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-            onClick={() => {
-              void tidyUpLayout();
-              closeContextMenu();
-            }}
-          >
-            <LayoutGrid {...icon} />
-            Tidy up
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-            onClick={() => {
-              void flow.fitView({ duration: 350, padding: 0.2 });
-              closeContextMenu();
-            }}
-          >
-            <Frame {...icon} />
-            Fit view
-          </button>
-        </div>
+          <ZoomIn size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom out"
+          title="Zoom out"
+          onClick={() => void flow.zoomOut({ duration: 200 })}
+          className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
+        >
+          <ZoomOut size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label="Fit view"
+          title="Fit view"
+          onClick={() => void flow.fitView({ duration: 350, padding: 0.2 })}
+          className="flex h-7 w-7 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)' }}
+        >
+          <Frame size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label="Tidy up"
+          title="Tidy up"
+          onClick={() => void tidyUpLayout()}
+          className="flex h-7 items-center justify-center rounded-lg px-1 hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)', fontSize: 11 }}
+        >
+          Tidy
+        </button>
+        <button
+          type="button"
+          aria-label={showMiniMap ? 'Hide minimap' : 'Show minimap'}
+          title={showMiniMap ? 'Hide minimap' : 'Show minimap'}
+          aria-pressed={showMiniMap}
+          onClick={() => setShowMiniMap((visible) => !visible)}
+          className="flex h-7 items-center justify-center rounded-lg px-1 hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', color: 'var(--bs-ink)', fontSize: 11 }}
+        >
+          Map
+        </button>
+      </div>
+      {showMiniMap ? (
+        <MiniMap
+          position="bottom-right"
+          pannable
+          zoomable
+          style={{ right: 52, bottom: 0, width: 160, height: 110, background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12 }}
+          nodeColor="var(--bs-muted)"
+          maskColor="rgba(24, 24, 27, 0.25)"
+        />
       ) : null}
     </div>
   );

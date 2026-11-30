@@ -365,10 +365,14 @@ fn search_boards(state: &state::AppState, query: &str) -> Result<Vec<BoardSearch
         for node in &board.nodes {
             let label = node_label(node);
             let snippet = node_snippet(node);
-            if !format!("{label} {snippet}")
-                .to_lowercase()
-                .contains(&needle)
-            {
+            let mut haystack = format!("{} {}", board.name, label);
+            if let Some(folder) = &board.folder {
+                haystack.push(' ');
+                haystack.push_str(folder);
+            }
+            haystack.push(' ');
+            haystack.push_str(&node_search_text(node));
+            if !haystack.to_lowercase().contains(&needle) {
                 continue;
             }
             hits.push(BoardSearchHit {
@@ -422,38 +426,75 @@ fn node_label(node: &BoardNode) -> String {
 }
 
 fn node_snippet(node: &BoardNode) -> String {
-    let text = match &node.data {
+    let flat = collapse_whitespace(&node_search_text(node));
+    if flat.chars().count() > 140 {
+        let truncated: String = flat.chars().take(137).collect();
+        format!("{truncated}...")
+    } else {
+        flat
+    }
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn node_search_text(node: &BoardNode) -> String {
+    match &node.data {
         NodeData::Chat(chat) => chat
             .messages
             .iter()
             .flat_map(|message| message.parts.iter())
             .filter_map(|part| match part {
                 branchspace_core::models::MessagePart::Text { text } => Some(text.as_str()),
-                _ => None,
+                branchspace_core::models::MessagePart::Reasoning { text } => Some(text.as_str()),
+                branchspace_core::models::MessagePart::Tool { invocation } => {
+                    Some(invocation.tool_name.as_str())
+                }
+                branchspace_core::models::MessagePart::Image { alt, .. } => alt.as_deref(),
             })
             .collect::<Vec<_>>()
             .join(" "),
         NodeData::Note(note) => note.markdown.clone(),
-        NodeData::Document(document) => document
-            .text
-            .clone()
-            .unwrap_or_else(|| document.meta.display_name.clone()),
-        NodeData::Webpage(page) => page
-            .excerpt
-            .clone()
-            .or_else(|| page.markdown.clone())
-            .unwrap_or_else(|| page.url.clone()),
-        NodeData::MediaPost(post) => post
-            .transcript
-            .clone()
-            .or_else(|| post.title.clone())
-            .unwrap_or_else(|| post.url.clone()),
-        NodeData::Image(image) => image
-            .generation
-            .as_ref()
-            .map(|generation| generation.prompt.clone())
-            .or_else(|| image.alt.clone())
-            .unwrap_or_default(),
+        NodeData::Document(document) => [
+            document.text.clone(),
+            Some(document.meta.display_name.clone()),
+            document.meta.storage_name.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "),
+        NodeData::Webpage(page) => [
+            page.title.clone(),
+            Some(page.url.clone()),
+            page.excerpt.clone(),
+            page.markdown.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "),
+        NodeData::MediaPost(post) => [
+            post.transcript.clone(),
+            post.title.clone(),
+            Some(post.url.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "),
+        NodeData::Image(image) => [
+            image.alt.clone(),
+            image
+                .generation
+                .as_ref()
+                .map(|generation| generation.prompt.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "),
         NodeData::Sketch(_) => String::new(),
         NodeData::Group(group) => group.title.clone(),
         NodeData::Deck(deck) => deck.title.clone(),
@@ -462,13 +503,6 @@ fn node_snippet(node: &BoardNode) -> String {
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| page.page_id.clone()),
-    };
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > 140 {
-        let truncated: String = flat.chars().take(137).collect();
-        format!("{truncated}...")
-    } else {
-        flat
     }
 }
 
@@ -553,7 +587,9 @@ fn update_config(
     config: AppConfig,
 ) -> Result<AppConfig, CoreError> {
     let existing = state.storage.load_config()?;
-    parse_shortcut(&config.global_shortcut)?;
+    if !config.global_shortcut.trim().is_empty() {
+        parse_shortcut(&config.global_shortcut)?;
+    }
     state::enforce_provider_lock(
         &existing.providers,
         &config.providers,
@@ -1957,16 +1993,31 @@ fn open_board(
 }
 
 pub fn install_shortcut(app: &AppHandle, next: &str) -> Result<(), CoreError> {
-    let parsed = parse_shortcut(next)?;
     let app_state = app.state::<state::AppState>();
     let mut current = state::lock(&app_state.shortcut);
     if *current == next {
         return Ok(());
     }
-    if !current.is_empty() {
-        if let Ok(previous) = Shortcut::from_str(current.as_str()) {
-            let _ = app.global_shortcut().unregister(previous);
+    if next.trim().is_empty() {
+        if !current.is_empty() {
+            let previous =
+                Shortcut::from_str(current.as_str()).map_err(|_| CoreError::ProcessError)?;
+            app.global_shortcut()
+                .unregister(previous)
+                .map_err(|_| CoreError::ProcessError)?;
         }
+        current.clear();
+        return Ok(());
+    }
+    let parsed = parse_shortcut(next)?;
+    let previous = if current.is_empty() {
+        None
+    } else {
+        Shortcut::from_str(current.as_str()).ok()
+    };
+    if previous.as_ref() == Some(&parsed) {
+        *current = next.to_owned();
+        return Ok(());
     }
     app.global_shortcut()
         .on_shortcut(parsed, |app, _shortcut, event| {
@@ -1978,6 +2029,9 @@ pub fn install_shortcut(app: &AppHandle, next: &str) -> Result<(), CoreError> {
             }
         })
         .map_err(|_| CoreError::ProcessError)?;
+    if let Some(previous) = previous.filter(|previous| previous != &parsed) {
+        let _ = app.global_shortcut().unregister(previous);
+    }
     *current = next.to_owned();
     Ok(())
 }
@@ -2633,6 +2687,31 @@ mod tests {
             extracted_text(&[0xff, 0xfe, 0x00], "application/octet-stream", "blob.bin"),
             None
         );
+    }
+
+    #[test]
+    fn search_text_preserves_tail_while_snippet_is_truncated() {
+        let text = format!("Heading\n{} tail-marker", "a".repeat(200));
+        let node = BoardNode {
+            id: "node-note".to_owned(),
+            node_type: NodeType::Note,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Note(branchspace_core::models::NoteNodeData {
+                markdown: text,
+                size: branchspace_core::models::NoteSize::Portrait,
+                version: 1,
+                extra: serde_json::Map::new(),
+            }),
+        };
+        let snippet = node_snippet(&node);
+        assert!(node_search_text(&node).contains("tail-marker"));
+        assert!(!snippet.contains("tail-marker"));
+        assert!(snippet.ends_with("..."));
+        assert_eq!(snippet.chars().count(), 140);
     }
 
     #[test]

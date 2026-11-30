@@ -8,6 +8,7 @@ import {
   type EdgeProps,
 } from '@xyflow/react';
 import type { EdgeStyle } from '../../lib/bindings';
+import { collectAncestorEdgeIds } from '../../lib/context-plan';
 import { useBoardStore } from '../../store/board-store';
 import { useSettingsStore } from '../../store/settings-store';
 import { EdgeLabel } from './EdgeLabel';
@@ -86,6 +87,14 @@ export function CustomEdge({
   const touchesSelectedNode = useBoardStore(
     (state) => state.selectedNodeIds.includes(source) || state.selectedNodeIds.includes(target),
   );
+  const ancestorOfSelection = useBoardStore((state) => {
+    if (state.selectedNodeIds.length === 0 || !state.document) return false;
+    // Cycle-safe: collectAncestorEdgeIds tracks visited edges internally.
+    for (const nodeId of state.selectedNodeIds) {
+      if (collectAncestorEdgeIds(state.document.edges, nodeId).includes(id)) return true;
+    }
+    return false;
+  });
   const chosen = styleFromData(data) ?? configured;
   const [path, labelX, labelY] = edgePath(chosen === 'bezier' ? 'default' : chosen, {
     sourceX,
@@ -97,7 +106,7 @@ export function CustomEdge({
   });
   const lowZoom = zoom < LOW_ZOOM;
   const flowing = animated === true;
-  const touchesSelected = selected === true || touchesSelectedNode;
+  const touchesSelected = selected === true || touchesSelectedNode || ancestorOfSelection;
   const isActive = flowing || touchesSelected;
   const baseClassName = 'bs-edge-path bs-edge-colors';
   return (
@@ -107,7 +116,7 @@ export function CustomEdge({
         path={path}
         markerStart={markerStart}
         markerEnd={markerEnd}
-        interactionWidth={interactionWidth ?? 28}
+        interactionWidth={interactionWidth ?? 72}
         className={baseClassName}
         data-color={edgeColor(data)}
         data-selected={touchesSelected ? 'true' : 'false'}
@@ -115,7 +124,7 @@ export function CustomEdge({
         style={{
           ...style,
           stroke: isActive ? 'var(--bs-accent-hex)' : 'var(--bs-edge-hue, var(--bs-edge-rest))',
-          strokeWidth: isActive ? 2 : 1.5,
+          strokeWidth: isActive ? 3 : 2,
           fill: 'none',
         }}
       />

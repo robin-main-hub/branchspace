@@ -43,11 +43,36 @@ export const SETTINGS_TABS = [
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
-export type CanvasContextMenu = {
-  x: number;
-  y: number;
-  nodeId?: string;
-};
+export type CanvasContextMenu =
+  | {
+      kind?: 'pane';
+      x: number;
+      y: number;
+      nodeId?: string;
+    }
+  | {
+      kind: 'node';
+      x: number;
+      y: number;
+      nodeId: string;
+    }
+  | {
+      kind: 'selection';
+      x: number;
+      y: number;
+      nodeIds: string[];
+    }
+  | {
+      kind: 'edge';
+      x: number;
+      y: number;
+      edgeId: string;
+      isRelevance?: boolean;
+      sourceNodeId?: string;
+      targetNodeId?: string;
+      reason?: string;
+      currentLabel?: string | null;
+    };
 
 export type ToastTone = 'info' | 'warning' | 'error';
 
@@ -131,6 +156,9 @@ type BoardState = {
   setNodeColor: (nodeId: string, color: string | null) => Promise<void>;
   deleteNodes: (nodeIds: string[]) => Promise<void>;
   duplicateSelected: () => Promise<void>;
+  copySelected: () => void;
+  pasteNodes: () => Promise<void>;
+  moveNodesAfterDrag: (moved: Array<{ id: string; position: NodePosition }>) => Promise<void>;
   connectNodes: (source: string, target: string, sourceHandle?: string, targetHandle?: string) => Promise<void>;
   deleteEdges: (edgeIds: string[]) => Promise<void>;
   createBranch: (sourceNodeId: string, branchFromMessageId?: string) => Promise<string | null>;
@@ -163,13 +191,14 @@ type BoardState = {
   setSidebarOpen: (open: boolean) => void;
   openContextMenu: (menu: CanvasContextMenu) => void;
   closeContextMenu: () => void;
-  focusNode: (nodeId: string) => void;
+  focusNode: (nodeId: string, options?: { keepSearchOpen?: boolean }) => void;
   setNodeStreaming: (nodeId: string, streaming: boolean) => void;
   placePage: (pageId: string, position?: NodePosition) => Promise<string>;
-  createAndPlacePage: (title?: string, markdown?: string) => Promise<string>;
+  createAndPlacePage: (title?: string, markdown?: string, position?: NodePosition) => Promise<string>;
   expandRelatedPages: (sourceNodeId: string) => Promise<{ added: number; alreadyPlaced: number; remaining: number }>;
   setEdgeLabel: (edgeId: string, label: string | null) => Promise<void>;
   pinRelevanceEdge: (sourceNodeId: string, targetNodeId: string, label?: string) => Promise<void>;
+  reverseEdge: (edgeId: string) => Promise<void>;
 };
 
 const initialData = {
@@ -255,6 +284,58 @@ function clampEdgeLabel(label: string | null): string | undefined {
   if (!trimmed) return undefined;
   const clamped = Array.from(trimmed).slice(0, 24).join('');
   return clamped || undefined;
+}
+
+function isStandardSideHandle(handle: string | undefined): boolean {
+  return !handle || handle === 'in' || handle === 'out' || handle === 'left' || handle === 'right';
+}
+
+function handleForRole(handle: string | undefined, role: 'source' | 'target'): string {
+  if (isStandardSideHandle(handle)) return role === 'source' ? 'out' : 'in';
+  return handle ?? (role === 'source' ? 'out' : 'in');
+}
+
+function reversedHandles(sourceHandle?: string, targetHandle?: string): { sourceHandle: string; targetHandle: string } {
+  return {
+    sourceHandle: handleForRole(targetHandle, 'source'),
+    targetHandle: handleForRole(sourceHandle, 'target'),
+  };
+}
+
+function sameDirectedConnection(
+  edge: BoardEdge,
+  source: string,
+  target: string,
+  sourceHandle: string,
+  targetHandle: string,
+): boolean {
+  return edge.source === source
+    && edge.target === target
+    && handleForRole(edge.sourceHandle, 'source') === sourceHandle
+    && handleForRole(edge.targetHandle, 'target') === targetHandle;
+}
+
+function reaches(edges: readonly BoardEdge[], excludeId: string, from: string, to: string): boolean {
+  if (from === to) return true;
+  const next = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.id === excludeId) continue;
+    const list = next.get(edge.source);
+    if (list) list.push(edge.target);
+    else next.set(edge.source, [edge.target]);
+  }
+  const seen = new Set<string>();
+  const stack = [from];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
+    for (const child of next.get(node) ?? []) {
+      if (child === to) return true;
+      stack.push(child);
+    }
+  }
+  return false;
 }
 
 async function liveModules(): Promise<{ pageViews: Record<string, PageView>; relevance: RelevanceIndex; publishPage: (page: PageView) => void }> {
@@ -423,16 +504,17 @@ function play(kind: UiSound): void {
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
-  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
-  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  return target.closest('input, textarea, select, [contenteditable="true"]') !== null;
 }
 
 function onShortcut(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const meta = event.metaKey || event.ctrlKey;
   if (!meta) return;
-  if (event.code === 'KeyK') {
+  if (event.code === 'KeyK' && !event.shiftKey) {
     event.preventDefault();
-    useBoardStore.getState().setSearchOpen(!useBoardStore.getState().searchOpen);
+    useBoardStore.getState().setSearchOpen(true);
     return;
   }
   if (event.code === 'KeyZ' && !isTypingTarget(event.target)) {
@@ -446,6 +528,11 @@ function bindShortcuts(): void {
   if (shortcutsBound || typeof window === 'undefined') return;
   shortcutsBound = true;
   window.addEventListener('keydown', onShortcut);
+}
+
+export function unbindBoardShortcuts(): void {
+  if (typeof window !== 'undefined') window.removeEventListener('keydown', onShortcut);
+  shortcutsBound = false;
 }
 
 function nextToastId(): string {
@@ -636,6 +723,7 @@ async function settleMissingBoard(boardId: string): Promise<void> {
 
 async function openDocument(boardId: string): Promise<void> {
   const document = await api.boardLoad(boardId);
+  writeSavedBoardId(document.id);
   const state = useBoardStore.getState();
   useBoardStore.setState({
     document,
@@ -692,11 +780,102 @@ async function bootOnce(): Promise<void> {
     pendingApprovals: pending,
     activeApprovalIndex: 0,
   });
-  const first = boards[0];
+  const savedId = readSavedBoardId();
+  const saved = savedId ? boards.find((board) => board.id === savedId) : undefined;
+  const first = saved ?? boards[0];
   if (first) await openDocument(first.id);
 }
 
+const LAST_BOARD_KEY = 'branchspace.lastBoardId';
+
+type ClipboardPayload = { nodes: BoardNode[]; edges: BoardEdge[] };
+let nodeClipboard: ClipboardPayload | null = null;
+
+function absolutePosition(node: BoardNode, byId: ReadonlyMap<string, BoardNode>): NodePosition {
+  const position = { ...node.position };
+  const visited = new Set([node.id]);
+  let parentId = node.parentId;
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    position.x += parent.position.x;
+    position.y += parent.position.y;
+    parentId = parent.parentId;
+  }
+  return position;
+}
+
+function copyPayload(document: BoardDocument, selected: readonly string[]): ClipboardPayload {
+  // Pages have one placement per board; copying must not bypass that invariant.
+  const ids = new Set(selected.filter((id) => document.nodes.some((node) => node.id === id && node.type !== 'page')));
+  const byId = new Map(document.nodes.map((node) => [node.id, node]));
+  const nodes = document.nodes.filter((node) => ids.has(node.id)).map((node) => {
+    const copy = clone(node);
+    if (node.parentId && !ids.has(node.parentId)) {
+      copy.position = absolutePosition(node, byId);
+      delete copy.parentId;
+    }
+    return copy;
+  });
+  return { nodes, edges: clone(document.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target))) };
+}
+
+async function pastePayload(payload: ClipboardPayload, boardId: string): Promise<void> {
+  if (!payload.nodes.length) return;
+  const idMap = new Map(payload.nodes.map((node) => [node.id, newId('n')]));
+  const nodes = payload.nodes.map((node) => {
+    const copy = clone(node);
+    copy.id = idMap.get(node.id)!;
+    const parent = node.parentId ? idMap.get(node.parentId) : undefined;
+    if (parent) copy.parentId = parent;
+    else {
+      delete copy.parentId;
+      copy.position = { x: node.position.x + 32, y: node.position.y + 32 };
+    }
+    if (copy.data.kind === 'chat') {
+      copy.data.isStreaming = false;
+      for (const message of copy.data.messages) message.isStreaming = false;
+    }
+    if (copy.data.kind === 'deck') {
+      copy.data.memberOrder = copy.data.memberOrder.flatMap((id) => {
+        const mapped = idMap.get(id);
+        return mapped ? [mapped] : [];
+      });
+    }
+    return copy;
+  });
+  const edges = payload.edges.flatMap((edge) => {
+    const source = idMap.get(edge.source);
+    const target = idMap.get(edge.target);
+    return source && target ? [{ ...edge, id: newId('e'), source, target }] : [];
+  });
+  await publish((draft) => {
+    draft.nodes.push(...clone(nodes));
+    draft.edges.push(...clone(edges));
+  }, undefined, () => ({ selectedNodeIds: nodes.map((node) => node.id) }), boardId);
+}
+
+function readSavedBoardId(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(LAST_BOARD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedBoardId(boardId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LAST_BOARD_KEY, boardId);
+  } catch {
+    // Private-mode or unavailable storage must not break board switching.
+  }
+}
+
 export function resetBoardSessionForTests(): void {
+  unbindBoardShortcuts();
   stopChanged?.();
   stopChanged = null;
   stopRemoteUpdated?.();
@@ -705,6 +884,7 @@ export function resetBoardSessionForTests(): void {
   chain = Promise.resolve();
   removedBoardIds.clear();
   pagePlacementFlights.clear();
+  nodeClipboard = null;
   api.resetBrowserPreview();
   useBoardStore.setState(initialData);
 }
@@ -715,6 +895,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     set({ liveViewport: { ...viewport }, ...(bounds ? { canvasBounds: { ...bounds } } : {}) });
   },
   loadInitial: () => {
+    bindShortcuts();
     boot ??= bootOnce();
     return boot;
   },
@@ -731,7 +912,10 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     return created.id;
   },
   selectBoard: async (boardId) => {
-    if (get().document?.id === boardId) return;
+    if (get().document?.id === boardId) {
+      writeSavedBoardId(boardId);
+      return;
+    }
     await openDocument(boardId);
   },
   renameBoard: async (boardId, name) => {
@@ -841,6 +1025,8 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     });
   },
   addNode: async (type, at) => {
+    const boardId = get().document?.id;
+    if (!boardId) return null;
     const created = { id: '' };
     await publish(
       (draft) => {
@@ -863,7 +1049,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
           }
           position = candidate;
         }
-        while (draft.nodes.some((existing) => existing.position.x === position.x && existing.position.y === position.y)) {
+        while (!at && draft.nodes.some((existing) => existing.position.x === position.x && existing.position.y === position.y)) {
           position = { x: position.x + 44, y: position.y + 44 };
         }
         const node = makeNode(type, position);
@@ -872,6 +1058,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       },
       'addNode',
       () => ({ selectedNodeIds: created.id ? [created.id] : [] }),
+      boardId,
     );
     return created.id || null;
   },
@@ -970,43 +1157,60 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     });
   },
   duplicateSelected: async () => {
-    const selected = get().selectedNodeIds;
-    if (!get().document?.nodes.some((node) => selected.includes(node.id) && node.data.kind !== 'page')) return;
-    const copies: string[] = [];
+    const { document, selectedNodeIds } = get();
+    if (document) await pastePayload(copyPayload(document, selectedNodeIds), document.id);
+  },
+  copySelected: () => {
+    const { document, selectedNodeIds } = get();
+    nodeClipboard = document ? copyPayload(document, selectedNodeIds) : null;
+  },
+  pasteNodes: async () => {
+    const boardId = get().document?.id;
+    if (nodeClipboard && boardId) await pastePayload(clone(nodeClipboard), boardId);
+  },
+  moveNodesAfterDrag: async (moved) => {
+    if (!moved.length) return;
+    const boardId = get().document?.id;
+    const positions = new Map(moved.map((entry) => [entry.id, entry.position]));
     await publish((draft) => {
-      const idMap = new Map<string, string>();
-      const created: BoardNode[] = [];
+      // Resolve all moved positions before reparenting so selection order cannot
+      // change the coordinate space of a later node in the same transaction.
+      const projected = draft.nodes.map((node) => ({ ...node, position: positions.get(node.id) ?? node.position }));
+      const byId = new Map(projected.map((node) => [node.id, node]));
+      const groups = projected.filter((node) => node.type === 'group');
       for (const node of draft.nodes) {
-        if (!selected.includes(node.id) || node.data.kind === 'page') continue;
-        const copy = clone(node);
-        copy.id = newId('n');
-        copy.position = { x: node.position.x + 32, y: node.position.y + 32 };
-        idMap.set(node.id, copy.id);
-        created.push(copy);
-      }
-      for (const copy of created) {
-        if (copy.parentId) {
-          const mapped = idMap.get(copy.parentId);
-          if (mapped) copy.parentId = mapped;
-          else delete copy.parentId;
+        const next = positions.get(node.id);
+        if (!next) continue;
+        const source = byId.get(node.id)!;
+        const parent = source.parentId ? byId.get(source.parentId) : undefined;
+        if (node.type === 'group' || node.type === 'deck' || parent?.type === 'deck') {
+          node.position = { ...next };
+          continue;
         }
-        if (copy.data.kind === 'deck') {
-          copy.data = {
-            ...copy.data,
-            memberOrder: copy.data.memberOrder.map((id) => idMap.get(id) ?? id),
-          };
+        const absolute = absolutePosition(source, byId);
+        const size = nodeOccupied(source);
+        const center = { x: absolute.x + size.width / 2, y: absolute.y + size.height / 2 };
+        const target = groups
+          .filter((group) => {
+            const origin = absolutePosition(group, byId);
+            const bounds = nodeOccupied(group);
+            return center.x >= origin.x && center.x <= origin.x + bounds.width &&
+              center.y >= origin.y && center.y <= origin.y + bounds.height;
+          })
+          .sort((a, b) => {
+            const left = nodeOccupied(a); const right = nodeOccupied(b);
+            return left.width * left.height - right.width * right.height || a.id.localeCompare(b.id);
+          })[0];
+        if (target) {
+          const origin = absolutePosition(target, byId);
+          node.parentId = target.id;
+          node.position = { x: absolute.x - origin.x, y: absolute.y - origin.y };
+        } else {
+          delete node.parentId;
+          node.position = absolute;
         }
       }
-      draft.nodes.push(...created);
-      for (const edge of [...draft.edges]) {
-        const source = idMap.get(edge.source);
-        const target = idMap.get(edge.target);
-        if (!source || !target) continue;
-        draft.edges.push({ ...edge, id: newId('e'), source, target });
-      }
-      copies.push(...created.map((node) => node.id));
-    });
-    if (copies.length > 0) set({ selectedNodeIds: copies });
+    }, undefined, undefined, boardId);
   },
   connectNodes: async (source, target, sourceHandle, targetHandle) => {
     await publish((draft) => {
@@ -1200,7 +1404,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
         const position = positions.get(node.id);
         if (position) node.position = { x: position.x, y: position.y };
       }
-    });
+    }, undefined, undefined, document.id);
   },
   pushPendingApproval: (approval) => {
     api.stageApproval(approval);
@@ -1300,7 +1504,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     set((state) => ({ toasts: [...state.toasts.slice(-3), toast] }));
   },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
-  focusNode: (nodeId) => set({ focusNodeId: nodeId, focusNodeRequestId: get().focusNodeRequestId + 1, searchOpen: false }),
+  focusNode: (nodeId, options) => set({ focusNodeId: nodeId, focusNodeRequestId: get().focusNodeRequestId + 1, searchOpen: options?.keepSearchOpen === true && get().searchOpen }),
   placePage: (pageId, position) => {
     const boardId = get().document?.id;
     if (!boardId) return Promise.reject(new Error('Board switched'));
@@ -1347,7 +1551,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     pagePlacementFlights.set(key, flight);
     return flight;
   },
-  createAndPlacePage: async (title, markdown) => {
+  createAndPlacePage: async (title, markdown, position) => {
     const boardId = get().document?.id;
     if (!boardId) throw new Error('Board switched');
     const resolved = title?.trim() ? title.trim() : 'Untitled';
@@ -1355,7 +1559,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     const modules = await liveModules();
     modules.publishPage(page);
     if (get().document?.id !== boardId) throw new Error('Board switched');
-    return get().placePage(page.pageId);
+    return get().placePage(page.pageId, position);
   },
   expandRelatedPages: (sourceNodeId) => {
     const boardId = get().document?.id;
@@ -1404,6 +1608,35 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       if (next) edge.label = next;
       else delete edge.label;
     }, undefined, undefined, boardId);
+  },
+  reverseEdge: async (edgeId) => {
+    const boardId = get().document?.id;
+    let rejected: string | null = null;
+    await publish((draft) => {
+      rejected = null;
+      const edge = draft.edges.find((item) => item.id === edgeId);
+      if (!edge) return;
+      const nextSource = edge.target;
+      const nextTarget = edge.source;
+      const handles = reversedHandles(edge.sourceHandle, edge.targetHandle);
+      const duplicate = draft.edges.some((item) => item.id !== edge.id && sameDirectedConnection(item, nextSource, nextTarget, handles.sourceHandle, handles.targetHandle));
+      if (duplicate) {
+        rejected = '이미 같은 연결이 있습니다.';
+        return;
+      }
+      if (reaches(draft.edges, edge.id, nextTarget, nextSource)) {
+        rejected = '방향을 뒤집으면 순환이 생깁니다.';
+        return;
+      }
+      edge.source = nextSource;
+      edge.target = nextTarget;
+      edge.sourceHandle = handles.sourceHandle;
+      edge.targetHandle = handles.targetHandle;
+    }, undefined, undefined, boardId);
+    if (rejected) {
+      get().pushToast(rejected, 'warning');
+      throw new Error(rejected);
+    }
   },
   pinRelevanceEdge: (sourceNodeId, targetNodeId, label) => {
     const boardId = get().document?.id;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   Bot,
   Box,
@@ -30,7 +30,7 @@ import type {
   ThemeMode,
   WireProtocol,
 } from '../../lib/bindings';
-import { api, type AppPaths, type CatalogModel, type ModelGroup } from '../../lib/api';
+import { api, type CatalogModel, type ModelGroup } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { SyncSharePane } from './SyncSharePane';
 import { SETTINGS_TABS, type SettingsTab, useBoardStore } from '../../store/board-store';
@@ -265,12 +265,20 @@ function SkillsPane() {
 function SubscriptionPane() {
   const agents = useSettingsStore((state) => state.config.cliAgents);
   const refreshCliAgents = useSettingsStore((state) => state.refreshCliAgents);
+  const refreshModels = useSettingsStore((state) => state.refreshModels);
   const [error, setError] = useState('');
   return (
     <div>
       <PaneTitle
         title="Subscription"
         action={
+          <span className="flex gap-1">
+          <RefreshButton label="Refresh Models" onClick={() => {
+            setError('');
+            void refreshModels().catch((reason: unknown) => {
+              setError(errorText(reason, 'Could not refresh models'));
+            });
+          }} />
           <RefreshButton
             label="Refresh"
             onClick={() => {
@@ -280,6 +288,7 @@ function SubscriptionPane() {
               });
             }}
           />
+          </span>
         }
       />
       <ErrorLine message={error} />
@@ -670,6 +679,36 @@ const EMPTY_SERVER: ServerDraft = {
   headerSecret: '',
 };
 
+function normalizeSecretMap(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('{')) {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Secret map must be a JSON object.');
+    }
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    for (const [key, value] of entries) {
+      if (!key.trim()) throw new Error('Secret map has an empty key.');
+      if (typeof value !== 'string') throw new Error(`Secret "${key}" must be a string.`);
+    }
+    return JSON.stringify(Object.fromEntries(entries));
+  }
+  const result: Record<string, string> = {};
+  trimmed.split('\n').forEach((line, index) => {
+    const entry = line.trim();
+    if (!entry || entry.startsWith('#')) return;
+    const split = entry.indexOf('=');
+    if (split <= 0) {
+      throw new Error(`Line ${index + 1}: expected KEY=value.`);
+    }
+    const key = entry.slice(0, split).trim();
+    if (!key) throw new Error(`Line ${index + 1}: key is empty.`);
+    result[key] = entry.slice(split + 1).trim();
+  });
+  return JSON.stringify(result);
+}
+
 function ConnectorsPane() {
   const servers = useSettingsStore((state) => state.config.mcpServers);
   const upsertMcpServer = useSettingsStore((state) => state.upsertMcpServer);
@@ -701,9 +740,18 @@ function ConnectorsPane() {
       args: draft.args.trim() ? draft.args.trim().split(/\s+/) : [],
       ...(draft.transport === 'stdio' ? { command: draft.command.trim() } : { url: draft.url.trim() }),
     };
+    let envSecret = '';
+    let headerSecret = '';
+    try {
+      envSecret = normalizeSecretMap(draft.envSecret);
+      headerSecret = normalizeSecretMap(draft.headerSecret);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Invalid secret map.');
+      return;
+    }
     await upsertMcpServer(server);
-    if (draft.envSecret.trim()) await api.mcpSetSecret(id, 'env', draft.envSecret);
-    if (draft.headerSecret.trim()) await api.mcpSetSecret(id, 'headers', draft.headerSecret);
+    if (envSecret) await api.mcpSetSecret(id, 'env', envSecret);
+    if (headerSecret) await api.mcpSetSecret(id, 'headers', headerSecret);
     setDraft(EMPTY_SERVER);
   }
 
@@ -726,8 +774,24 @@ function ConnectorsPane() {
         ) : (
           <input aria-label="Server URL" className={fieldClass} style={fieldStyle} placeholder="https://example.com/mcp" value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
         )}
-        <input aria-label="Environment secrets" type="password" autoComplete="off" className={fieldClass} style={fieldStyle} placeholder="Keychain env secret" value={draft.envSecret} onChange={(event) => setDraft({ ...draft, envSecret: event.target.value })} />
-        <input aria-label="Header secrets" type="password" autoComplete="off" className={fieldClass} style={fieldStyle} placeholder="Keychain header secret" value={draft.headerSecret} onChange={(event) => setDraft({ ...draft, headerSecret: event.target.value })} />
+        <textarea
+          aria-label="Environment secrets"
+          autoComplete="off"
+          className={`${fieldClass} min-h-16 resize-y`}
+          style={fieldStyle}
+          placeholder={'KEY=value\nANOTHER_KEY=value'}
+          value={draft.envSecret}
+          onChange={(event) => setDraft({ ...draft, envSecret: event.target.value })}
+        />
+        <textarea
+          aria-label="Header secrets"
+          autoComplete="off"
+          className={`${fieldClass} min-h-16 resize-y`}
+          style={fieldStyle}
+          placeholder={'Authorization=Bearer ...\nX-Api-Key=value'}
+          value={draft.headerSecret}
+          onChange={(event) => setDraft({ ...draft, headerSecret: event.target.value })}
+        />
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
           Enabled
@@ -878,17 +942,82 @@ function ShortcutsPane() {
   const shortcut = useSettingsStore((state) => state.config.globalShortcut);
   const updateConfig = useSettingsStore((state) => state.updateConfig);
   const [value, setValue] = useState(shortcut);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const enabled = shortcut.trim().length > 0;
 
   useEffect(() => {
     setValue(shortcut);
   }, [shortcut]);
 
+  async function apply(next: string): Promise<void> {
+    setError('');
+    const latest = useSettingsStore.getState().config;
+    if (latest.globalShortcut === next) {
+      setValue(next);
+      return;
+    }
+    setSaving(true);
+    try {
+      await updateConfig({ ...latest, globalShortcut: next });
+      setValue(next);
+    } catch (reason) {
+      setValue(latest.globalShortcut);
+      setError(reason instanceof Error ? reason.message : 'Could not update the global shortcut.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function disable(): void {
+    const current = useSettingsStore.getState().config.globalShortcut.trim();
+    if (current) {
+      try {
+        localStorage.setItem('branchspace.shortcutBackup', current);
+      } catch {
+        // Best effort only; the shortcut can still be re-recorded.
+      }
+    }
+    void apply('');
+  }
+
+  function enable(): void {
+    let restore = 'Alt+/';
+    try {
+      restore = localStorage.getItem('branchspace.shortcutBackup') || restore;
+    } catch {
+      // Use the default when storage is unavailable.
+    }
+    void apply(restore);
+  }
+
+  function record(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setValue(shortcut);
+      return;
+    }
+    const bare = ['Control', 'Meta', 'Alt', 'Shift', 'CapsLock'];
+    if (bare.includes(event.key)) return;
+    const parts: string[] = [];
+    if (event.metaKey) parts.push('CommandOrControl');
+    else if (event.ctrlKey) parts.push('Control');
+    if (event.altKey) parts.push('Alt');
+    if (event.shiftKey) parts.push('Shift');
+    const key = event.key === ' ' ? 'Space' : event.key;
+    parts.push(key.length === 1 ? key.toUpperCase() : key);
+    event.preventDefault();
+    setValue(parts.join('+'));
+  }
+
   function commit(): void {
     const next = value.trim();
-    if (!next) return;
-    const latest = useSettingsStore.getState().config;
-    if (latest.globalShortcut === next) return;
-    void updateConfig({ ...latest, globalShortcut: next });
+    if (!next) {
+      setError('Record a shortcut or turn the global shortcut off.');
+      setValue(shortcut);
+      return;
+    }
+    void apply(next);
   }
 
   return (
@@ -906,25 +1035,40 @@ function ShortcutsPane() {
           ))}
         </tbody>
       </table>
+      <ErrorLine message={error} />
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        className="mb-3 flex w-full items-center justify-between rounded-xl px-3 py-2 text-left"
+        style={{ border: '1px solid var(--bs-border)' }}
+        onClick={() => (enabled ? disable() : enable())}
+      >
+        <span>Global shortcut</span>
+        <span style={{ color: 'var(--bs-muted)' }}>{enabled ? 'On' : 'Off'}</span>
+      </button>
       <label className="block" htmlFor="global-shortcut">
         <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
-          Global shortcut
+          Shortcut recorder
         </span>
         <input
           id="global-shortcut"
           aria-label="Global shortcut"
           className={fieldClass}
           style={fieldStyle}
-          placeholder="Alt+/"
+          placeholder="Press keys..."
           value={value}
-          onChange={(event) => setValue(event.target.value)}
-          onBlur={commit}
+          readOnly
+          disabled={saving}
           onKeyDown={(event) => {
-            if (event.key === 'Enter') {
+            if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
               event.preventDefault();
               commit();
+              return;
             }
+            record(event);
           }}
+          onBlur={commit}
         />
       </label>
     </div>
@@ -935,25 +1079,11 @@ function SystemPane() {
   const config = useSettingsStore((state) => state.config);
   const setTheme = useSettingsStore((state) => state.setTheme);
   const updateConfig = useSettingsStore((state) => state.updateConfig);
-  const [paths, setPaths] = useState<AppPaths | null>(null);
   const [pinch, setPinch] = useState(config.navigation.pinchZoomSensitivity);
-  const [error, setError] = useState('');
 
   useEffect(() => {
     setPinch(config.navigation.pinchZoomSensitivity);
   }, [config.navigation.pinchZoomSensitivity]);
-
-  useEffect(() => {
-    let alive = true;
-    void api.getAppPaths().then((next) => {
-      if (alive) setPaths(next);
-    }).catch((reason: unknown) => {
-      if (alive) setError(reason instanceof Error ? reason.message : 'Could not read storage paths');
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   function patch(recipe: (current: AppConfig) => AppConfig): void {
     const latest = useSettingsStore.getState().config;
@@ -968,7 +1098,6 @@ function SystemPane() {
   return (
     <div>
       <PaneTitle title="System" />
-      <ErrorLine message={error} />
       <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Theme</p>
       <div className="mb-4 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="Theme">
         {(['system', 'light', 'dark'] as const satisfies readonly ThemeMode[]).map((mode) => (
@@ -1012,7 +1141,7 @@ function SystemPane() {
           aria-label="Pinch zoom sensitivity"
           type="range"
           min={1}
-          max={16}
+          max={20}
           step={1}
           value={pinch}
           onChange={(event) => setPinch(Number(event.target.value))}
@@ -1067,21 +1196,6 @@ function SystemPane() {
           <span style={{ color: 'var(--bs-muted)' }}>{config.recordHistory ? 'On' : 'Off'}</span>
         </button>
       </div>
-      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Storage</p>
-      <dl className="flex flex-col gap-2">
-        <PathRow label="Data" value={paths?.dataDir} />
-        <PathRow label="Config" value={paths?.configDir} />
-        <PathRow label="Workspaces" value={paths?.workspacesDir} />
-      </dl>
-    </div>
-  );
-}
-
-function PathRow({ label, value }: { label: string; value: string | undefined }) {
-  return (
-    <div>
-      <dt style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{label}</dt>
-      <dd className="bs-mono truncate">{value ?? '...'}</dd>
     </div>
   );
 }

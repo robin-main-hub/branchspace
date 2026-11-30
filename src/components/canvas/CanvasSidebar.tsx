@@ -76,6 +76,8 @@ export function CanvasSidebar() {
   const remoteOnly = useMemo(() => remoteBoards.filter((entry) => !entry.localPresent), [remoteBoards]);
   const syncEnabled = syncMode !== 'off';
   const removeBoard = (boardId: string): void => {
+    const board = boards.find((entry) => entry.id === boardId);
+    if (!window.confirm(`Delete board "${board?.name ?? boardId}"? This cannot be undone.`)) return;
     setError('');
     void deleteBoard(boardId).catch((deleteError: unknown) => {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete board');

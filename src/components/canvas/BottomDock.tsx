@@ -51,7 +51,8 @@ export function BottomDock() {
           className="bs-dock-button inline-flex h-9 w-9 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: 'var(--bs-ink)' }}
           aria-label="Search (Cmd+K)"
-          title="Search (Cmd+K)"
+          title="Search (Cmd/Ctrl+K)"
+          aria-keyshortcuts="Meta+k Control+k"
           onClick={() => setSearchOpen(true)}
         >
           <Search {...icon} />

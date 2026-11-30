@@ -14,7 +14,7 @@ import { ShareModal } from './components/share/ShareModal';
 import { RightDocumentDrawer } from './components/editor/RightDocumentDrawer';
 import { SettingsModal } from './components/settings/SettingsModal';
 import { api } from './lib/api';
-import { useBoardStore } from './store/board-store';
+import { unbindBoardShortcuts, useBoardStore } from './store/board-store';
 import { useSettingsStore } from './store/settings-store';
 import { useSyncStore } from './store/sync-store';
 import { useModulesStore, reportModuleError } from './store/modules-store';
@@ -41,10 +41,16 @@ export function App() {
     ]);
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK') {
+      if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK' && event.shiftKey) {
         event.preventDefault(); event.stopImmediatePropagation();
         useBoardStore.getState().setSearchOpen(false);
         state().setModal(state().openModal === 'commandPalette' ? null : 'commandPalette');
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK') {
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (state().openModal === 'commandPalette') state().setModal(null);
+        useBoardStore.getState().setSearchOpen(true);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.code === 'Backslash') {
@@ -52,7 +58,7 @@ export function App() {
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => { dispose(); window.removeEventListener('keydown', onKey, true); };
+    return () => { dispose(); window.removeEventListener('keydown', onKey, true); unbindBoardShortcuts(); };
   }, []);
   const loadInitial = useBoardStore((state) => state.loadInitial);
   const loadSettings = useSettingsStore((state) => state.load);

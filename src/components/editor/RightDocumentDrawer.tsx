@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Placeholder from '@tiptap/extension-placeholder';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import { Bold, Code, Heading1, Heading2, Heading3, Italic, List, ListOrdered, Quote, Strikethrough, X } from 'lucide-react';
+import { Bold, Code, Heading1, Heading2, Heading3, Italic, List, ListOrdered, ListTodo, Minus, Quote, SquareCode, Strikethrough, X } from 'lucide-react';
 import type { Editor } from '@tiptap/react';
 import { useBoardStore } from '../../store/board-store';
 import { EditWithAiPopover, htmlToMarkdown, markdownToHtml } from './EditWithAiPopover';
@@ -293,9 +293,18 @@ function NoteEditor({ nodeId, boardId, markdown }: { nodeId: string; boardId: st
         <ToolbarButton label="Ordered list" pressed={editor.isActive('orderedList')} onClick={() => editor.chain().focus().toggleOrderedList().run()}>
           <ListOrdered {...icon} />
         </ToolbarButton>
+        <ToolbarButton label="To-do list" pressed={lineHasTodo(editor)} onClick={() => toggleTodo(editor)}>
+          <ListTodo {...icon} />
+        </ToolbarButton>
         <Divider />
         <ToolbarButton label="Blockquote" pressed={editor.isActive('blockquote')} onClick={() => editor.chain().focus().toggleBlockquote().run()}>
           <Quote {...icon} />
+        </ToolbarButton>
+        <ToolbarButton label="Code block" pressed={editor.isActive('codeBlock')} onClick={() => editor.chain().focus().toggleCodeBlock().run()}>
+          <SquareCode {...icon} />
+        </ToolbarButton>
+        <ToolbarButton label="Divider" pressed={false} onClick={() => editor.chain().focus().setHorizontalRule().run()}>
+          <Minus {...icon} />
         </ToolbarButton>
         <button
           type="button"
@@ -345,6 +354,35 @@ function HeadingButtons({ editor }: { editor: Editor }) {
 
 function Divider() {
   return <span className="mx-1 h-4 w-px" style={{ background: 'var(--bs-border)' }} aria-hidden />;
+}
+
+function lineHasTodo(editor: Editor): boolean {
+  try {
+    const { $from } = editor.state.selection;
+    return /^\s*\[[ xX]\]\s/.test($from.parent.textContent);
+  } catch {
+    return false;
+  }
+}
+
+function toggleTodo(editor: Editor): void {
+  const { state } = editor;
+  const { $from } = state.selection;
+  const text = $from.parent.textContent;
+  const match = /^\s*(\[[ xX]\]\s)/.exec(text);
+  const blockStart = $from.start($from.depth);
+  if (match?.[1]) {
+    const marker = match[1];
+    const checked = marker.toLowerCase() === '[x] ';
+    const tr = state.tr.delete(blockStart, blockStart + marker.length).insertText(checked ? '[ ] ' : '[x] ', blockStart);
+    editor.view.dispatch(tr);
+    editor.view.focus();
+    return;
+  }
+  if (!editor.isActive('bulletList')) editor.chain().focus().toggleBulletList().run();
+  const at = editor.state.selection.$from.start(editor.state.selection.$from.depth);
+  editor.view.dispatch(editor.state.tr.insertText('[ ] ', at));
+  editor.view.focus();
 }
 
 export function RightDocumentDrawer() {

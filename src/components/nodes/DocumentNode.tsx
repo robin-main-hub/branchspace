@@ -33,9 +33,41 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
   const uploadLockRef = useRef(false);
   const extractLockRef = useRef(false);
   const revealLockRef = useRef(false);
+  const openLockRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [revealing, setRevealing] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [activeCell, setActiveCell] = useState<{ row: number; column: number } | null>(null);
+  const mountedRef = useRef(true);
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+  const revokeTimersRef = useRef<Map<string, number>>(new Map());
+  const openControllersRef = useRef<Set<AbortController>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const controller of openControllersRef.current) {
+        try {
+          controller.abort();
+        } catch {
+          // Already settled.
+        }
+      }
+      openControllersRef.current.clear();
+      for (const timer of revokeTimersRef.current.values()) window.clearTimeout(timer);
+      revokeTimersRef.current.clear();
+      for (const objectUrl of objectUrlsRef.current) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Already revoked.
+        }
+      }
+      objectUrlsRef.current.clear();
+    };
+  }, []);
 
   const extension = data ? extensionOf(data.meta) : '';
   const pdf = extension === 'pdf' || (data?.meta.mime ?? '').includes('pdf');
@@ -56,8 +88,18 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     setCleanGridFingerprint(JSON.stringify(next));
   }, [gridIdentity, data?.meta.storageName, data?.text, spreadsheetFingerprint, extension, sheet, gridDirty]);
 
+  const storageName = data?.meta.storageName ?? '';
+
   useEffect(() => {
-    if (!api.isTauriRuntime() || !boardId || !data?.meta.storageName || bytes !== null) return;
+    setBytes(null);
+    setPageCount(null);
+    setCurrentPage(1);
+    setPreviewFailed(false);
+    extractedFor.current = null;
+  }, [boardId, id, storageName]);
+
+  useEffect(() => {
+    if (!api.isTauriRuntime() || !boardId || !data?.meta.storageName) return;
     const mime = data.meta.mime ?? '';
     const image = mime.startsWith('image/');
     if (!pdf && !image) return;
@@ -74,7 +116,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     return () => {
       cancelled = true;
     };
-  }, [boardId, bytes, data?.meta.mime, data?.meta.storageName, pdf]);
+  }, [boardId, id, data?.meta.storageName, data?.meta.mime, pdf]);
 
   useEffect(() => {
     if (!pdf || !bytes || !data) return;
@@ -251,6 +293,122 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
     }
   }
 
+  async function openFile() {
+    if (openLockRef.current || opening) return;
+    openLockRef.current = true;
+    setOpening(true);
+    setStatus('Opening...');
+    const requestBoardId = useBoardStore.getState().document?.id ?? '';
+    const controller = new AbortController();
+    openControllersRef.current.add(controller);
+    try {
+      if (!api.isTauriRuntime()) {
+        if (bytes) {
+          if (!mountedRef.current) return;
+          const mime = data?.meta.mime ?? 'application/octet-stream';
+          const blob = new Blob([new Uint8Array(bytes)], { type: mime });
+          const objectUrl = URL.createObjectURL(blob);
+          trackObjectUrl(objectUrl);
+          window.open(objectUrl, '_blank', 'noopener');
+          if (mountedRef.current) setStatus('');
+          return;
+        }
+        if (mountedRef.current) setStatus('Preview cannot open this file');
+        return;
+      }
+      const board = useBoardStore.getState().document;
+      const storageName = data?.meta.storageName;
+      if (!board || board.id !== requestBoardId || !storageName) {
+        if (mountedRef.current) setStatus('');
+        return;
+      }
+      if (mountedRef.current && useBoardStore.getState().document?.id === requestBoardId) {
+        setStatus('Use Reveal in folder to open this file.');
+      }
+      return;
+    } catch (error) {
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      setStatus(error instanceof Error ? error.message : 'Open failed');
+    } finally {
+      openControllersRef.current.delete(controller);
+      openLockRef.current = false;
+      if (mountedRef.current) setOpening(false);
+    }
+  }
+
+  function trackObjectUrl(objectUrl: string): void {
+    objectUrlsRef.current.add(objectUrl);
+    while (objectUrlsRef.current.size > 32) {
+      const oldest = objectUrlsRef.current.values().next().value as string | undefined;
+      if (!oldest || oldest === objectUrl) break;
+      objectUrlsRef.current.delete(oldest);
+      const pending = revokeTimersRef.current.get(oldest);
+      if (pending !== undefined) {
+        window.clearTimeout(pending);
+        revokeTimersRef.current.delete(oldest);
+      }
+      try {
+        URL.revokeObjectURL(oldest);
+      } catch {
+        // Already revoked.
+      }
+    }
+    const existing = revokeTimersRef.current.get(objectUrl);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      revokeTimersRef.current.delete(objectUrl);
+      if (!objectUrlsRef.current.delete(objectUrl)) return;
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // Already revoked.
+      }
+    }, 60000);
+    revokeTimersRef.current.set(objectUrl, timer);
+  }
+
+  function insertGridRow(at: number | undefined): void {
+    if (!grid) return;
+    const blank = grid.headers.map(() => '');
+    const rows = grid.rows.map((row) => [...row]);
+    const index = at === undefined ? rows.length : Math.min(Math.max(0, at + 1), rows.length);
+    rows.splice(index, 0, blank);
+    setGrid({ headers: [...grid.headers], rows });
+    setActiveCell({ row: index, column: Math.min(activeCell?.column ?? 0, Math.max(0, grid.headers.length - 1)) });
+  }
+
+  function deleteGridRow(at: number | undefined): void {
+    if (!grid || grid.rows.length === 0) return;
+    const index = at === undefined ? grid.rows.length - 1 : Math.min(Math.max(0, at), grid.rows.length - 1);
+    const rows = grid.rows.map((row) => [...row]).filter((_row, rowIndex) => rowIndex !== index);
+    setGrid({ headers: [...grid.headers], rows });
+    setActiveCell({ row: Math.min(index, Math.max(0, rows.length - 1)), column: Math.min(activeCell?.column ?? 0, Math.max(0, grid.headers.length - 1)) });
+  }
+
+  function insertGridColumn(at: number | undefined): void {
+    if (!grid) return;
+    const index = at === undefined ? grid.headers.length : Math.min(Math.max(0, at + 1), grid.headers.length);
+    const headers = [...grid.headers];
+    headers.splice(index, 0, `Column ${grid.headers.length + 1}`);
+    const rows = grid.rows.map((row) => {
+      const cells = [...row];
+      cells.splice(index, 0, '');
+      return cells;
+    });
+    setGrid({ headers, rows });
+    setActiveCell({ row: Math.min(activeCell?.row ?? 0, Math.max(0, rows.length - 1)), column: index });
+  }
+
+  function deleteGridColumn(at: number | undefined): void {
+    if (!grid || grid.headers.length <= 1) return;
+    const index = at === undefined ? grid.headers.length - 1 : Math.min(Math.max(0, at), grid.headers.length - 1);
+    const headers = grid.headers.filter((_header, headerIndex) => headerIndex !== index);
+    const rows = grid.rows.map((row) => row.filter((_cell, cellIndex) => cellIndex !== index));
+    setGrid({ headers, rows });
+    setActiveCell({ row: Math.min(activeCell?.row ?? 0, Math.max(0, rows.length - 1)), column: Math.min(index, Math.max(0, headers.length - 1)) });
+  }
+
   async function saveGrid() {
     if (!grid || !data) return;
     const savedFingerprint = JSON.stringify(grid);
@@ -294,6 +452,21 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
       id={id}
       selected={selected}
       className="bs-dog-ear"
+      menuItems={[
+        {
+          label: 'Open file',
+          disabled: !hasFile || opening || revealing || api.isTauriRuntime(),
+          title: api.isTauriRuntime() ? 'Use Reveal in folder to open this file.' : undefined,
+          onClick: () => void openFile(),
+        },
+        {
+          label: 'Open in default app',
+          disabled: true,
+          title: 'Use Reveal in folder to open this file.',
+          onClick: () => undefined,
+        },
+        { label: revealLabel(), disabled: !hasFile || revealing, onClick: () => void reveal() },
+      ]}
       title={data.meta.displayName || 'Document'}
       minWidth={296}
       minHeight={320}
@@ -357,6 +530,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
                         <input
                           aria-label={`Row ${rowIndex + 1} column ${column + 1}`}
                           value={row[column] ?? ''}
+                          onFocus={() => setActiveCell({ row: rowIndex, column })}
                           className="nodrag nopan nowheel w-full bg-transparent px-1 py-1 outline-none"
                           style={{ color: 'var(--bs-ink)' }}
                           onChange={(event) => {
@@ -388,10 +562,10 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
               </tbody>
             </table>
             <div className="nodrag nopan mt-2 flex flex-wrap gap-1">
-              <button type="button" onClick={() => setGrid((current) => current && ({ ...current, rows: [...current.rows, current.headers.map(() => '')] }))}>+ Row</button>
-              <button type="button" onClick={() => setGrid((current) => current && ({ ...current, headers: [...current.headers, `Column ${current.headers.length + 1}`], rows: current.rows.map((row) => [...row, '']) }))}>+ Col</button>
-              <button type="button" onClick={() => setGrid((current) => current && ({ ...current, rows: current.rows.filter((_row, index) => index !== current.rows.length - 1) }))}>Delete row</button>
-              <button type="button" onClick={() => setGrid((current) => current && (current.headers.length > 1 ? { ...current, headers: current.headers.slice(0, -1), rows: current.rows.map((row) => row.slice(0, -1)) } : current))}>Delete col</button>
+              <button type="button" onClick={() => insertGridRow(activeCell?.row)}>+ Row</button>
+              <button type="button" onClick={() => deleteGridRow(activeCell?.row)}>Delete row</button>
+              <button type="button" onClick={() => insertGridColumn(activeCell?.column)}>+ Col</button>
+              <button type="button" onClick={() => deleteGridColumn(activeCell?.column)}>Delete col</button>
               <button type="button" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void saveGrid()}>Save</button>
             </div>
           </div>
@@ -415,7 +589,10 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         <Action label={uploading ? 'Opening...' : 'Upload'} onClick={() => void triggerUpload()} disabled={uploading}>
           <Upload {...icon} />
         </Action>
-        <Action label={revealing ? 'Opening...' : revealLabel()} onClick={() => void reveal()} disabled={revealing || !hasFile}>
+        <Action label={opening ? 'Opening...' : api.isTauriRuntime() ? 'Open in default app' : 'Open'} onClick={() => void openFile()} disabled={opening || revealing || !hasFile || api.isTauriRuntime()} title={api.isTauriRuntime() ? 'Use Reveal in folder to open this file.' : undefined}>
+          <FileText {...icon} />
+        </Action>
+        <Action label={revealing ? 'Opening...' : revealLabel()} onClick={() => void reveal()} disabled={revealing || opening || !hasFile}>
           <FolderOpen {...icon} />
         </Action>
         <input
@@ -447,13 +624,14 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
   );
 }
 
-function Action({ label, onClick, children, disabled = false }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean }) {
+function Action({ label, onClick, children, disabled = false, title }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean; title?: string }) {
   return (
     <button
       type="button"
       className="bs-btn-subtle nodrag nopan inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1"
       style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
       disabled={disabled}
+      title={title}
       onClick={onClick}
     >
       {children}

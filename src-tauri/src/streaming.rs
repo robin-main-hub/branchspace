@@ -722,6 +722,397 @@ fn reference_image_prompt(
     )
 }
 
+const IMAGE_REFERENCE_MAX_COUNT: usize = 4;
+const IMAGE_REFERENCE_TOTAL_MAX_BYTES: usize = 20 * 1024 * 1024;
+const IMAGE_HTTP_BODY_CAP: usize = 48 * 1024 * 1024;
+const IMAGE_DECODED_MAX_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ImageReference {
+    mime_type: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageReferencePlan {
+    OpenAiEdits,
+    GoogleInline,
+    TextOnly,
+}
+
+#[derive(Debug)]
+enum ImageRequestFailure {
+    Unsupported,
+    Failed(CoreError),
+}
+
+fn is_gpt_image_model(model: &str) -> bool {
+    model.starts_with("gpt-image") || model == "chatgpt-image-latest"
+}
+
+fn reference_image_request_plan(provider: &ProviderConfig, model_id: &str) -> ImageReferencePlan {
+    let model = model_id.to_ascii_lowercase();
+    match provider.kind {
+        ProviderKind::OpenAi if model == "dall-e-2" || is_gpt_image_model(&model) => {
+            ImageReferencePlan::OpenAiEdits
+        }
+        ProviderKind::Google if model.starts_with("gemini") && model.contains("image") => {
+            ImageReferencePlan::GoogleInline
+        }
+        _ => ImageReferencePlan::TextOnly,
+    }
+}
+
+fn openai_edits_supported(
+    model_id: &str,
+    aspect_ratio: &str,
+    references: &[ImageReference],
+) -> bool {
+    let model = model_id.to_ascii_lowercase();
+    if references.is_empty() {
+        return false;
+    }
+    if model == "dall-e-2" {
+        return references.len() == 1
+            && references[0].mime_type == "image/png"
+            && image_size_for_ratio(aspect_ratio) == "1024x1024";
+    }
+    references.iter().all(|reference| {
+        matches!(
+            reference.mime_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp"
+        )
+    })
+}
+
+async fn collect_connected_image_references(
+    state: &AppState,
+    board_id: &str,
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+) -> Vec<ImageReference> {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut references = Vec::new();
+    let mut total_bytes = 0usize;
+    for edge in board.edges.iter().filter(|edge| edge.target == node_id) {
+        if references.len() >= IMAGE_REFERENCE_MAX_COUNT {
+            break;
+        }
+        let Some(node) = nodes_by_id.get(edge.source.as_str()) else {
+            continue;
+        };
+        let NodeData::Image(image) = &node.data else {
+            continue;
+        };
+        let storage_name = image.storage_name.as_deref().unwrap_or_default();
+        if storage_name.is_empty() {
+            continue;
+        }
+        let max_bytes = providers::provider_max_image_bytes(ProviderKind::OpenAi);
+        if let Some((mime_type, bytes)) = data_url_bytes(storage_name) {
+            if bytes.len() <= max_bytes
+                && total_bytes + bytes.len() <= IMAGE_REFERENCE_TOTAL_MAX_BYTES
+            {
+                total_bytes += bytes.len();
+                references.push(ImageReference { mime_type, bytes });
+            }
+            continue;
+        }
+        let Some(mime_type) = stored_image_mime(storage_name) else {
+            continue;
+        };
+        match read_board_asset_bounded(state, board_id, "images", storage_name, max_bytes).await {
+            AssetRead::Ok(bytes)
+                if total_bytes + bytes.len() <= IMAGE_REFERENCE_TOTAL_MAX_BYTES =>
+            {
+                total_bytes += bytes.len();
+                references.push(ImageReference { mime_type, bytes });
+            }
+            AssetRead::TooLarge | AssetRead::IoError => {}
+            AssetRead::Ok(_) => {}
+        }
+    }
+    references
+}
+
+fn image_size_for_ratio(aspect_ratio: &str) -> &'static str {
+    match aspect_ratio {
+        "16:9" | "3:2" | "4:3" => "1536x1024",
+        "9:16" | "2:3" | "3:4" => "1024x1536",
+        _ => "1024x1024",
+    }
+}
+
+fn append_multipart_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(value.as_bytes());
+    body.extend_from_slice(b"\r\n");
+}
+
+fn append_multipart_image(
+    body: &mut Vec<u8>,
+    boundary: &str,
+    name: &str,
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+) {
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(format!("Content-Type: {mime_type}\r\n\r\n").as_bytes());
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n");
+}
+
+fn build_openai_edits_body(
+    boundary: &str,
+    model_id: &str,
+    prompt: &str,
+    aspect_ratio: &str,
+    references: &[ImageReference],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    append_multipart_field(&mut body, boundary, "model", model_id);
+    append_multipart_field(&mut body, boundary, "prompt", prompt);
+    append_multipart_field(
+        &mut body,
+        boundary,
+        "size",
+        image_size_for_ratio(aspect_ratio),
+    );
+    if model_id.eq_ignore_ascii_case("dall-e-2") {
+        append_multipart_field(&mut body, boundary, "response_format", "b64_json");
+    }
+    for (index, reference) in references.iter().enumerate() {
+        let extension = reference.mime_type.rsplit('/').next().unwrap_or("png");
+        append_multipart_image(
+            &mut body,
+            boundary,
+            "image[]",
+            &format!("reference-{index}.{extension}"),
+            &reference.mime_type,
+            &reference.bytes,
+        );
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn google_image_payload(value: &Value) -> Option<&str> {
+    value
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)?
+        .iter()
+        .find_map(|part| {
+            part.pointer("/inlineData/data")
+                .or_else(|| part.pointer("/inline_data/data"))
+                .and_then(Value::as_str)
+        })
+}
+
+fn decode_reference_image_payload(value: &Value) -> Result<Vec<u8>, CoreError> {
+    let encoded = [
+        "/data/0/b64_json",
+        "/images/0/b64_json",
+        "/image/base64",
+        "/predictions/0/bytesBase64Encoded",
+    ]
+    .iter()
+    .find_map(|pointer| value.pointer(pointer).and_then(|item| item.as_str()))
+    .or_else(|| google_image_payload(value));
+    let Some(encoded) = encoded else {
+        return Err(CoreError::ProviderError);
+    };
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+        .map_err(|_| CoreError::ProviderError)?;
+    if bytes.is_empty() || bytes.len() > IMAGE_DECODED_MAX_BYTES {
+        return Err(CoreError::ProviderError);
+    }
+    Ok(bytes)
+}
+
+fn classify_image_status(status: u16, body: &str) -> ImageRequestFailure {
+    let lowered = body.to_ascii_lowercase();
+    let unsupported = matches!(status, 404 | 405 | 501)
+        || (status == 400
+            && (lowered.contains("not supported")
+                || lowered.contains("unsupported")
+                || lowered.contains("does not support")));
+    if unsupported {
+        ImageRequestFailure::Unsupported
+    } else {
+        ImageRequestFailure::Failed(CoreError::ProviderError)
+    }
+}
+
+async fn openai_image_edits(
+    provider: &ProviderConfig,
+    secret: &str,
+    model_id: &str,
+    prompt: &str,
+    aspect_ratio: &str,
+    references: &[ImageReference],
+) -> Result<Vec<u8>, ImageRequestFailure> {
+    let base = providers::provider_base_url(provider).map_err(ImageRequestFailure::Failed)?;
+    let url = format!("{base}/images/edits");
+    let boundary = format!("BranchSpace{}", uuid::Uuid::new_v4().simple());
+    let body = build_openai_edits_body(&boundary, model_id, prompt, aspect_ratio, references);
+    let client = providers::build_provider_client().map_err(ImageRequestFailure::Failed)?;
+    let mut response = client
+        .post(url)
+        .header("authorization", format!("Bearer {secret}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?;
+    let status = response.status();
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?
+    {
+        let room = IMAGE_HTTP_BODY_CAP.saturating_sub(buffer.len());
+        if room == 0 {
+            break;
+        }
+        let take = chunk.len().min(room);
+        buffer.extend_from_slice(&chunk[..take]);
+        if buffer.len() >= IMAGE_HTTP_BODY_CAP {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buffer).into_owned();
+    if !status.is_success() {
+        return Err(classify_image_status(status.as_u16(), &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?;
+    decode_reference_image_payload(&value).map_err(ImageRequestFailure::Failed)
+}
+
+async fn google_inline_image(
+    provider: &ProviderConfig,
+    secret: &str,
+    model_id: &str,
+    prompt: &str,
+    aspect_ratio: &str,
+    references: &[ImageReference],
+) -> Result<Vec<u8>, ImageRequestFailure> {
+    if !model_id
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return Err(ImageRequestFailure::Failed(CoreError::ProviderError));
+    }
+    let base = providers::provider_base_url(provider).map_err(ImageRequestFailure::Failed)?;
+    let url = format!("{base}/v1beta/models/{model_id}:generateContent");
+    let mut parts = vec![json!({"text": prompt})];
+    for reference in references {
+        parts.push(json!({
+            "inlineData": {
+                "mimeType": reference.mime_type,
+                "data": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &reference.bytes,
+                ),
+            }
+        }));
+    }
+    let body = json!({
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "responseModalities": ["TEXT", "IMAGE"],
+            "imageConfig": {"aspectRatio": aspect_ratio},
+        },
+    });
+    let client = providers::build_provider_client().map_err(ImageRequestFailure::Failed)?;
+    let mut response = client
+        .post(url)
+        .header("x-goog-api-key", secret)
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?;
+    let status = response.status();
+    let mut buffer: Vec<u8> = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?
+    {
+        let room = IMAGE_HTTP_BODY_CAP.saturating_sub(buffer.len());
+        if room == 0 {
+            break;
+        }
+        let take = chunk.len().min(room);
+        buffer.extend_from_slice(&chunk[..take]);
+        if buffer.len() >= IMAGE_HTTP_BODY_CAP {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&buffer).into_owned();
+    if !status.is_success() {
+        return Err(classify_image_status(status.as_u16(), &text));
+    }
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|_| ImageRequestFailure::Failed(CoreError::ProviderError))?;
+    decode_reference_image_payload(&value).map_err(ImageRequestFailure::Failed)
+}
+
+async fn generate_image_with_references(
+    provider: &ProviderConfig,
+    secret: &str,
+    model_id: &str,
+    prompt: &str,
+    aspect_ratio: &str,
+    references: &[ImageReference],
+) -> Result<Vec<u8>, CoreError> {
+    let fallback = || providers::generate_image(provider, secret, model_id, prompt, aspect_ratio);
+    if references.is_empty() {
+        return fallback().await;
+    }
+    match reference_image_request_plan(provider, model_id) {
+        ImageReferencePlan::OpenAiEdits => {
+            if !openai_edits_supported(model_id, aspect_ratio, references) {
+                return fallback().await;
+            }
+            match openai_image_edits(provider, secret, model_id, prompt, aspect_ratio, references)
+                .await
+            {
+                Ok(bytes) => Ok(bytes),
+                Err(ImageRequestFailure::Unsupported) => fallback().await,
+                Err(ImageRequestFailure::Failed(error)) => Err(error),
+            }
+        }
+        ImageReferencePlan::GoogleInline => {
+            match google_inline_image(provider, secret, model_id, prompt, aspect_ratio, references)
+                .await
+            {
+                Ok(bytes) => Ok(bytes),
+                Err(ImageRequestFailure::Unsupported) => fallback().await,
+                Err(ImageRequestFailure::Failed(error)) => Err(error),
+            }
+        }
+        ImageReferencePlan::TextOnly => fallback().await,
+    }
+}
+
 fn message_text(message: &ChatMessage) -> String {
     let mut text = String::new();
     for part in &message.parts {
@@ -2105,9 +2496,19 @@ pub async fn generate_image(
 ) -> Result<(), CoreError> {
     branchspace_core::security::validate_entity_id(&request.board_id)?;
     branchspace_core::security::validate_entity_id(&request.node_id)?;
-    let reference_prompt = match state.storage.load_board(&request.board_id).await {
-        Ok(document) => reference_image_prompt(&document, &request.node_id),
-        Err(_) => String::new(),
+    let (reference_prompt, references) = match state.storage.load_board(&request.board_id).await {
+        Ok(document) => {
+            let prompt = reference_image_prompt(&document, &request.node_id);
+            let references = collect_connected_image_references(
+                state,
+                &request.board_id,
+                &document,
+                &request.node_id,
+            )
+            .await;
+            (prompt, references)
+        }
+        Err(_) => (String::new(), Vec::new()),
     };
     let effective_prompt = if reference_prompt.is_empty() {
         request.prompt.clone()
@@ -2117,12 +2518,13 @@ pub async fn generate_image(
     let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
     let provider = find_provider(&config, &request.model.provider_id)?;
     let secret = provider_secret(state, &provider.id)?;
-    let bytes = providers::generate_image(
+    let bytes = generate_image_with_references(
         &provider,
         &secret,
         &request.model.model_id,
         &effective_prompt,
         &request.aspect_ratio,
+        &references,
     )
     .await?;
     let asset = state
@@ -2678,6 +3080,115 @@ mod tests {
         assert!(prompt.contains("connected image"));
         assert!(!prompt.contains("data:image/"));
         assert!(!prompt.contains("base64"));
+    }
+
+    #[test]
+    fn image_reference_plan_matches_provider_capabilities() {
+        let openai = ProviderConfig {
+            id: "openai".to_owned(),
+            kind: ProviderKind::OpenAi,
+            display_name: "OpenAI".to_owned(),
+            enabled: true,
+            base_url: None,
+            wire_protocol: None,
+        };
+        let google = ProviderConfig {
+            id: "google".to_owned(),
+            kind: ProviderKind::Google,
+            display_name: "Google".to_owned(),
+            enabled: true,
+            base_url: None,
+            wire_protocol: None,
+        };
+        assert_eq!(
+            reference_image_request_plan(&openai, "gpt-image-1"),
+            ImageReferencePlan::OpenAiEdits
+        );
+        assert_eq!(
+            reference_image_request_plan(&openai, "chatgpt-image-latest"),
+            ImageReferencePlan::OpenAiEdits
+        );
+        assert_eq!(
+            reference_image_request_plan(&openai, "dall-e-3"),
+            ImageReferencePlan::TextOnly
+        );
+        assert_eq!(
+            reference_image_request_plan(&google, "gemini-2.5-flash-image"),
+            ImageReferencePlan::GoogleInline
+        );
+        assert_eq!(
+            reference_image_request_plan(&google, "imagen-4.0-generate-001"),
+            ImageReferencePlan::TextOnly
+        );
+    }
+
+    #[test]
+    fn openai_edits_body_carries_real_image_bytes() {
+        let reference = ImageReference {
+            mime_type: "image/png".to_owned(),
+            bytes: vec![0x89, b'P', b'N', b'G', 1, 2, 3],
+        };
+        let body = build_openai_edits_body(
+            "boundary",
+            "gpt-image-1",
+            "make it blue",
+            "1:1",
+            &[reference],
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"image[]\"; filename=\"reference-0.png\""));
+        assert!(text.contains("Content-Type: image/png"));
+        assert!(body
+            .windows(7)
+            .any(|window| window == [0x89, b'P', b'N', b'G', 1, 2, 3]));
+        assert!(!text.contains("data:image/"));
+        assert!(!text.contains("response_format"));
+    }
+
+    #[test]
+    fn dall_e_2_edits_are_text_only_without_one_square_png() {
+        let png = ImageReference {
+            mime_type: "image/png".to_owned(),
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        };
+        let gif = ImageReference {
+            mime_type: "image/gif".to_owned(),
+            bytes: vec![b'G', b'I', b'F'],
+        };
+        assert!(openai_edits_supported(
+            "dall-e-2",
+            "1:1",
+            std::slice::from_ref(&png)
+        ));
+        assert!(!openai_edits_supported(
+            "dall-e-2",
+            "16:9",
+            std::slice::from_ref(&png)
+        ));
+        assert!(!openai_edits_supported(
+            "dall-e-2",
+            "1:1",
+            &[png.clone(), png.clone()]
+        ));
+        assert!(!openai_edits_supported("dall-e-2", "1:1", &[gif]));
+    }
+
+    #[test]
+    fn google_image_payload_reads_parts_after_text() {
+        let payload = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"text": "here is the image"},
+                        {"inlineData": {"mimeType": "image/png", "data": "aGVsbG8="}}
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            decode_reference_image_payload(&payload).unwrap(),
+            b"hello".to_vec()
+        );
     }
 
     #[test]

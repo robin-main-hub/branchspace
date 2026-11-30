@@ -15,6 +15,14 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const fetchLockRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     setUrl(data?.url ?? '');
@@ -37,14 +45,18 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
     fetchLockRef.current = true;
     setBusy(true);
     setError('');
+    const requestBoardId = board.id;
     try {
       const saved = await api.webScrape(board.id, id, target, board.revision);
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
+      if (saved.id !== requestBoardId) return;
       useBoardStore.getState().adoptReloadedBoard(saved);
     } catch (caught) {
+      if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       setError(caught instanceof Error ? caught.message : 'Could not fetch the page');
     } finally {
       fetchLockRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -56,6 +68,17 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       title={data.title?.trim() || 'Web page'}
       minWidth={260}
       minHeight={180}
+      menuItems={[
+        {
+          label: 'Open link',
+          disabled: !safe,
+          title: data.url,
+          onClick: () => {
+            if (safe) void api.openExternalUrl(safe);
+          },
+        },
+        { label: resolved ? 'Refresh page' : 'Fetch page', disabled: busy, onClick: () => void fetchPage() },
+      ]}
       onTitleChange={(title) => {
         const node = useBoardStore.getState().document?.nodes.find((item) => item.id === id);
         if (!node || node.data.kind !== 'webpage') return;
@@ -91,32 +114,30 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
           Open in Browser
         </button>
       </div>
-      {!resolved ? (
-        <div className="nodrag nopan flex items-center gap-1 px-2 pb-1">
-          <input
-            value={url}
-            aria-label="Page URL"
-            placeholder="https://"
-            className="nodrag nopan nowheel min-w-0 flex-1 bg-transparent outline-none"
-            style={{ color: 'var(--bs-ink)', fontSize: 13 }}
-            onChange={(event) => setUrl(event.target.value)}
-            onKeyDown={(event) => {
-              if (isImeConfirm(event)) return;
-              if (event.key === 'Enter') void fetchPage();
-            }}
-          />
-          <button
-            type="button"
-            className="bs-btn-primary nodrag nopan inline-flex items-center gap-1 rounded-lg px-2 py-1"
-            disabled={busy}
-            style={{ color: 'var(--bs-ink)', fontSize: 12 }}
-            onClick={() => void fetchPage()}
-          >
-            <RefreshCw {...icon} />
-            Fetch
-          </button>
-        </div>
-      ) : null}
+      <div className="nodrag nopan flex items-center gap-1 px-2 pb-1">
+        <input
+          value={url}
+          aria-label="Page URL"
+          placeholder="https://"
+          className="nodrag nopan nowheel min-w-0 flex-1 bg-transparent outline-none"
+          style={{ color: 'var(--bs-ink)', fontSize: 13 }}
+          onChange={(event) => setUrl(event.target.value)}
+          onKeyDown={(event) => {
+            if (isImeConfirm(event)) return;
+            if (event.key === 'Enter') void fetchPage();
+          }}
+        />
+        <button
+          type="button"
+          className="bs-btn-primary nodrag nopan inline-flex items-center gap-1 rounded-lg px-2 py-1"
+          disabled={busy}
+          style={{ color: 'var(--bs-ink)', fontSize: 12 }}
+          onClick={() => void fetchPage()}
+        >
+          <RefreshCw {...icon} />
+          {resolved ? 'Re-fetch' : 'Fetch'}
+        </button>
+      </div>
       <div className="nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-3 pb-3">
         {error ? <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{error}</p> : null}
         {data.markdown ? (
