@@ -23,8 +23,8 @@ export function CanvasFilterBar() {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const state = useCanvasFilterStore.getState();
       if (!state.open) return;
+      // Close the panel only; keep the active filter so Esc never wipes it.
       state.setOpen(false);
-      state.clear();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -46,9 +46,8 @@ export function CanvasFilterBar() {
         aria-pressed={filter.statusIds.includes(status.id)} onClick={() => filter.toggleStatus(status.id)}>
         <span aria-hidden style={{ width: 7, height: 7, borderRadius: '50%', background: statusColorTokens(status.color).dot }} />{status.name}
       </button>)}</div>
-      <div className="flex flex-wrap gap-1">{tags.slice(0, 8).map(([tag]) => <button key={tag} type="button" className="bs-filter-chip"
-        aria-pressed={filter.tags.includes(tag)} onClick={() => filter.toggleTag(tag)}>{tag}</button>)}
-        {tags.length > 8 ? <span className="text-xs" title={tags.slice(8).map(([tag]) => tag).join(', ')}>+{tags.length - 8}</span> : null}
+      <div className="flex flex-wrap gap-1">{tags.map(([tag]) => <button key={tag} type="button" className="bs-filter-chip"
+        aria-pressed={filter.tags.some((active) => active.toLocaleLowerCase() === tag.toLocaleLowerCase())} onClick={() => filter.toggleTag(tag)}>{tag}</button>)}
       </div>
       <button type="button" className="bs-filter-chip" aria-pressed={filter.onlyOpenTasks} onClick={filter.toggleOpenTasks}>미완료 있음</button>
       <div className="flex items-center justify-between gap-2 text-xs"><output aria-label="일치 문서 수" aria-live="polite">{matches}/{count}</output>

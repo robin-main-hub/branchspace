@@ -47,6 +47,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
   const persistedRatio = data?.generation?.aspectRatio ?? '1:1';
   const persistedProviderId = data?.generation?.providerId ?? '';
   const persistedModelId = data?.generation?.modelId ?? '';
+  const hasDataStorage = Boolean(data?.storageName?.startsWith('data:'));
 
   useEffect(() => {
     setPrompt(persistedPrompt);
@@ -280,6 +281,11 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     const controller = new AbortController();
     downloadControllersRef.current.add(controller);
     try {
+      if (api.isTauriRuntime()) {
+        const suggestedName = data.alt?.trim() || 'image.png';
+        await api.exportNodeAsset(board.id, id, suggestedName);
+        return;
+      }
       await downloadImage(remote, data.alt?.trim() || 'image', {
         signal: controller.signal,
         trackUrl: trackObjectUrl,
@@ -390,18 +396,17 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
             void download();
           },
         },
-        { label: 'Reveal in folder', onClick: () => void reveal() },
+        ...(hasDataStorage ? [] : [{ label: 'Reveal in folder', onClick: () => void reveal() }]),
       ]}
       onTitleChange={(title) => void updateNodeData(id, { ...data, alt: title })}
     >
-      <button
-        type="button"
-        className="nodrag relative min-h-0 flex-1 overflow-hidden"
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden"
+        onDoubleClick={() => {
+          if (remote) setLightbox(true);
+        }}
         onClick={() => {
-          if (remote) {
-            setLightbox(true);
-            return;
-          }
+          if (remote) return;
           if (data.generation?.status === 'running' || busy) return;
           void upload();
         }}
@@ -413,7 +418,21 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
             {data.generation?.status === 'running' || busy ? 'Generating' : 'No image yet'}
           </span>
         )}
-      </button>
+        {remote ? (
+          <button
+            type="button"
+            aria-label="Expand image"
+            className="bs-card-actions nodrag nopan absolute top-2 right-2 z-10 rounded-full px-2 py-1"
+            style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 11, boxShadow: 'var(--bs-node-shadow)' }}
+            onClick={(event) => {
+              event.stopPropagation();
+              setLightbox(true);
+            }}
+          >
+            Expand
+          </button>
+        ) : null}
+      </div>
       {remote ? (
         <button
           type="button"
@@ -545,14 +564,16 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
                   >
                     Download
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void reveal()}
-                    className="bs-btn-subtle rounded-lg px-3 py-1"
-                    style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
-                  >
-                    Reveal
-                  </button>
+                  {hasDataStorage ? null : (
+                    <button
+                      type="button"
+                      onClick={() => void reveal()}
+                      className="bs-btn-subtle rounded-lg px-3 py-1"
+                      style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }}
+                    >
+                      Reveal
+                    </button>
+                  )}
                   <button type="button" className="bs-btn-subtle rounded-lg px-3 py-1" style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12 }} onClick={() => setLightbox(false)}>
                     Close
                   </button>

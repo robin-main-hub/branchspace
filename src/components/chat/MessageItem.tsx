@@ -96,6 +96,17 @@ export function MessageItem({
   }, []);
 
   useEffect(() => {
+    if (!pill) return;
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target;
+      if (target instanceof Element && target.closest('[data-bs-selection-pill]')) return;
+      setPill(null);
+    }
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [pill]);
+
+  useEffect(() => {
     if (!hovered && !focused) return;
     function onKey(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
@@ -128,19 +139,22 @@ export function MessageItem({
   }, [focused, hovered, message.id, onBranchRight, onEditInBranch, onRegenerate]);
 
   function onCopy(): void {
-    void copyText(messageText(message)).then(() => {
-      if (!aliveRef.current) return;
-      setCopied(true);
-      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-      copiedTimer.current = window.setTimeout(() => {
-        if (!aliveRef.current) {
+    void copyText(messageText(message)).then(
+      () => {
+        if (!aliveRef.current) return;
+        setCopied(true);
+        if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = window.setTimeout(() => {
+          if (!aliveRef.current) {
+            copiedTimer.current = null;
+            return;
+          }
+          setCopied(false);
           copiedTimer.current = null;
-          return;
-        }
-        setCopied(false);
-        copiedTimer.current = null;
-      }, 1500);
-    });
+        }, 1500);
+      },
+      () => undefined,
+    );
   }
 
   function onMouseUp() {
@@ -177,7 +191,7 @@ export function MessageItem({
   return (
     <article
       ref={articleRef}
-      className="group relative"
+      className="nodrag group relative"
       tabIndex={0}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
@@ -189,7 +203,7 @@ export function MessageItem({
       onMouseUp={onMouseUp}
     >
       <div
-        className={user ? 'bs-prose ml-auto max-w-[92%] rounded-xl' : 'bs-prose w-full'}
+        className={user ? 'bs-prose nodrag ml-auto max-w-[92%] rounded-xl' : 'bs-prose nodrag w-full'}
         style={user ? { background: 'var(--bs-well)', padding: '10px 14px' } : undefined}
       >
         {message.parts.map((part, index) => (
@@ -247,6 +261,7 @@ export function MessageItem({
       {pill
         ? createPortal(
             <div
+              data-bs-selection-pill="true"
               className="nodrag nopan flex items-center gap-1"
               style={{
                 position: 'fixed',
@@ -566,10 +581,16 @@ function MarkdownAnchor({ href, children }: ComponentProps<'a'>) {
   );
 }
 
-function MarkdownCode({ className, children }: ComponentProps<'code'>) {
+type MarkdownCodeProps = ComponentProps<'code'> & {
+  node?: { position?: { start?: { line?: number }; end?: { line?: number } } };
+};
+
+function MarkdownCode({ className, children, node }: MarkdownCodeProps) {
   const source = String(children).replace(/\n$/, '');
   const language = /language-([\w#+-]+)/.exec(className ?? '')?.[1];
-  const block = Boolean(language) || source.includes('\n');
+  const startLine = node?.position?.start?.line;
+  const endLine = node?.position?.end?.line;
+  const block = Boolean(language) || source.includes('\n') || (startLine !== undefined && endLine !== undefined && startLine !== endLine);
   if (!block) {
     return (
       <code className="bs-mono" style={{ background: 'var(--bs-well)', borderRadius: 6, padding: '0 4px' }}>
@@ -615,20 +636,22 @@ function CodeBlock({ language, source }: { language: string; source: string }) {
           style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
           onClick={() => {
             void copyText(source)
-              .catch(() => undefined)
-              .then(() => {
-                if (!mountedRef.current) return;
-                setCopied(true);
-                if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-                timerRef.current = window.setTimeout(() => {
-                  if (!mountedRef.current) {
+              .then(
+                () => {
+                  if (!mountedRef.current) return;
+                  setCopied(true);
+                  if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+                  timerRef.current = window.setTimeout(() => {
+                    if (!mountedRef.current) {
+                      timerRef.current = null;
+                      return;
+                    }
+                    setCopied(false);
                     timerRef.current = null;
-                    return;
-                  }
-                  setCopied(false);
-                  timerRef.current = null;
-                }, 1500);
-              });
+                  }, 1500);
+                },
+                () => undefined,
+              );
           }}
         >
           {copied ? 'Copied' : 'Copy'}

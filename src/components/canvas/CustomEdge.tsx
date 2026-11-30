@@ -126,7 +126,7 @@ export function CustomEdge({
         path={path}
         markerStart={markerStart}
         markerEnd={markerEnd}
-        interactionWidth={interactionWidth ?? 72}
+        interactionWidth={interactionWidth ?? (ancestorOfSelection ? 72 : 20)}
         className={baseClassName}
         data-color={edgeColor(data)}
         data-selected={touchesSelected ? 'true' : 'false'}

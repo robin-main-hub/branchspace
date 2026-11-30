@@ -152,7 +152,7 @@ type BoardState = {
   updateNodeData: (nodeId: string, data: NodeData) => Promise<void>;
   updateNoteMarkdownSafe: (boardId: string, nodeId: string, expectedMarkdown: string, nextMarkdown: string) => Promise<{ status: 'saved' } | { status: 'conflict'; remoteMarkdown: string }>;
   updateNodePosition: (nodeId: string, position: NodePosition) => Promise<void>;
-  resizeNode: (nodeId: string, width: number, height: number, data?: NodeData) => Promise<void>;
+  resizeNode: (nodeId: string, width: number, height: number, data?: NodeData, position?: NodePosition) => Promise<void>;
   setNodeColor: (nodeId: string, color: string | null) => Promise<void>;
   deleteNodes: (nodeIds: string[]) => Promise<void>;
   duplicateSelected: () => Promise<void>;
@@ -171,7 +171,7 @@ type BoardState = {
   ungroupNode: (nodeId: string) => Promise<void>;
   unstackDeck: (nodeId: string) => Promise<void>;
   toggleDeckExpanded: (nodeId: string) => Promise<void>;
-  tidyUpLayout: () => Promise<void>;
+  tidyUpLayout: (nodeIds?: string[]) => Promise<void>;
   pushPendingApproval: (approval: PendingApproval) => void;
   setPendingApprovals: (approvals: PendingApproval[]) => void;
   resolveApproval: (decision: ApprovalDecision) => Promise<void>;
@@ -419,6 +419,52 @@ function signature(document: BoardDocument): string {
     nodes: document.nodes,
     edges: document.edges,
   });
+}
+
+function mergeRustOwnedNodeFields(target: BoardNode, source: BoardNode): void {
+  const targetData = target.data;
+  const sourceData = source.data;
+  if (targetData.kind === 'chat' && sourceData.kind === 'chat') {
+    targetData.messages = clone(sourceData.messages);
+    targetData.isStreaming = sourceData.isStreaming;
+    return;
+  }
+  if (targetData.kind === 'image' && sourceData.kind === 'image') {
+    if (sourceData.storageName !== undefined) targetData.storageName = sourceData.storageName;
+    if (sourceData.generation !== undefined) targetData.generation = clone(sourceData.generation);
+    return;
+  }
+  if (targetData.kind === 'document' && sourceData.kind === 'document') {
+    targetData.meta = clone(sourceData.meta);
+    if (sourceData.text !== undefined) targetData.text = sourceData.text;
+    else delete targetData.text;
+    if (sourceData.spreadsheet !== undefined) targetData.spreadsheet = clone(sourceData.spreadsheet);
+    else delete targetData.spreadsheet;
+    return;
+  }
+  if (targetData.kind === 'webpage' && sourceData.kind === 'webpage') {
+    if (sourceData.excerpt !== undefined) targetData.excerpt = sourceData.excerpt;
+    else delete targetData.excerpt;
+    if (sourceData.markdown !== undefined) targetData.markdown = sourceData.markdown;
+    else delete targetData.markdown;
+    return;
+  }
+  if (targetData.kind === 'mediaPost' && sourceData.kind === 'mediaPost') {
+    if (sourceData.transcript !== undefined) targetData.transcript = sourceData.transcript;
+    else delete targetData.transcript;
+    if (sourceData.thumbnailStorageName !== undefined) targetData.thumbnailStorageName = sourceData.thumbnailStorageName;
+    else delete targetData.thumbnailStorageName;
+  }
+}
+
+function mergeRustOwnedSnapshot(snapshot: BoardDocument, reloaded: BoardDocument): BoardDocument {
+  const next = clone(snapshot);
+  const latest = new Map(reloaded.nodes.map((node) => [node.id, node] as const));
+  for (const node of next.nodes) {
+    const source = latest.get(node.id);
+    if (source) mergeRustOwnedNodeFields(node, source);
+  }
+  return next;
 }
 
 function viewportCenter(document: BoardDocument, width: number, height: number): NodePosition {
@@ -807,6 +853,7 @@ const LAST_BOARD_KEY = 'branchspace.lastBoardId';
 
 type ClipboardPayload = { nodes: BoardNode[]; edges: BoardEdge[] };
 let nodeClipboard: ClipboardPayload | null = null;
+let pasteCount = 0;
 
 function absolutePosition(node: BoardNode, byId: ReadonlyMap<string, BoardNode>): NodePosition {
   const position = { ...node.position };
@@ -838,7 +885,7 @@ function copyPayload(document: BoardDocument, selected: readonly string[]): Clip
   return { nodes, edges: clone(document.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target))) };
 }
 
-async function pastePayload(payload: ClipboardPayload, boardId: string): Promise<void> {
+async function pastePayload(payload: ClipboardPayload, boardId: string, rootOffset = 32): Promise<void> {
   if (!payload.nodes.length) return;
   const idMap = new Map(payload.nodes.map((node) => [node.id, newId('n')]));
   const nodes = payload.nodes.map((node) => {
@@ -848,7 +895,7 @@ async function pastePayload(payload: ClipboardPayload, boardId: string): Promise
     if (parent) copy.parentId = parent;
     else {
       delete copy.parentId;
-      copy.position = { x: node.position.x + 32, y: node.position.y + 32 };
+      copy.position = { x: node.position.x + rootOffset, y: node.position.y + rootOffset };
     }
     if (copy.data.kind === 'chat') {
       copy.data.isStreaming = false;
@@ -1125,11 +1172,12 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       if (node) node.position = position;
     });
   },
-  resizeNode: async (nodeId, width, height, data) => {
+  resizeNode: async (nodeId, width, height, data, position) => {
     await publish((draft) => {
       const node = draft.nodes.find((item) => item.id === nodeId);
       if (!node) return;
       if (data) node.data = data;
+      if (position) node.position = { ...position };
       node.width = width;
       node.height = height;
     });
@@ -1180,10 +1228,14 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   copySelected: () => {
     const { document, selectedNodeIds } = get();
     nodeClipboard = document ? copyPayload(document, selectedNodeIds) : null;
+    pasteCount = 0;
   },
   pasteNodes: async () => {
     const boardId = get().document?.id;
-    if (nodeClipboard && boardId) await pastePayload(clone(nodeClipboard), boardId);
+    if (!nodeClipboard || !boardId) return;
+    pasteCount += 1;
+    const offset = 32 * pasteCount;
+    await pastePayload(clone(nodeClipboard), boardId, offset);
   },
   moveNodesAfterDrag: async (moved) => {
     if (!moved.length) return;
@@ -1403,23 +1455,60 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       node.data = { ...node.data, expanded: !node.data.expanded };
     });
   },
-  tidyUpLayout: async () => {
+  tidyUpLayout: async (nodeIds) => {
     const document = get().document;
     if (!document) return;
+    const scope = nodeIds && nodeIds.length > 0 ? new Set(nodeIds) : null;
+    const targets = document.nodes.filter((node) => !scope || scope.has(node.id));
+    if (targets.length === 0) return;
     const positions = await computeElkLayout(
-      document.nodes.map((node) => ({
+      targets.map((node) => ({
         id: node.id,
         width: node.width ?? NODE_SIZE[node.type].width,
         height: node.height ?? NODE_SIZE[node.type].height,
-        ...(node.parentId ? { parentId: node.parentId } : {}),
+        ...(node.parentId && (!scope || scope.has(node.parentId)) ? { parentId: node.parentId } : {}),
       })),
-      document.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })),
+      document.edges
+        .filter((edge) => targets.some((node) => node.id === edge.source) && targets.some((node) => node.id === edge.target))
+        .map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })),
       'RIGHT',
     );
     await publish((draft) => {
-      for (const node of draft.nodes) {
+      const nextPositions = new Map<string, NodePosition>();
+      for (const node of targets) {
         const position = positions.get(node.id);
-        if (position) node.position = { x: position.x, y: position.y };
+        if (!position) continue;
+        const parentInLayout = node.parentId && (!scope || scope.has(node.parentId));
+        if (node.parentId && parentInLayout) {
+          const parentPosition = positions.get(node.parentId);
+          if (parentPosition) {
+            nextPositions.set(node.id, { x: position.x - parentPosition.x, y: position.y - parentPosition.y });
+            continue;
+          }
+        }
+        nextPositions.set(node.id, { x: position.x, y: position.y });
+      }
+      for (const node of draft.nodes) {
+        if (scope && !scope.has(node.id)) continue;
+        const position = nextPositions.get(node.id);
+        if (position) node.position = position;
+      }
+      // Keep groups wrapped around their final child layout so cards cannot
+      // escape the frame after a scoped or group-level tidy.
+      for (const group of draft.nodes) {
+        if (group.type !== 'group') continue;
+        const children = draft.nodes.filter((node) => node.parentId === group.id);
+        if (children.length === 0) continue;
+        if (scope && !scope.has(group.id) && !children.some((child) => scope.has(child.id))) continue;
+        let right = 0;
+        let bottom = 0;
+        for (const child of children) {
+          const bounds = nodeOccupied(child);
+          right = Math.max(right, bounds.x + bounds.width);
+          bottom = Math.max(bottom, bounds.y + bounds.height);
+        }
+        group.width = Math.max(NODE_SIZE.group.width, Math.ceil(right + 32));
+        group.height = Math.max(NODE_SIZE.group.height, Math.ceil(bottom + 32));
       }
     }, undefined, undefined, document.id);
   },
@@ -1456,16 +1545,44 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
   adoptReloadedBoard: (document) => {
     const state = get();
+    const activeBoard = Boolean(state.document && state.document.id === document.id);
+    let undoStack = state.undoStack;
+    let redoStack = state.redoStack;
+    let rebaseConflict = false;
+    if (activeBoard && state.document && state.document.revision !== document.revision && undoStack.length > 0) {
+      const top = undoStack[undoStack.length - 1];
+      if (top && top.expectedRevision === state.document.revision) {
+        // Native chat/import saves advance the backend revision without changing
+        // the canvas snapshot. Rebase the top undo frame so Cmd+Z still works,
+        // and refresh Rust-owned fields in every stored snapshot so undo cannot
+        // wipe AI answers, generated images, extracts, or transcripts.
+        undoStack = undoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, document) }));
+        undoStack[undoStack.length - 1] = {
+          ...undoStack[undoStack.length - 1]!,
+          expectedRevision: document.revision,
+        };
+        redoStack = redoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, document) }));
+      } else {
+        undoStack = [];
+        redoStack = [];
+        rebaseConflict = true;
+      }
+    }
     set({
-      ...(!state.document || state.document.id === document.id ? {
+      ...(activeBoard ? {
         document,
         viewMode: document.viewMode,
         animatedEdgeIds: animatedFor(document, state.streamingNodeIds),
+        undoStack,
+        redoStack,
       } : {}),
       boards: state.boards.some((board) => board.id === document.id)
         ? state.boards.map((board) => (board.id === document.id ? toSummary(document) : board))
         : [toSummary(document), ...state.boards],
     });
+    if (rebaseConflict) {
+      get().pushToast('The board changed elsewhere, so undo history was reset for this board.', 'warning');
+    }
   },
   syncFromBackendChanged: async (change) => {
     if (removedBoardIds.has(change.boardId)) {

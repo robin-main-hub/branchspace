@@ -132,7 +132,7 @@ export function TopBar() {
     >
       <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
         {document?.nodes.some((node) => node.data.kind === 'page') ? <button type="button" className="bs-btn-subtle shrink-0 rounded-lg px-2 py-1 text-xs" aria-pressed={showRelevanceOverlay} onClick={toggleRelevanceOverlay}>관련선</button> : null}
-        <button type="button" className="bs-btn-subtle shrink-0 rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={() => useModulesStore.getState().setModal('commandPalette')}>⌘K 작업대</button>
+        <button type="button" className="bs-btn-subtle shrink-0 rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)', fontSize: 12 }} onClick={() => useModulesStore.getState().setModal('commandPalette')}>⌘⇧K 작업대</button>
         <button
           type="button"
           className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/10"

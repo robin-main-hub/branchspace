@@ -1417,8 +1417,8 @@ fn model_config(
     }
 }
 
-fn curated_models(provider: &ProviderConfig) -> Vec<ModelConfig> {
-    let ids: &[&str] = match provider.kind {
+pub fn curated_model_ids(kind: ProviderKind) -> &'static [&'static str] {
+    match kind {
         ProviderKind::OpenAi => &["gpt-5.1", "gpt-5.1-mini", "gpt-5.1-nano"],
         ProviderKind::Anthropic => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
         ProviderKind::Google => &["gemini-2.5-pro", "gemini-2.5-flash"],
@@ -1430,8 +1430,16 @@ fn curated_models(provider: &ProviderConfig) -> Vec<ModelConfig> {
         ProviderKind::Fal => &["fal-ai/flux/dev"],
         ProviderKind::Ollama => &["llama3.2", "qwen2.5"],
         ProviderKind::Custom => &[],
-    };
-    ids.iter()
+    }
+}
+
+pub fn first_curated_model(kind: ProviderKind) -> Option<&'static str> {
+    curated_model_ids(kind).first().copied()
+}
+
+fn curated_models(provider: &ProviderConfig) -> Vec<ModelConfig> {
+    curated_model_ids(provider.kind)
+        .iter()
         .map(|id| model_config(provider, id, None))
         .collect()
 }

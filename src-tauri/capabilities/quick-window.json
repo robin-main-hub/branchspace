@@ -19,6 +19,7 @@
     "allow-turns-list-active",
     "allow-chat-stream",
     "allow-chat-cancel",
+    "allow-open-external-url",
     "allow-quick-window-show",
     "allow-quick-window-hide",
     "allow-quick-window-toggle",

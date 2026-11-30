@@ -134,6 +134,9 @@ pub fn run() {
             commands::media_extract_stills,
             commands::open_external_url,
             commands::reveal_node_file,
+            commands::open_node_file,
+            commands::save_text_export,
+            commands::export_node_asset,
             commands::approvals_list_pending,
             commands::approvals_resolve,
             commands::turns_list_active,
@@ -200,7 +203,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                if cfg!(target_os = "macos") && window.label() == "main" {
+                if window.label() == "quick-window" {
+                    api.prevent_close();
+                    if let Err(error) = window.hide() {
+                        eprintln!("failed to hide quick window: {error}");
+                    }
+                    if let Some(app_state) = window.try_state::<state::AppState>() {
+                        app_state.update_quick(|quick| quick.visible = false);
+                    }
+                } else if cfg!(target_os = "macos") && window.label() == "main" {
                     api.prevent_close();
                     if let Err(error) = window.hide() {
                         eprintln!("failed to hide main window: {error}");

@@ -24,7 +24,7 @@ type SettingsState = {
   loaded: boolean;
   load: () => Promise<void>;
   setTheme: (theme: ThemeMode) => Promise<void>;
-  updateConfig: (config: AppConfig) => Promise<void>;
+  updateConfig: (config: AppConfig | ((current: AppConfig) => AppConfig)) => Promise<void>;
   upsertProvider: (provider: ProviderConfig) => Promise<void>;
   saveCustomProvider: (provider: ProviderConfig, secret: string) => Promise<void>;
   deleteProvider: (providerId: string) => Promise<void>;
@@ -95,6 +95,17 @@ function synthesize(kind: UiSound): void {
   }
 }
 
+let configWriteQueue: Promise<void> = Promise.resolve();
+
+/** Serialize full-config writes so rapid consecutive toggles cannot clobber each other. */
+function enqueueConfigWrite(work: () => Promise<AppConfig>): Promise<void> {
+  const run = configWriteQueue.then(async () => {
+    adopt(await work());
+  });
+  configWriteQueue = run.catch(() => undefined);
+  return run;
+}
+
 function adopt(config: AppConfig, modelGroups?: ModelGroup[]): void {
   applyTheme(config.theme);
   watchSystemTheme();
@@ -121,13 +132,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     ]);
     adopt(config, modelGroups);
   },
-  setTheme: async (theme) => {
-    const config = { ...get().config, theme };
-    adopt(await api.configUpdate(config));
-  },
-  updateConfig: async (config) => {
-    adopt(await api.configUpdate(config));
-  },
+  setTheme: (theme) => enqueueConfigWrite(async () => api.configUpdate({ ...get().config, theme })),
+  updateConfig: (config) => enqueueConfigWrite(async () => {
+    const next = typeof config === 'function' ? config(get().config) : config;
+    return api.configUpdate(next);
+  }),
   upsertProvider: async (provider) => {
     adopt(await api.providerUpsert(provider));
   },

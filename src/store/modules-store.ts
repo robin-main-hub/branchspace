@@ -152,6 +152,11 @@ function readChanged(value: unknown): { pageId: string; revision: number } | nul
   return { pageId, revision: record.revision };
 }
 
+function describeFailure(reason: unknown, what: string): string {
+  const detail = reason instanceof Error ? reason.message : String(reason);
+  return `${what}: ${detail}`;
+}
+
 export function reportModuleError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   useModulesStore.setState({ error: message });
@@ -161,7 +166,10 @@ async function appendPlan(plan: ModulePlan, boardId: string): Promise<void> {
   const current = useBoardStore.getState().document;
   if (!current || current.id !== boardId) throw new Error('보드가 변경되었습니다. 원래 보드에서 다시 실행해주세요.');
   const maxX = Math.max(0, ...current.nodes.map((node) => node.position.x + (node.width ?? 400)));
-  const nodes = plan.nodes.map((node) => ({ ...node, position: { x: node.position.x + maxX, y: node.position.y } }));
+  // Preset coordinates already include the parent offset (parent.x + width + gap),
+  // so normalize to the preset origin before shifting past the board edge.
+  const minPresetX = plan.nodes.length > 0 ? Math.min(...plan.nodes.map((node) => node.position.x)) : 0;
+  const nodes = plan.nodes.map((node) => ({ ...node, position: { x: node.position.x - minPresetX + maxX + 64, y: node.position.y } }));
   const saved = await api.boardSave({ ...current, nodes: [...current.nodes, ...nodes], edges: [...current.edges, ...plan.edges] }, current.revision);
   if (useBoardStore.getState().document?.id === boardId) {
     useBoardStore.getState().adoptReloadedBoard(saved);
@@ -190,41 +198,67 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
   cycleDrawerWidth: () => set(({ drawerWidthMode }) => ({ drawerWidthMode: drawerWidthMode === 'drawer' ? 'half' : drawerWidthMode === 'half' ? 'full' : 'drawer' })),
   load: async () => {
     set({ loadError: null });
-    try {
-      const [pages, tables, statusCatalog] = await Promise.all([
-        modulesApi.listPages(),
-        modulesApi.listTables(),
-        modulesApi.getStatusCatalog(),
-      ]);
-      const views = await Promise.all(pages.map((page) => modulesApi.getPage(page.pageId)));
-      set({ pages, tables, statusCatalog, pageViews: Object.fromEntries(views.map((page) => [page.pageId, page])), pagesLoaded: true, loadError: null });
-      const ticket = (relevanceSeq += 1);
-      try {
-        const relevance = await modulesApi.getRelevanceIndex();
-        if (ticket > relevanceApplied) {
-          relevanceApplied = ticket;
-          set({ relevance });
-        }
-      } catch {
-        if (ticket > relevanceApplied) {
-          relevanceApplied = ticket;
-          set({ relevance: EMPTY_RELEVANCE });
-        }
-      }
-    } catch (error) {
-      set({ loadError: error instanceof Error ? error.message : String(error) });
-      throw error;
+    const failures: string[] = [];
+    const [pagesResult, tablesResult, catalogResult] = await Promise.allSettled([
+      modulesApi.listPages(),
+      modulesApi.listTables(),
+      modulesApi.getStatusCatalog(),
+    ]);
+    const previous = get();
+    const pages = pagesResult.status === 'fulfilled' ? pagesResult.value : previous.pages;
+    if (pagesResult.status === 'rejected') failures.push(describeFailure(pagesResult.reason, 'pages'));
+    const tables = tablesResult.status === 'fulfilled' ? tablesResult.value : previous.tables;
+    if (tablesResult.status === 'rejected') failures.push(describeFailure(tablesResult.reason, 'tables'));
+    const statusCatalog = catalogResult.status === 'fulfilled' ? catalogResult.value : previous.statusCatalog;
+    if (catalogResult.status === 'rejected') failures.push(describeFailure(catalogResult.reason, 'status'));
+    // One corrupt page must not wipe the whole Pages/sidebar list.
+    const viewResults = await Promise.allSettled(pages.map((page) => modulesApi.getPage(page.pageId)));
+    const nextViews: Record<string, PageView> = { ...previous.pageViews };
+    for (const result of viewResults) {
+      if (result.status === 'fulfilled') nextViews[result.value.pageId] = result.value;
+      else failures.push(describeFailure(result.reason, 'page'));
     }
+    const loadError = failures.length > 0 ? failures.join('; ') : null;
+    set({ pages, tables, statusCatalog, pageViews: nextViews, pagesLoaded: true, loadError });
+    const ticket = (relevanceSeq += 1);
+    try {
+      const relevance = await modulesApi.getRelevanceIndex();
+      if (ticket > relevanceApplied) {
+        relevanceApplied = ticket;
+        set({ relevance });
+      }
+    } catch {
+      if (ticket > relevanceApplied) {
+        relevanceApplied = ticket;
+        set({ relevance: EMPTY_RELEVANCE });
+      }
+    }
+    if (loadError) throw new Error(loadError);
   },
   refreshStatusCatalog: async () => {
     set({ statusCatalog: await modulesApi.getStatusCatalog() });
   },
   refreshRelevance: () => queueRelevanceRefresh(),
   refreshPages: async () => {
-    const pages = await modulesApi.listPages();
-    const views = await Promise.all(pages.map((page) => modulesApi.getPage(page.pageId)));
-    const direct = views.filter((page) => !applyRemotePageView(page));
+    // One corrupt page must not wipe the whole Pages/sidebar list.
+    const failures: string[] = [];
+    let pages = get().pages;
+    try {
+      pages = await modulesApi.listPages();
+    } catch (error) {
+      failures.push(describeFailure(error, 'pages'));
+    }
+    const viewResults = await Promise.allSettled(pages.map((page) => modulesApi.getPage(page.pageId)));
+    const direct: PageView[] = [];
+    for (const result of viewResults) {
+      if (result.status === 'fulfilled') {
+        if (!applyRemotePageView(result.value)) direct.push(result.value);
+      } else {
+        failures.push(describeFailure(result.reason, 'page'));
+      }
+    }
     set((state) => ({ pages, pageViews: { ...state.pageViews, ...Object.fromEntries(direct.map((page) => [page.pageId, page])) } }));
+    if (failures.length > 0) throw new Error(failures.join('; '));
   },
   applyStatusOp: async (op) => {
     let catalog: StatusCatalog;

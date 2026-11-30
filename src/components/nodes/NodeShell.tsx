@@ -192,7 +192,7 @@ function NodeShellBody({
           lineStyle={{ borderColor: 'transparent' }}
           handleStyle={{ width: 10, height: 10, border: 'none', background: 'transparent' }}
           onResizeEnd={(_event, params) => {
-            void resizeNode(id, params.width, params.height);
+            void resizeNode(id, params.width, params.height, undefined, { x: params.x, y: params.y });
           }}
         />
       ) : null}
@@ -209,6 +209,8 @@ function NodeShellBody({
           <input
             value={draft}
             aria-label="Node title"
+            autoFocus
+            onFocus={(event) => event.currentTarget.select()}
             className="nodrag nopan min-w-0 flex-1 bg-transparent outline-none"
             style={{ color: 'var(--bs-ink)', fontSize: 12 }}
             onChange={(event) => setDraft(event.target.value)}
@@ -457,6 +459,13 @@ function builtinMenuItems(nodeId: string): NodeMenuItem[] {
     case 'image':
     case 'sketch':
       if (!boardId) return [];
+      {
+        const storageName =
+          node.data.kind === 'document'
+            ? node.data.meta.storageName
+            : node.data.storageName;
+        if (!storageName || /^(data:|https?:|blob:)/i.test(storageName)) return [];
+      }
       return [
         {
           label: 'Reveal in folder',

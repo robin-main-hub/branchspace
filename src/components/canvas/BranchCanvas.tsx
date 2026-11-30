@@ -167,6 +167,25 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]') !== null;
 }
 
+export function isBlockedCanvasShortcut(target: EventTarget | null): boolean {
+  const ui = useBoardStore.getState();
+  const modules = useModulesStore.getState();
+  return (
+    isTypingTarget(target) ||
+    Boolean(typeof window !== 'undefined' ? window.getSelection()?.toString() : '') ||
+    ui.searchOpen ||
+    ui.settingsOpen ||
+    ui.replayOpen ||
+    ui.shareOpen ||
+    ui.remixOpen ||
+    Boolean(ui.activeNoteId) ||
+    modules.openModal !== null ||
+    modules.activePageId !== null ||
+    modules.activeTableId !== null ||
+    (target instanceof Element && target.closest('[role="dialog"], [role="menu"]') !== null)
+  );
+}
+
 function summaryOf(document: BoardDocument): BoardSummary {
   return {
     id: document.id,
@@ -357,29 +376,42 @@ function modelForChat(
 
 async function importDroppedGrants(grants: FileGrant[]): Promise<void> {
   const dropPosition = dropPositionRef.current;
-  for (const grant of grants) {
-    const state = useBoardStore.getState();
-    const document = state.document;
-    if (!document) return;
-    if (grant.kind === 'directory') {
-      const selected = new Set(state.selectedNodeIds);
-      const chat = document.nodes.find((node) => selected.has(node.id) && node.data.kind === 'chat');
-      if (!chat) continue;
+  for (const [index, grant] of grants.entries()) {
+    try {
+      const state = useBoardStore.getState();
+      const document = state.document;
+      if (!document) return;
+      if (grant.kind === 'directory') {
+        const selected = new Set(state.selectedNodeIds);
+        const chat = document.nodes.find((node) => selected.has(node.id) && node.data.kind === 'chat');
+        if (!chat) {
+          state.pushToast('Select a chat card before dropping a folder.', 'warning');
+          continue;
+        }
+        const current = useBoardStore.getState().document;
+        if (!current) return;
+        const saved = await api.importNodeFiles(current.id, chat.id, [grant.grant], current.revision);
+        useBoardStore.getState().adoptReloadedBoard(saved);
+        continue;
+      }
+      const position = dropPosition
+        ? { x: dropPosition.x + index * 28, y: dropPosition.y + index * 28 }
+        : undefined;
+      const createdId = await useBoardStore.getState().addNode(
+        grant.mime?.startsWith('image/') ? 'image' : 'document',
+        position,
+      );
+      if (!createdId) continue;
       const current = useBoardStore.getState().document;
       if (!current) return;
-      const saved = await api.importNodeFiles(current.id, chat.id, [grant.grant], current.revision);
+      const saved = await api.importNodeFiles(current.id, createdId, [grant.grant], current.revision);
       useBoardStore.getState().adoptReloadedBoard(saved);
-      continue;
+    } catch (error) {
+      useBoardStore.getState().pushToast(
+        error instanceof Error ? error.message : 'Could not import the dropped file.',
+        'error',
+      );
     }
-    const createdId = await useBoardStore.getState().addNode(
-      grant.mime?.startsWith('image/') ? 'image' : 'document',
-      dropPosition ?? undefined,
-    );
-    if (!createdId) continue;
-    const current = useBoardStore.getState().document;
-    if (!current) return;
-    const saved = await api.importNodeFiles(current.id, createdId, [grant.grant], current.revision);
-    useBoardStore.getState().adoptReloadedBoard(saved);
   }
 }
 
@@ -474,6 +506,7 @@ function CanvasSurface() {
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const [showMiniMap, setShowMiniMap] = useState(false);
+  const [contextMenuHeight, setContextMenuHeight] = useState(280);
   const flow = useReactFlow();
   const dragRef = useRef(false);
   const resizingRef = useRef<Set<string>>(new Set());
@@ -557,9 +590,8 @@ function CanvasSurface() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
-      if (isTypingTarget(event.target)) return;
+      if (isBlockedCanvasShortcut(event.target)) return;
       const ui = useBoardStore.getState();
-      if (ui.settingsOpen || ui.replayOpen || ui.searchOpen || ui.activeNoteId) return;
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.code === 'KeyD') {
         event.preventDefault();
@@ -761,13 +793,7 @@ function CanvasSurface() {
     let alive = true;
     let fallback: number | undefined;
     const readers = new Set<FileReader>();
-    const blocked = (target: EventTarget | null) => {
-      const state = useBoardStore.getState();
-      return isTypingTarget(target) || Boolean(window.getSelection()?.toString()) ||
-        state.searchOpen || state.settingsOpen || state.replayOpen || state.shareOpen || state.remixOpen ||
-        useModulesStore.getState().openModal !== null ||
-        (target instanceof Element && target.closest('[role="dialog"], [role="menu"]') !== null);
-    };
+    const blocked = isBlockedCanvasShortcut;
     const current = () => alive && useBoardStore.getState().document?.id === boardId;
     const center = () => {
       const bounds = canvasRef.current?.getBoundingClientRect();
@@ -862,10 +888,11 @@ function CanvasSurface() {
     let stop = (): void => undefined;
     void getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!alive || payload.type === 'leave') return;
-      const scale = window.devicePixelRatio || 1;
       dropPositionRef.current = flow.screenToFlowPosition({
-        x: payload.position.x / scale,
-        y: payload.position.y / scale,
+        // macOS reports logical window coordinates here; React Flow already
+        // applies the device pixel ratio. Dividing again would offset drops.
+        x: payload.position.x,
+        y: payload.position.y,
       });
     }).then((unlisten) => {
       if (!alive) unlisten();
@@ -898,9 +925,23 @@ function CanvasSurface() {
     return () => element.removeEventListener('wheel', handler, { capture: true });
   }, [flow]);
 
+  useEffect(() => {
+    if (!contextMenu) {
+      setContextMenuHeight(280);
+      return;
+    }
+    const element = canvasRef.current?.querySelector('[role="menu"]');
+    if (element instanceof HTMLElement) {
+      const height = element.getBoundingClientRect().height;
+      if (height > 0) setContextMenuHeight(height);
+    }
+  }, [contextMenu]);
+
   const activeColorMode = resolvedTheme(theme);
   const menuLeft = contextMenu ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - 220)) : 0;
-  const menuTop = contextMenu ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - 440)) : 0;
+  const menuTop = contextMenu
+    ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - Math.min(contextMenuHeight, window.innerHeight - 16) - 8))
+    : 0;
 
   return (
     <div

@@ -1130,6 +1130,42 @@ export const revealNodeFile = (boardId: string, nodeId: string): Promise<void> =
     if (!board.nodes.some((node) => node.id === nodeId)) throw new ApiError('invalidId', 'Node not found');
   });
 
+export type TextExportResult = { fileName: string; byteLen: number };
+
+/**
+ * Open (reveal) the stored file for a node on desktop. Web preview has no
+ * local files, so this resolves false there.
+ */
+export const openNodeFile = async (boardId: string, nodeId: string): Promise<boolean> => {
+  if (!isTauriRuntime()) return false;
+  await invoke('open_node_file', ipc({ boardId, nodeId }));
+  return true;
+};
+
+/**
+ * Persist a text export (Markdown/CSV). Desktop asks the backend for a save
+ * dialog first (`save_text_export`) and falls back to a browser download when
+ * the backend predates that command; web always uses the download fallback.
+ * Resolves null when the user cancels the dialog.
+ */
+export const saveTextExport = async (suggestedName: string, mime: string, body: string): Promise<TextExportResult | null> => {
+  if (isTauriRuntime()) {
+    const saved = await invoke<ShareExportResult | null>('save_text_export', ipc({ suggestedName, mime, body }));
+    return saved ? { fileName: saved.fileName, byteLen: saved.byteLen } : null;
+  }
+  const byteLen = downloadText(suggestedName, mime, body);
+  return { fileName: suggestedName, byteLen };
+};
+
+/**
+ * Export a node's attached asset file on desktop. Resolves null on web or
+ * when the backend cannot provide the asset (including user cancellation).
+ */
+export const exportNodeAsset = async (boardId: string, nodeId: string, suggestedName: string): Promise<string | null> => {
+  if (!isTauriRuntime()) return null;
+  return await invoke<string | null>('export_node_asset', ipc({ boardId, nodeId, suggestedName }));
+};
+
 export function stageApproval(approval: PendingApproval): void {
   if (isTauriRuntime()) return;
   if (db().approvals.some((item) => item.approvalId === approval.approvalId)) return;
@@ -2306,6 +2342,9 @@ export const api = {
   mediaExtractStills,
   openExternalUrl,
   revealNodeFile,
+  openNodeFile,
+  saveTextExport,
+  exportNodeAsset,
   stageApproval,
   approvalsListPending,
   approvalsResolve,

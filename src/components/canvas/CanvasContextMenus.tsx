@@ -249,7 +249,12 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
   if (!node) return null;
   const isPage = node.data.kind === 'page';
   const url = node.data.kind === 'webpage' || node.data.kind === 'mediaPost' ? node.data.url : null;
-  const storageName = node.data.kind === 'document' ? node.data.meta.storageName : node.data.kind === 'image' ? node.data.storageName : undefined;
+  const storageName =
+    node.data.kind === 'document'
+      ? node.data.meta.storageName
+      : node.data.kind === 'image' || node.data.kind === 'sketch'
+        ? node.data.storageName
+        : undefined;
   const hasLocalFile = Boolean(storageName && !/^(data:|https?:|blob:)/i.test(storageName));
   const hasUserMessage = node.data.kind === 'chat' && node.data.messages.some((message) => message.role === 'user');
 
@@ -470,7 +475,7 @@ function SelectionMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'sel
         label="Tidy up"
         onClick={() => {
           prepareSelection();
-          void tidyUpLayout().catch(reportModuleError);
+          void tidyUpLayout(menu.nodeIds).catch(reportModuleError);
           closeContextMenu();
         }}
       />

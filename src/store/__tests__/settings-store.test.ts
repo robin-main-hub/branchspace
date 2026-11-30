@@ -39,3 +39,27 @@ describe('settings store load', () => {
     expect(state.modelGroups.map((group) => group.id)).toEqual(defaultModelGroups().map((group) => group.id));
   });
 });
+
+describe('settings store functional config updates', () => {
+  it('keeps both rapid functional updates when saves are slow', async () => {
+    useSettingsStore.setState({
+      config: { ...defaultAppConfig(), uiSounds: true, recordHistory: true },
+      loaded: true,
+    });
+    const spy = vi.spyOn(api, 'configUpdate').mockImplementation(async (config) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return config;
+    });
+    try {
+      await Promise.all([
+        useSettingsStore.getState().updateConfig((current) => ({ ...current, uiSounds: false })),
+        useSettingsStore.getState().updateConfig((current) => ({ ...current, recordHistory: false })),
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    const config = useSettingsStore.getState().config;
+    expect(config.uiSounds).toBe(false);
+    expect(config.recordHistory).toBe(false);
+  });
+});

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Download, Kanban, Plus, Table2 } from "lucide-react";
+import { api } from "../../lib/api";
 import { isImeConfirm } from "../../lib/ime";
 import { parseKrwInput } from "../../lib/krw-parse";
 import {
@@ -61,17 +62,6 @@ const TYPE_LABEL: Record<ColumnType, string> = {
 
 function stamp(now?: () => string): string {
   return now ? now() : new Date().toISOString();
-}
-
-function downloadCsv(filename: string, csv: string): void {
-  if (typeof document === "undefined") return;
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
 }
 
 function csvFilename(title: string): string {
@@ -173,6 +163,7 @@ export function TypedTableView({ schema, rows, roster = [], onSchemaChange, onRo
   function onEditorKey(event: ReactKeyboardEvent<HTMLElement>, column: TableColumn, rowId: string, raw: string) {
     if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       setDraft(null);
       setDraftIssue(null);
       return;
@@ -209,7 +200,10 @@ export function TypedTableView({ schema, rows, roster = [], onSchemaChange, onRo
   function exportCsv() {
     const csv = buildCsv(localSchema, localRows);
     onExportCsv?.(csv);
-    downloadCsv(csvFilename(localSchema.title), csv);
+    const body = csv.startsWith("\uFEFF") ? csv : `\uFEFF${csv}`;
+    void api
+      .saveTextExport(csvFilename(localSchema.title), "text/csv;charset=utf-8", body)
+      .catch((reason: unknown) => setColumnError(reason instanceof Error ? reason.message : "CSV export failed"));
   }
 
   function moveTo(rowId: string, laneKey: string) {

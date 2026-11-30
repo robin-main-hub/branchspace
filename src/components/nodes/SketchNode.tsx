@@ -29,6 +29,7 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
   const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
   const [color, setColor] = useState<string>(defaultInk);
   const [width, setWidth] = useState(3);
+  const [saveTick, setSaveTick] = useState(0);
   const palette = [{ id: 'ink', color: defaultInk, label: 'Ink' }, ...INKS.filter((swatch) => swatch.id !== 'ink')];
 
   useEffect(() => {
@@ -67,13 +68,22 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
       void updateNodeData(id, { ...current.data, strokes, storageName: canvas.toDataURL('image/png') });
     }, 200);
     return () => window.clearTimeout(handle);
-  }, [id, strokes, updateNodeData]);
+  }, [id, strokes, updateNodeData, saveTick]);
 
   if (!data) return null;
 
   function pointerPoint(event: ReactPointerEvent<HTMLCanvasElement>): SketchPoint {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    // React Flow scales the canvas element with the viewport zoom. Convert the
+    // rendered pointer position back into the canvas' untransformed coordinate
+    // space so saved strokes stay aligned at every zoom level.
+    const scaleX = canvas.offsetWidth > 0 ? rect.width / canvas.offsetWidth : 1;
+    const scaleY = canvas.offsetHeight > 0 ? rect.height / canvas.offsetHeight : 1;
+    return {
+      x: (event.clientX - rect.left) / (scaleX || 1),
+      y: (event.clientY - rect.top) / (scaleY || 1),
+    };
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLCanvasElement>) {
@@ -96,7 +106,9 @@ export function SketchNode({ id, data: raw, selected }: NodeProps<Node<Record<st
   }
 
   function onPointerUp() {
+    if (!drawing.current) return;
     drawing.current = false;
+    setSaveTick((tick) => tick + 1);
   }
 
   return (
@@ -203,16 +215,17 @@ function ToolButton({
 function redraw(canvas: HTMLCanvasElement, strokes: SketchStroke[]): void {
   const context = canvas.getContext('2d');
   if (!context) return;
-  const rect = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
-  const width = Math.max(1, Math.floor(rect.width * dpr));
-  const height = Math.max(1, Math.floor(rect.height * dpr));
+  const cssWidth = Math.max(1, canvas.offsetWidth);
+  const cssHeight = Math.max(1, canvas.offsetHeight);
+  const width = Math.max(1, Math.floor(cssWidth * dpr));
+  const height = Math.max(1, Math.floor(cssHeight * dpr));
   if (canvas.width !== width || canvas.height !== height) {
     canvas.width = width;
     canvas.height = height;
   }
   context.setTransform(dpr, 0, 0, dpr, 0, 0);
-  context.clearRect(0, 0, rect.width, rect.height);
+  context.clearRect(0, 0, cssWidth, cssHeight);
   context.lineCap = 'round';
   context.lineJoin = 'round';
   for (const stroke of strokes) {

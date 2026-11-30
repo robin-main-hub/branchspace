@@ -53,20 +53,20 @@ type SyncState = {
   loaded: boolean;
   busy: boolean;
   error: string | null;
-  load: () => Promise<void>;
-  updateConfig: (patch: SyncPatch) => Promise<void>;
-  setToken: (token: string) => Promise<void>;
-  clearToken: () => Promise<void>;
-  pickFolder: () => Promise<void>;
-  startLocalRelay: (port?: number, allowLan?: boolean) => Promise<void>;
-  stopLocalRelay: () => Promise<void>;
-  testConnection: () => Promise<void>;
-  refreshRemote: () => Promise<void>;
-  enableBoard: (boardId: string) => Promise<void>;
-  disableBoard: (boardId: string, removeRemote?: boolean) => Promise<void>;
-  pushBoard: (boardId: string) => Promise<void>;
-  pullBoard: (boardId: string) => Promise<void>;
-  syncNow: () => Promise<void>;
+  load: () => Promise<boolean>;
+  updateConfig: (patch: SyncPatch) => Promise<boolean>;
+  setToken: (token: string) => Promise<boolean>;
+  clearToken: () => Promise<boolean>;
+  pickFolder: () => Promise<boolean>;
+  startLocalRelay: (port?: number, allowLan?: boolean) => Promise<boolean>;
+  stopLocalRelay: () => Promise<boolean>;
+  testConnection: () => Promise<boolean>;
+  refreshRemote: () => Promise<boolean>;
+  enableBoard: (boardId: string) => Promise<boolean>;
+  disableBoard: (boardId: string, removeRemote?: boolean) => Promise<boolean>;
+  pushBoard: (boardId: string) => Promise<boolean>;
+  pullBoard: (boardId: string) => Promise<boolean>;
+  syncNow: () => Promise<boolean>;
   applyStatus: (snapshot: SyncStatusSnapshot) => void;
 };
 
@@ -93,15 +93,16 @@ function mergeConfig(current: SyncConfig, patch: SyncPatch): SyncConfig {
 }
 
 export const useSyncStore = create<SyncState>((set, get) => {
-  async function guard(work: () => Promise<void>): Promise<void> {
+  async function guard(work: () => Promise<void>): Promise<boolean> {
     set({ busy: true, error: null });
     try {
       await work();
     } catch (error) {
-      set({ error: failureMessage(error) });
-    } finally {
-      set({ busy: false });
+      set({ busy: false, error: failureMessage(error) });
+      return false;
     }
+    set({ busy: false });
+    return true;
   }
 
   async function adoptConfig(config: SyncConfig): Promise<void> {

@@ -431,7 +431,31 @@ export function QuickWindowApp() {
     try {
       let result: QuickSaveResult;
       if (target === 'new') {
-        result = await api.quickSaveNote(body);
+        // "New canvas" must mint a fresh board; never append to the shared
+        // Quick captures board.
+        const existing = await api.boardList();
+        setBoards(existing);
+        const created = await api.boardCreate({ name: uniqueBoardName(safeName(body, 'Quick note'), undefined, existing) });
+        const blank = await api.boardLoad(created.id);
+        const noteId = newId('n');
+        const savedBoard = await api.boardSave(
+          {
+            ...blank,
+            nodes: [
+              ...blank.nodes,
+              {
+                id: noteId,
+                type: 'note',
+                position: { x: 120, y: 120 },
+                width: 340,
+                height: 460,
+                data: { kind: 'note', markdown: body, size: 'portrait', version: 1 },
+              },
+            ],
+          },
+          blank.revision,
+        );
+        result = { boardId: savedBoard.id, nodeId: noteId };
       } else {
         const document = await api.boardLoad(target);
         const nodeId = newId('n');
@@ -480,6 +504,8 @@ export function QuickWindowApp() {
     setAnswer('');
     setMode('answer');
     void api.quickWindowSetMode('answer');
+    let seededBoardId: string | null = null;
+    let seededNodeId: string | null = null;
     try {
       const model = chosenModel();
       const boardId = await resolveBoard(safeName(prompt, 'Quick ask'));
@@ -519,6 +545,8 @@ export function QuickWindowApp() {
         },
       };
       const seeded = await api.boardSave({ ...document, nodes: [...document.nodes, node] }, document.revision);
+      seededBoardId = seeded.id;
+      seededNodeId = nodeId;
       const openTarget = { boardId: seeded.id, nodeId };
       targetRef.current = openTarget;
       setOpened(openTarget);
@@ -570,6 +598,28 @@ export function QuickWindowApp() {
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'The answer stopped');
+      // A failed stream must not leave the created/target chat node stuck on isStreaming.
+      if (seededBoardId && seededNodeId) {
+        const stuckBoardId = seededBoardId;
+        const stuckNodeId = seededNodeId;
+        void (async () => {
+          try {
+            const latest = await api.boardLoad(stuckBoardId);
+            const next = structuredClone(latest);
+            const stored = next.nodes.find((item) => item.id === stuckNodeId);
+            if (stored && stored.data.kind === 'chat') {
+              stored.data = {
+                ...stored.data,
+                isStreaming: false,
+                messages: stored.data.messages.map((message) => ({ ...message, isStreaming: false })),
+              };
+              await api.boardSave(next, latest.revision);
+            }
+          } catch {
+            // Best effort: the flag clears on the next successful load.
+          }
+        })();
+      }
     } finally {
       setBusy(false);
     }

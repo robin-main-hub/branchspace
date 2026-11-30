@@ -90,7 +90,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
   const [generatingTitle, setGeneratingTitle] = useState(false);
   const queued = useModulesStore((state) => state.pendingQueues[scope] ?? EMPTY_QUEUE);
   const editLocked = useSyncExternalStore((listener) => editLockRegistry.subscribe(listener), () => editLockRegistry.isHeld(`chat-edit:${scope}`));
-  const outcome = useModulesStore((state) => state.turnOutcomes[scope] ?? 'incomplete');
+  const outcome = useModulesStore((state) => state.turnOutcomes[scope] ?? 'completed');
   const queueOwner = useRef(`composer:${scope}:${crypto.randomUUID()}`);
   const sendRef = useRef<(text: string, hints?: ChatToolHints) => Promise<void>>(async () => undefined);
   const queueHints = useRef(new Map<string, ChatToolHints>());
@@ -193,6 +193,42 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
     if (userIndex < 0) return;
     const source = chat.messages[userIndex];
     if (!source) return;
+    let lastUserIndex = -1;
+    for (let cursor = chat.messages.length - 1; cursor >= 0; cursor -= 1) {
+      if (chat.messages[cursor]?.role === 'user') {
+        lastUserIndex = cursor;
+        break;
+      }
+    }
+    if (userIndex < lastUserIndex) {
+      // Regenerating an older turn must not discard later messages. Fork the
+      // conversation first and replay the regeneration inside the new branch.
+      const created = await createBranch(id, messageId);
+      if (!created) return;
+      const child = readChat(created);
+      if (!child) return;
+      const childIndex = child.messages.findIndex((message) => message.id === messageId);
+      let childUserIndex = child.messages[childIndex]?.role === 'user' ? childIndex : -1;
+      if (childUserIndex < 0) {
+        for (let cursor = childIndex; cursor >= 0; cursor -= 1) {
+          if (child.messages[cursor]?.role === 'user') {
+            childUserIndex = cursor;
+            break;
+          }
+        }
+      }
+      const childSource = child.messages[childUserIndex];
+      if (!childSource) return;
+      const assistant = makeMessage('assistant', '', true);
+      const history = [...child.messages.slice(0, childUserIndex + 1), assistant];
+      const childScope = queueScopeKey(boardId, created);
+      if (child.chatMode === 'image') {
+        await runImage(child, history, messageText(childSource), assistant.id, created, childScope);
+        return;
+      }
+      await run(child, history, messageText(childSource), assistant.id, undefined, created, childScope);
+      return;
+    }
     const assistant = makeMessage('assistant', '', true);
     if (chat.chatMode === 'image') {
       await runImage(chat, [...chat.messages.slice(0, userIndex + 1), assistant], messageText(source), assistant.id);
@@ -264,7 +300,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             const tool = draft.tools.find((item) => item.toolCallId === event.toolCallId);
             if (tool) {
               tool.output = event.output;
-              tool.status = 'succeeded';
+              tool.status = toolOutputFailed(event.output) ? 'failed' : 'succeeded';
             }
           } else if (event.type === 'approvalRequest') {
             const tool = [...draft.tools].reverse().find((item) => item.toolName === event.approval.toolName);
@@ -284,9 +320,11 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             ));
           } else if (event.type === 'error') {
             terminal = 'error';
-            draft.text = draft.text.length > 0 ? `${draft.text}\n\n${event.message}` : event.message;
+            if (!draft.text.includes(event.message)) {
+              draft.text = draft.text.length > 0 ? `${draft.text}\n\n${event.message}` : event.message;
+            }
           } else if (event.type === 'done' && terminal !== 'error') {
-            terminal = event.finishReason === 'cancelled' ? 'cancelled' : event.finishReason === 'stop' || event.finishReason === 'end_turn' ? 'completed' : 'incomplete';
+            terminal = event.finishReason === 'cancelled' ? 'cancelled' : isCompletedFinishReason(event.finishReason) ? 'completed' : 'incomplete';
           }
           publish();
         },
@@ -373,7 +411,9 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
         ? `${prompt}\n\nReference images (native image input supports text only; attached identifiers are descriptive):\n${references.map((ref) => {
             const value = ref.storageName ?? ref.filePath ?? ref.nodeId;
             const label = typeof value === 'string' && value.startsWith('data:') ? (ref.alt?.trim() ? ref.alt.trim() : `node ${ref.nodeId}`) : value;
-            return `- ${label}${typeof value === 'string' && value.startsWith('data:') ? '' : ref.alt ? ` (${ref.alt})` : ''}`;
+            const alt = ref.alt?.trim() ?? '';
+            const duplicateName = alt.length === 0 || alt === label || label.endsWith(alt) || alt.endsWith(label);
+            return `- ${label}${typeof value === 'string' && value.startsWith('data:') || duplicateName ? '' : ` (${alt})`}`;
           }).join('\n')}`
         : prompt;
       // The Rust generate_image command only honors the text prompt; `references`
@@ -625,6 +665,8 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
     }
     await Promise.all(nativeIds.map((turnId) => api.chatCancel(turnId)));
     if (shouldClearStreamingForBoard(useBoardStore.getState().document?.id, boardId)) setNodeStreaming(id, false);
+    const fallbackChat = readChat(id);
+    if (fallbackChat?.isStreaming) await updateNodeData(id, { ...fallbackChat, isStreaming: false });
   }
 
   const chatContent = (
@@ -748,7 +790,11 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
         onSaveEdit={(itemId, owner, text) => { const ok = pendingQueue.saveEdit(itemId, owner, text); refreshQueue(); return ok; }}
         onCancelEdit={(itemId, owner) => { const ok = pendingQueue.cancelEdit(itemId, owner); refreshQueue(); return ok; }}
         onPause={() => { pendingQueue.pause(scope); refreshQueue(); }}
-        onResume={() => { pendingQueue.resume(scope); refreshQueue(); }}
+        onResume={() => {
+          pendingQueue.resume(scope);
+          useModulesStore.getState().setOutcome(scope, 'completed');
+          refreshQueue();
+        }}
         onMoveUp={(itemId) => { pendingQueue.moveUp(itemId); refreshQueue(); }}
         onRemove={(itemId) => { pendingQueue.remove(itemId); queueHints.current.delete(itemId); refreshQueue(); }}
         onClear={() => { pendingQueue.clear(scope); queueHints.current.clear(); refreshQueue(); }}
@@ -856,6 +902,20 @@ function makeMessage(role: ChatMessage['role'], text: string, isStreaming: boole
   };
 }
 
+const COMPLETED_FINISH_REASONS = ['stop', 'end_turn', 'completed', 'success'];
+
+export function isCompletedFinishReason(reason: string | undefined): boolean {
+  return COMPLETED_FINISH_REASONS.includes((reason ?? '').toLowerCase());
+}
+
+export function toolOutputFailed(output: unknown): boolean {
+  if (!output || typeof output !== 'object') return false;
+  const record = output as Record<string, unknown>;
+  if (record.error !== undefined && record.error !== null && record.error !== false && record.error !== '') return true;
+  const status = typeof record.status === 'string' ? record.status.toLowerCase() : '';
+  return status === 'failed' || status === 'error';
+}
+
 function finishedChat(latest: ChatData, draft: StreamDraft, history: ChatMessage[], assistantId: string): ChatData {
   return {
     ...latest,
@@ -877,6 +937,7 @@ function stoppedText(streamed: string, error: unknown): string {
   const message = error instanceof Error && error.message.trim().length > 0 ? error.message.trim() : 'The response stopped.';
   if (streamed.trim().length === 0) return message;
   if (message === 'The response stopped.') return streamed;
+  if (streamed.includes(message)) return streamed;
   return `${streamed.trimEnd()}\n\n${message}`;
 }
 

@@ -583,7 +583,13 @@ pub fn build_provider_messages(
                 if message.is_streaming {
                     continue;
                 }
-                let content = message_text(message);
+                let content = match message.role {
+                    // Replaying prior reasoning blocks and tool calls confuses
+                    // providers and can duplicate side effects, so assistant
+                    // context carries only visible text.
+                    MessageRole::Assistant => message_text_parts(message),
+                    _ => message_text(message),
+                };
                 if content.is_empty() {
                     continue;
                 }
@@ -1114,6 +1120,19 @@ async fn generate_image_with_references(
     }
 }
 
+fn message_text_parts(message: &ChatMessage) -> String {
+    let mut text = String::new();
+    for part in &message.parts {
+        if let MessagePart::Text { text: part } = part {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+        }
+    }
+    text
+}
+
 fn message_text(message: &ChatMessage) -> String {
     let mut text = String::new();
     for part in &message.parts {
@@ -1213,7 +1232,33 @@ pub async fn chat_stream(
     let NodeData::Chat(chat) = &node.data else {
         return Err(CoreError::InvalidId);
     };
-    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let turn_id = new_id();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let notify = std::sync::Arc::new(Notify::new());
+    state.turns.insert(
+        turn_id.clone(),
+        crate::state::TurnSlot {
+            board_id: request.board_id.clone(),
+            node_id: request.node_id.clone(),
+            cancel: cancel_tx,
+            notify: std::sync::Arc::clone(&notify),
+        },
+    );
+    let mut cleanup = TurnCleanupGuard::arm(state, &turn_id);
+    let mut watcher = cancel_rx.clone();
+    let disabled_connectors: Vec<String> = chat
+        .extra
+        .get("disabledConnectors")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let config = crate::state::load_public_config_for(state)?;
     let model = resolve_chat_model(chat, &request, &config);
     let mut files = HashMap::new();
     for context_node in &board.nodes {
@@ -1228,13 +1273,9 @@ pub async fn chat_stream(
         &board,
         state.storage.data_root(),
     ));
-    let provider = config
-        .providers
-        .iter()
-        .find(|provider| provider.id == model.provider_id)
-        .cloned()
-        .ok_or(CoreError::ProviderError)?;
-    let collected_attachments = if cli_kind(&model.provider_id).is_some() {
+    let cli = cli_kind(&model.provider_id);
+    let provider = provider_for_model(&config, &model.provider_id)?;
+    let collected_attachments = if cli.is_some() {
         cli_attachment_skips(
             &board,
             &selected_attachment_node_ids(
@@ -1245,6 +1286,7 @@ pub async fn chat_stream(
             ),
         )
     } else {
+        let provider = provider.as_ref().ok_or(CoreError::ProviderError)?;
         collect_chat_attachments(
             state,
             &board,
@@ -1276,7 +1318,6 @@ pub async fn chat_stream(
         request.tool_hints.as_ref(),
         &attachments,
     );
-    let turn_id = new_id();
     let existing_assistant_id = chat
         .messages
         .last()
@@ -1324,21 +1365,8 @@ pub async fn chat_stream(
         is_streaming: true,
         parent_message_id: parent_user_id,
     };
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    let notify = std::sync::Arc::new(Notify::new());
-    state.turns.insert(
-        turn_id.clone(),
-        crate::state::TurnSlot {
-            board_id: request.board_id.clone(),
-            node_id: request.node_id.clone(),
-            cancel: cancel_tx,
-            notify: std::sync::Arc::clone(&notify),
-        },
-    );
-    let mut cleanup = TurnCleanupGuard::arm(state, &turn_id);
-    let mut watcher = cancel_rx.clone();
     let mut provider_finish = None;
-    let result = if let Some(kind) = cli_kind(&model.provider_id) {
+    let result = if let Some(kind) = cli {
         run_cli_turn(
             state,
             &request,
@@ -1357,13 +1385,15 @@ pub async fn chat_stream(
         )
         .await
     } else {
+        let provider = provider.as_ref().ok_or(CoreError::ProviderError)?;
         let secret = provider_secret(state, &provider.id)?;
         run_provider_turn(
             state,
             &request,
-            &provider,
+            provider,
             &secret,
             &model.model_id,
+            &disabled_connectors,
             &messages,
             &turn_id,
             cancel_rx,
@@ -1377,6 +1407,12 @@ pub async fn chat_stream(
         .await
     };
     assistant.is_streaming = false;
+    let cancelled = *watcher.borrow();
+    if cancelled && assistant.parts.is_empty() {
+        assistant.parts.push(MessagePart::Text {
+            text: "응답이 중지됨".to_owned(),
+        });
+    }
     state.approvals.cancel_turn(&turn_id);
     let committed = state
         .storage
@@ -1405,7 +1441,6 @@ pub async fn chat_stream(
             return Err(error);
         }
     };
-    let cancelled = watcher.borrow().to_owned();
     let finish = terminal_finish_reason(cancelled, provider_finish.as_deref(), result.is_err());
     let _ = channel.send(StreamEvent::Done {
         finish_reason: Some(finish),
@@ -1484,6 +1519,7 @@ async fn run_provider_turn(
     provider: &ProviderConfig,
     secret: &str,
     model_id: &str,
+    disabled_connectors: &[String],
     messages: &[ProviderMessage],
     turn_id: &str,
     cancel_rx: watch::Receiver<bool>,
@@ -1494,7 +1530,11 @@ async fn run_provider_turn(
     watcher: &mut watch::Receiver<bool>,
     provider_finish: &mut Option<String>,
 ) -> Result<(), CoreError> {
-    let bindings = discover_from_state(state).await;
+    let bindings = if request.chat_mode == ChatMode::Chat {
+        empty_bindings()
+    } else {
+        discover_from_state(state, disabled_connectors).await
+    };
     let (tx, rx) = mpsc::channel(64);
     let control = StreamControl {
         cancel: cancel_rx,
@@ -1549,9 +1589,14 @@ async fn run_provider_turn(
     }
 }
 
-async fn discover_from_state(state: &AppState) -> McpTurnBindings {
+async fn discover_from_state(state: &AppState, disabled_connectors: &[String]) -> McpTurnBindings {
     let servers = match state.storage.load_config() {
-        Ok(config) => config.mcp_servers,
+        Ok(mut config) => {
+            config
+                .mcp_servers
+                .retain(|server| !disabled_connectors.iter().any(|id| id == &server.id));
+            config.mcp_servers
+        }
         Err(_) => return empty_bindings(),
     };
     discover_mcp_tools(&servers, state.mcp_pool.as_ref(), |server| {
@@ -2309,7 +2354,11 @@ fn terminal_finish_reason(cancelled: bool, provider_finish: Option<&str>, failed
         .map(str::trim)
         .filter(|reason| !reason.is_empty())
     {
-        return reason.to_owned();
+        let normalized = reason.to_ascii_lowercase();
+        return match normalized.as_str() {
+            "stop" | "end_turn" | "completed" | "success" => "stop".to_owned(),
+            _ => normalized,
+        };
     }
     if failed {
         "error".to_owned()
@@ -2337,6 +2386,11 @@ fn absorb(message: &mut ChatMessage, event: &StreamEvent) {
                 input_sha256: None,
             },
         }),
+        StreamEvent::Error {
+            message: error_message,
+        } => {
+            append_part(message, true, &format!("오류: {error_message}"));
+        }
         StreamEvent::ToolCallResult {
             tool_call_id,
             output,
@@ -2423,7 +2477,7 @@ pub async fn edit_text_ai(
         None
     };
     let node_excerpt = live_page.unwrap_or_else(|| node_excerpt(node));
-    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let config = crate::state::load_public_config_for(state)?;
     let model = config
         .default_chat_model
         .clone()
@@ -2464,12 +2518,14 @@ pub async fn generate_title(
 ) -> Result<u32, CoreError> {
     branchspace_core::security::validate_entity_id(&request.board_id)?;
     branchspace_core::security::validate_entity_id(&request.node_id)?;
-    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
-    let model = request
-        .model
-        .clone()
-        .or_else(|| config.default_title_model.clone())
-        .ok_or(CoreError::ProviderError)?;
+    let config = crate::state::load_public_config_for(state)?;
+    let model = resolve_title_model(
+        state,
+        &config,
+        config.default_title_model.as_ref(),
+        request.model.as_ref(),
+    )
+    .ok_or(CoreError::ProviderError)?;
     let provider = find_provider(&config, &model.provider_id)?;
     let secret = provider_secret(state, &provider.id)?;
     let messages = vec![ProviderMessage {
@@ -2520,7 +2576,7 @@ pub async fn generate_image(
     } else {
         format!("{}\n\n{}", request.prompt, reference_prompt)
     };
-    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let config = crate::state::load_public_config_for(state)?;
     let provider = find_provider(&config, &request.model.provider_id)?;
     let secret = provider_secret(state, &provider.id)?;
     let bytes = generate_image_with_references(
@@ -2535,29 +2591,43 @@ pub async fn generate_image(
     let asset = state
         .storage
         .save_board_image_bytes(&request.board_id, &bytes, Some("png"))?;
-    let mut document = state.storage.load_board(&request.board_id).await?;
-    if let Some(node) = document
-        .nodes
-        .iter_mut()
-        .find(|node| node.id == request.node_id)
-    {
-        if let NodeData::Image(image) = &mut node.data {
-            image.storage_name = Some(asset.storage_name.clone());
-            image.generation = Some(ImageGenState {
-                prompt: request.prompt.clone(),
-                aspect_ratio: request.aspect_ratio.clone(),
-                status: ToolStatus::Succeeded,
-                provider_id: Some(provider.id.clone()),
-                model_id: Some(request.model.model_id.clone()),
-                storage_name: Some(asset.storage_name.clone()),
-            });
+    state.forwarder.track(&request.board_id);
+    let mut saved = false;
+    for _ in 0..4 {
+        let mut document = state.storage.load_board(&request.board_id).await?;
+        let revision = document.revision;
+        if let Some(node) = document
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == request.node_id)
+        {
+            if let NodeData::Image(image) = &mut node.data {
+                image.storage_name = Some(asset.storage_name.clone());
+                image.generation = Some(ImageGenState {
+                    prompt: request.prompt.clone(),
+                    aspect_ratio: request.aspect_ratio.clone(),
+                    status: ToolStatus::Succeeded,
+                    provider_id: Some(provider.id.clone()),
+                    model_id: Some(request.model.model_id.clone()),
+                    storage_name: Some(asset.storage_name.clone()),
+                });
+            }
+        }
+        match state.storage.save_board(revision, document).await {
+            Ok(_) => {
+                saved = true;
+                break;
+            }
+            Err(CoreError::RevisionConflict { .. }) => continue,
+            Err(error) => return Err(error),
         }
     }
-    state.forwarder.track(&request.board_id);
-    let _ = state
-        .storage
-        .save_board(request.base_revision, document)
-        .await?;
+    if !saved {
+        return Err(CoreError::RevisionConflict {
+            expected: request.base_revision,
+            actual: 0,
+        });
+    }
     let _ = channel.send(StreamEvent::ImageGenerated {
         node_id: request.node_id,
         storage_name: asset.storage_name,
@@ -2575,7 +2645,7 @@ pub async fn transcribe_audio(
 ) -> Result<(), CoreError> {
     branchspace_core::security::validate_entity_id(&request.board_id)?;
     branchspace_core::security::validate_entity_id(&request.node_id)?;
-    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let config = crate::state::load_public_config_for(state)?;
     let provider = config
         .providers
         .iter()
@@ -2637,6 +2707,58 @@ fn node_excerpt(node: &branchspace_core::models::BoardNode) -> String {
             .unwrap_or_else(|| page.page_id.clone()),
         _ => String::new(),
     }
+}
+
+fn provider_for_model(
+    config: &AppConfig,
+    provider_id: &str,
+) -> Result<Option<ProviderConfig>, CoreError> {
+    if cli_kind(provider_id).is_some() {
+        return Ok(None);
+    }
+    config
+        .providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .cloned()
+        .map(Some)
+        .ok_or(CoreError::ProviderError)
+}
+
+fn provider_has_credential(state: &AppState, provider_id: &str) -> bool {
+    state
+        .secrets
+        .get(&provider_account(provider_id))
+        .ok()
+        .flatten()
+        .is_some_and(|secret| !secret.expose_secret().trim().is_empty())
+}
+
+fn resolve_title_model(
+    state: &AppState,
+    config: &AppConfig,
+    default_title: Option<&ModelConfig>,
+    requested: Option<&ModelConfig>,
+) -> Option<ModelConfig> {
+    for candidate in [default_title, requested].into_iter().flatten() {
+        if find_provider(config, &candidate.provider_id).is_ok()
+            && provider_has_credential(state, &candidate.provider_id)
+        {
+            return Some(candidate.clone());
+        }
+    }
+    for provider in &config.providers {
+        if provider.enabled && provider_has_credential(state, &provider.id) {
+            if let Some(model_id) = providers::first_curated_model(provider.kind) {
+                return Some(ModelConfig {
+                    provider_id: provider.id.clone(),
+                    model_id: model_id.to_owned(),
+                    display_name: None,
+                });
+            }
+        }
+    }
+    default_title.or(requested).cloned()
 }
 
 fn find_provider(config: &AppConfig, provider_id: &str) -> Result<ProviderConfig, CoreError> {
@@ -3308,6 +3430,40 @@ mod tests {
         unpinned.model_id = None;
         let resolved = resolve_chat_model(&unpinned, &request(), &config);
         assert_eq!(resolved.provider_id, "openai");
+    }
+
+    #[test]
+    fn cli_providers_do_not_require_a_configured_provider() {
+        let config = AppConfig {
+            theme: branchspace_core::models::ThemeMode::System,
+            navigation: branchspace_core::models::NavigationSettings {
+                gesture_preset: branchspace_core::models::GesturePreset::Trackpad,
+                pinch_zoom_sensitivity: 8,
+            },
+            edge_style: branchspace_core::models::EdgeStyle::Default,
+            ui_sounds: false,
+            record_history: true,
+            global_shortcut: "Alt+/".to_owned(),
+            providers: Vec::new(),
+            provider_summaries: Vec::new(),
+            personas: Vec::new(),
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            cli_agents: Vec::new(),
+            default_chat_model: None,
+            default_title_model: None,
+            default_orchestrator_model: None,
+            claude_code_options: None,
+            codex_options: None,
+        };
+        assert!(provider_for_model(&config, "claude-code")
+            .unwrap()
+            .is_none());
+        assert!(provider_for_model(&config, "codex").unwrap().is_none());
+        assert!(matches!(
+            provider_for_model(&config, "anthropic"),
+            Err(CoreError::ProviderError)
+        ));
     }
 
     #[test]

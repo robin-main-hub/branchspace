@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Cloud, CloudOff, Copy, Download, FolderPlus, Plus, Search, Trash2 } from 'lucide-react';
 import { api, type BoardSummary } from '../../lib/api';
 import type { RemoteBoardEntry } from '../../lib/bindings';
@@ -248,7 +248,11 @@ export function CanvasSidebar() {
                   onBlur={() => {
                     if (folderRenameLock.current) return;
                     const next = editing.value.trim();
-                    if (next && next !== folder) void renameFolder(folder, next);
+                    if (next && next !== folder) {
+                      void renameFolder(folder, next).catch((renameError: unknown) => {
+                        pushToast(renameError instanceof Error ? renameError.message : 'Could not rename folder', 'error');
+                      });
+                    }
                     setEditing(null);
                   }}
                   onKeyDown={(event) => {
@@ -365,7 +369,7 @@ export function CanvasSidebar() {
               {status ? <span title={status.name} aria-label={status.name} style={{ width: 7, height: 7, flexShrink: 0, borderRadius: '50%', background: statusColorTokens(status.color).dot }} /> : null}
               <button type="button" className="min-w-0 flex-1 truncate py-0.5 text-left" onClick={() => void modules.openPage(page.pageId).catch(reportModuleError)}>{page.title}</button>
               {page.taskTotal > 0 ? <span className="text-xs" style={{ color: 'var(--bs-muted)', fontVariantNumeric: 'tabular-nums' }}>{page.taskDone}/{page.taskTotal}</span> : null}
-              <button type="button" className="bs-page-place rounded p-1" aria-label="캔버스에 추가" title="캔버스에 추가" onClick={() => void useBoardStore.getState().placePage(page.pageId).catch(reportModuleError)}><Plus size={14} /></button>
+              <button type="button" className="bs-page-place rounded p-1" aria-label="캔버스에 배치" title="캔버스에 배치" onClick={() => void useBoardStore.getState().placePage(page.pageId).catch(reportModuleError)}><Plus size={14} /></button>
             </div>;
           })}
         </section>
@@ -435,6 +439,10 @@ function BoardRow({
   onToggleSync: () => void;
 }) {
   const renameLock = useRef(false);
+
+  useEffect(() => {
+    if (editing !== null) renameLock.current = false;
+  }, [editing]);
 
   return (
     <div

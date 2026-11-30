@@ -1,5 +1,4 @@
 import { type Node, type NodeProps } from '@xyflow/react';
-import { computeElkLayout } from '../../lib/layout';
 import { useBoardStore } from '../../store/board-store';
 import { NodeShell, readKind } from './NodeShell';
 
@@ -15,20 +14,7 @@ export function GroupNode({ id, data: raw, selected }: NodeProps<Node<Record<str
     if (!document) return;
     const members = document.nodes.filter((node) => node.parentId === id);
     if (members.length === 0) return;
-    const memberIds = new Set(members.map((node) => node.id));
-    const edges = document.edges.filter((edge) => memberIds.has(edge.source) && memberIds.has(edge.target));
-    const positions = await computeElkLayout(
-      members.map((node) => ({
-        id: node.id,
-        width: node.width ?? 200,
-        height: node.height ?? 120,
-      })),
-      edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })),
-      'RIGHT',
-    );
-    for (const [nodeId, position] of positions) {
-      await useBoardStore.getState().updateNodePosition(nodeId, position);
-    }
+    await useBoardStore.getState().tidyUpLayout(members.map((node) => node.id));
   }
 
   return (

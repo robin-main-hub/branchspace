@@ -124,6 +124,45 @@ describe('board session', () => {
     expect(useBoardStore.getState().activeApprovalIndex).toBe(0);
   });
 
+  it('keeps Rust-saved AI messages when undoing a node move', async () => {
+    await useBoardStore.getState().loadInitial();
+    const before = useBoardStore.getState().document!;
+    const chat = before.nodes.find((node) => node.type === 'chat')!;
+    if (chat.data.kind !== 'chat') throw new Error('missing chat');
+    const beforeMessages = chat.data.messages.length;
+
+    await useBoardStore.getState().updateNodePosition(chat.id, {
+      x: chat.position.x + 40,
+      y: chat.position.y + 30,
+    });
+
+    const moved = useBoardStore.getState().document!;
+    const draft = structuredClone(moved);
+    const draftChat = draft.nodes.find((node) => node.id === chat.id)!;
+    if (draftChat.data.kind !== 'chat') throw new Error('missing chat');
+    draftChat.data.messages = [
+      ...draftChat.data.messages,
+      {
+        id: 'm_rust_answer',
+        role: 'assistant',
+        parts: [{ kind: 'text', text: 'Answer saved by Rust' }],
+        createdAt: Date.now(),
+        isStreaming: false,
+      },
+    ];
+    const saved = await api.boardSave(draft, moved.revision);
+    useBoardStore.getState().adoptReloadedBoard(saved);
+
+    await useBoardStore.getState().undo();
+
+    const restored = useBoardStore.getState().document!;
+    const restoredChat = restored.nodes.find((node) => node.id === chat.id)!;
+    if (restoredChat.data.kind !== 'chat') throw new Error('missing chat');
+    expect(restoredChat.position).toEqual(chat.position);
+    expect(restoredChat.data.messages).toHaveLength(beforeMessages + 1);
+    expect(restoredChat.data.messages.at(-1)?.id).toBe('m_rust_answer');
+  });
+
   it('keeps undo history while a stream checkpoint replaces the board', async () => {
     await useBoardStore.getState().loadInitial();
     await useBoardStore.getState().addNode('sketch');

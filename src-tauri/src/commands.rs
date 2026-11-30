@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{
@@ -13,8 +14,8 @@ use branchspace_core::models::{
     GenerateImageRequest, HistoryEntry, ImageNodeData, LocalRelayStatus, LocalSkillInfo,
     McpServerConfig, MediaPostNodeData, ModelConfig, NodeData, NodePosition, NodeType,
     NoteNodeData, NoteSize, PersonaPrompt, ProviderConfig, ProviderKind, ProviderSummary,
-    RemoteSyncList, ShareChoices, ShareExportResult, SharePrepared, SharePublished, ShareStatus,
-    SyncConfig, SyncMode, SyncResult, SyncStatusSnapshot,
+    RemoteSyncList, ShareAssetAudit, ShareChoices, ShareExportResult, SharePrepared,
+    SharePublished, ShareStatus, SyncConfig, SyncMode, SyncResult, SyncStatusSnapshot,
 };
 use branchspace_core::providers;
 use branchspace_core::secrets::{
@@ -32,8 +33,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use url::Url;
 
 use crate::state::{
-    self, display_name, load_public_config, mime_for_name, store_public_config, GrantMeta,
-    QuickWindowMode, QuickWindowState, QUICK_CAPTURES,
+    self, display_name, mime_for_name, store_public_config, GrantMeta, QuickWindowMode,
+    QuickWindowState, QUICK_CAPTURES,
 };
 use crate::streaming::{self, GenerateTitleRequest, TranscribeAudioRequest};
 use crate::sync_runtime::{
@@ -213,13 +214,31 @@ pub(crate) async fn board_load(
     state: State<'_, state::AppState>,
     board_id: String,
 ) -> Result<BoardDocument, CoreErrorPayload> {
-    let document = state
+    let mut document = state
         .storage
         .load_board(&board_id)
         .await
         .map_err(|error| error.payload())?;
+    sanitize_stalled_streaming(&state, &mut document);
     state.forwarder.track(&board_id);
     Ok(document)
+}
+
+fn sanitize_stalled_streaming(state: &state::AppState, document: &mut BoardDocument) {
+    let active: HashSet<(String, String)> = state
+        .turns
+        .list()
+        .into_iter()
+        .map(|(_, board_id, node_id)| (board_id, node_id))
+        .collect();
+    let board_id = document.id.clone();
+    for node in &mut document.nodes {
+        if let NodeData::Chat(chat) = &mut node.data {
+            if chat.is_streaming && !active.contains(&(board_id.clone(), node.id.clone())) {
+                chat.is_streaming = false;
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -541,7 +560,20 @@ pub(crate) async fn folder_rename(
     name: String,
     next_name: String,
 ) -> Result<(), CoreErrorPayload> {
-    ok(state.storage.rename_folder(&name, &next_name).await)
+    ok(state.storage.rename_folder(&name, &next_name).await)?;
+    if let Ok(mut config) = state.storage.load_sync_config() {
+        let mut changed = false;
+        for folder in &mut config.synced_folders {
+            if folder.eq_ignore_ascii_case(&name) {
+                *folder = next_name.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = state.storage.save_sync_config(&config);
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -549,27 +581,12 @@ pub(crate) async fn folder_delete(
     state: State<'_, state::AppState>,
     name: String,
 ) -> Result<(), CoreErrorPayload> {
-    let boards = ok(state.storage.list_boards())?;
-    ok(state.storage.delete_folder(&name).await)?;
-    for board in boards {
-        if board
-            .folder
-            .as_deref()
-            .is_some_and(|folder| folder.eq_ignore_ascii_case(&name))
-            && !ok(state.storage.board_on_disk(&board.id))?
-        {
-            state
-                .sync
-                .handle_local_board_deleted(&state.storage, state.secrets.as_ref(), &board.id)
-                .await;
-        }
-    }
-    Ok(())
+    ok(state.storage.delete_folder(&name).await)
 }
 
 #[tauri::command]
 pub(crate) fn config_get(state: State<'_, state::AppState>) -> Result<AppConfig, CoreErrorPayload> {
-    ok(load_public_config(&state.storage, state.secrets.as_ref()))
+    ok(crate::state::load_public_config_for(&state))
 }
 
 #[tauri::command]
@@ -597,7 +614,7 @@ fn update_config(
     )?;
     let previous = existing.global_shortcut;
     install_shortcut(app, &config.global_shortcut)?;
-    match store_public_config(&state.storage, state.secrets.as_ref(), config) {
+    match crate::state::store_public_config_for(state, config) {
         Ok(saved) => Ok(saved),
         Err(error) => {
             let _ = install_shortcut(app, &previous);
@@ -651,7 +668,19 @@ fn delete_provider(state: &state::AppState, provider_id: &str) -> Result<AppConf
     config
         .providers
         .retain(|provider| provider.id != provider_id);
-    store_public_config(&state.storage, state.secrets.as_ref(), config)
+    for model in [
+        &mut config.default_chat_model,
+        &mut config.default_title_model,
+        &mut config.default_orchestrator_model,
+    ] {
+        if model
+            .as_ref()
+            .is_some_and(|model| model.provider_id == provider_id)
+        {
+            *model = None;
+        }
+    }
+    crate::state::store_public_config_for(state, config)
 }
 
 #[tauri::command]
@@ -692,7 +721,7 @@ fn set_credential(
             .set(&account, SecretString::from(secret.to_owned()))?;
     }
     let summary = state::provider_summary(&provider, state.secrets.as_ref())?;
-    let _ = store_public_config(&state.storage, state.secrets.as_ref(), config)?;
+    let _ = crate::state::store_public_config_for(state, config)?;
     Ok(summary)
 }
 
@@ -704,7 +733,7 @@ pub(crate) fn models_list(
 }
 
 fn list_models(state: &state::AppState) -> Result<Vec<ModelGroup>, CoreError> {
-    let config = load_public_config(&state.storage, state.secrets.as_ref())?;
+    let config = crate::state::load_public_config_for(state)?;
     let mut groups = config
         .providers
         .iter()
@@ -728,7 +757,7 @@ async fn refresh_models(
     state: &state::AppState,
     provider_id: Option<&str>,
 ) -> Result<Vec<ModelGroup>, CoreError> {
-    let config = load_public_config(&state.storage, state.secrets.as_ref())?;
+    let config = crate::state::load_public_config_for(state)?;
     let mut groups = Vec::new();
     for provider in &config.providers {
         if provider_id.is_some_and(|id| id != provider.id && !matches!(id, "claude-code" | "codex"))
@@ -919,7 +948,7 @@ fn upsert_persona(state: &state::AppState, persona: PersonaPrompt) -> Result<App
     } else {
         config.personas.push(persona);
     }
-    store_public_config(&state.storage, state.secrets.as_ref(), config)
+    crate::state::store_public_config_for(state, config)
 }
 
 #[tauri::command]
@@ -933,7 +962,7 @@ pub(crate) fn persona_delete(
 fn delete_persona(state: &state::AppState, persona_id: &str) -> Result<AppConfig, CoreError> {
     let mut config = state.storage.load_config()?;
     config.personas.retain(|persona| persona.id != persona_id);
-    store_public_config(&state.storage, state.secrets.as_ref(), config)
+    crate::state::store_public_config_for(state, config)
 }
 
 #[tauri::command]
@@ -947,8 +976,7 @@ pub(crate) fn skills_refresh(
 pub(crate) fn cli_refresh(
     state: State<'_, state::AppState>,
 ) -> Result<Vec<branchspace_core::models::CliAgentStatus>, CoreErrorPayload> {
-    let _ = state;
-    Ok(branchspace_core::cli_agents::detect_cli_agents())
+    Ok(state.cli_agents.refresh())
 }
 
 #[tauri::command]
@@ -971,7 +999,7 @@ fn upsert_mcp(state: &state::AppState, server: McpServerConfig) -> Result<AppCon
     } else {
         config.mcp_servers.push(server);
     }
-    store_public_config(&state.storage, state.secrets.as_ref(), config)
+    crate::state::store_public_config_for(state, config)
 }
 
 #[tauri::command]
@@ -987,7 +1015,7 @@ fn delete_mcp(state: &state::AppState, server_id: &str) -> Result<AppConfig, Cor
     state.secrets.delete(&mcp_headers_account(server_id))?;
     let mut config = state.storage.load_config()?;
     config.mcp_servers.retain(|server| server.id != server_id);
-    store_public_config(&state.storage, state.secrets.as_ref(), config)
+    crate::state::store_public_config_for(state, config)
 }
 
 #[tauri::command]
@@ -1607,6 +1635,64 @@ pub(crate) async fn reveal_node_file(
     .map_err(|error| error.payload())
 }
 
+#[tauri::command]
+pub(crate) async fn open_node_file(
+    state: State<'_, state::AppState>,
+    board_id: String,
+    node_id: String,
+) -> Result<(), CoreErrorPayload> {
+    let path = node_asset_path(&state, &board_id, &node_id)
+        .await
+        .map_err(|error| error.payload())?;
+    spawn_open_path(path).await.map_err(|error| error.payload())
+}
+
+async fn spawn_open_path(path: PathBuf) -> Result<(), CoreError> {
+    tauri::async_runtime::spawn_blocking(move || open_path_owned(&path))
+        .await
+        .map_err(|_| CoreError::ProcessError)?
+}
+
+#[cfg(target_os = "macos")]
+fn open_path_owned(path: &Path) -> Result<(), CoreError> {
+    let status = std::process::Command::new("open")
+        .arg(path)
+        .status()
+        .map_err(|_| CoreError::ProcessError)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CoreError::ProcessError)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_path_owned(path: &Path) -> Result<(), CoreError> {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .status()
+        .map_err(|_| CoreError::ProcessError)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CoreError::ProcessError)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn open_path_owned(path: &Path) -> Result<(), CoreError> {
+    let status = std::process::Command::new("xdg-open")
+        .arg(path)
+        .status()
+        .map_err(|_| CoreError::ProcessError)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CoreError::ProcessError)
+    }
+}
+
 async fn node_asset_path(
     state: &state::AppState,
     board_id: &str,
@@ -1666,9 +1752,10 @@ fn open_owned(owned: &[String]) -> Result<(), CoreError> {
 
 #[cfg(target_os = "windows")]
 fn open_owned(owned: &[String]) -> Result<(), CoreError> {
+    use std::os::windows::process::CommandExt;
     if owned.len() == 2 && owned[0] == "-R" {
         let mut command = std::process::Command::new("explorer.exe");
-        command.arg(format!("/select,{}", owned[1]));
+        command.raw_arg(format!("/select,\"{}\"", owned[1]));
         return if command.spawn().is_ok() {
             Ok(())
         } else {
@@ -1682,7 +1769,7 @@ fn open_owned(owned: &[String]) -> Result<(), CoreError> {
             .find(|arg| arg.as_str() != "-R" && arg.as_str() != "--")
             .ok_or(CoreError::ProcessError)?;
         let mut command = std::process::Command::new("explorer.exe");
-        command.arg(format!("/select,{path}"));
+        command.raw_arg(format!("/select,\"{path}\""));
         return if command.spawn().is_ok() {
             Ok(())
         } else {
@@ -2533,6 +2620,149 @@ fn share_relay(state: &state::AppState) -> Result<(SyncConfig, String), CoreErro
     Ok((cfg, token))
 }
 
+#[tauri::command]
+pub(crate) async fn save_text_export(
+    app: AppHandle,
+    suggested_name: String,
+    mime: String,
+    body: String,
+) -> Result<Option<ShareExportResult>, CoreErrorPayload> {
+    let extension = Path::new(&suggested_name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_owned)
+        .or_else(|| extension_for_mime(&mime).map(str::to_owned))
+        .unwrap_or_else(|| "txt".to_owned());
+    let file_name = if Path::new(&suggested_name).extension().is_some() {
+        suggested_name.clone()
+    } else {
+        format!("{suggested_name}.{extension}")
+    };
+    let Some(path) = save_dialog(&app, &file_name, "Export", &[extension.as_str()])
+        .await
+        .map_err(|error| error.payload())?
+    else {
+        return Ok(None);
+    };
+    let mut bytes = body.into_bytes();
+    if extension.eq_ignore_ascii_case("csv") && !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let mut with_bom = Vec::with_capacity(bytes.len() + 3);
+        with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        with_bom.extend_from_slice(&bytes);
+        bytes = with_bom;
+    }
+    write_private_file(&path, &bytes).map_err(|error| error.payload())?;
+    let saved_name = file_basename(&path).map_err(|error| error.payload())?;
+    Ok(Some(ShareExportResult {
+        file_name: saved_name,
+        byte_len: bytes.len(),
+        audit: ShareAssetAudit::default(),
+    }))
+}
+
+#[tauri::command]
+pub(crate) async fn export_node_asset(
+    app: AppHandle,
+    state: State<'_, state::AppState>,
+    board_id: String,
+    node_id: String,
+    suggested_name: Option<String>,
+) -> Result<Option<String>, CoreErrorPayload> {
+    let board = state
+        .storage
+        .load_board(&board_id)
+        .await
+        .map_err(|error| error.payload())?;
+    let node = board
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .ok_or_else(|| CoreError::InvalidId.payload())?;
+    let (bytes, default_name) = match node_asset_path(&state, &board_id, &node_id).await {
+        Ok(path) => {
+            let bytes = std::fs::read(&path).map_err(|_| CoreError::IoError.payload())?;
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("asset")
+                .to_owned();
+            (bytes, name)
+        }
+        Err(_) => {
+            let value = serde_json::to_value(&node.data)
+                .map_err(|_| CoreError::SerializationError.payload())?;
+            let decoded = find_data_uri(&value)
+                .and_then(decode_data_uri)
+                .ok_or_else(|| CoreError::InvalidId.payload())?;
+            let name = format!(
+                "asset.{}",
+                decoded.extension.unwrap_or_else(|| "bin".to_owned())
+            );
+            (decoded.bytes, name)
+        }
+    };
+    let file_name = suggested_name
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(default_name);
+    let extension = Path::new(&file_name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("bin");
+    let Some(path) = save_dialog(&app, &file_name, "Asset", &[extension])
+        .await
+        .map_err(|error| error.payload())?
+    else {
+        return Ok(None);
+    };
+    write_private_file(&path, &bytes).map_err(|error| error.payload())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "text/csv" => Some("csv"),
+        "text/plain" => Some("txt"),
+        "text/markdown" => Some("md"),
+        "application/json" => Some("json"),
+        "text/html" => Some("html"),
+        _ => None,
+    }
+}
+
+fn find_data_uri(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::String(text) if text.starts_with("data:") => Some(text),
+        serde_json::Value::Array(items) => items.iter().find_map(find_data_uri),
+        serde_json::Value::Object(map) => map.values().find_map(find_data_uri),
+        _ => None,
+    }
+}
+
+struct DecodedDataUri {
+    bytes: Vec<u8>,
+    extension: Option<String>,
+}
+
+fn decode_data_uri(uri: &str) -> Option<DecodedDataUri> {
+    let (header, data) = uri.strip_prefix("data:")?.split_once(',')?;
+    if !header.ends_with(";base64") {
+        return None;
+    }
+    let mime = header.trim_end_matches(";base64");
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).ok()?;
+    let extension = match mime {
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        "image/svg+xml" => Some("svg"),
+        "application/pdf" => Some("pdf"),
+        _ => None,
+    }
+    .map(str::to_owned);
+    Some(DecodedDataUri { bytes, extension })
+}
+
 async fn save_export(
     app: &AppHandle,
     file_name: &str,
@@ -2736,11 +2966,11 @@ mod tests {
     #[test]
     fn command_names_cover_the_api_surface() {
         let command_names = crate::command_acl::COMMAND_NAMES;
-        assert_eq!(command_names.len(), 97);
+        assert_eq!(command_names.len(), 100);
         let mut unique = command_names.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), 97);
+        assert_eq!(unique.len(), 100);
         let source = include_str!("lib.rs");
         let registered = source
             .lines()
@@ -2749,7 +2979,7 @@ mod tests {
                 trimmed.starts_with("commands::") || trimmed.starts_with("module_commands::")
             })
             .count();
-        assert_eq!(registered, 97);
+        assert_eq!(registered, 100);
         for name in command_names {
             assert!(
                 source.contains(&format!("commands::{name}"))
@@ -2797,7 +3027,7 @@ mod tests {
     #[test]
     fn quick_window_commands_are_a_strict_subset() {
         let quick_window_commands = crate::command_acl::QUICK_WINDOW_COMMANDS;
-        assert_eq!(quick_window_commands.len(), 17);
+        assert_eq!(quick_window_commands.len(), 18);
         assert!(quick_window_commands.len() < crate::command_acl::TAURI_COMMANDS.len());
         let mut unique = quick_window_commands.to_vec();
         unique.sort_unstable();

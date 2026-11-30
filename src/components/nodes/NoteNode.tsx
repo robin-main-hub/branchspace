@@ -78,6 +78,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
           <textarea
             value={draft}
             aria-label="Note markdown"
+            autoFocus
             className="nodrag nopan nowheel h-full min-h-40 w-full resize-none bg-transparent outline-none"
             style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 15, lineHeight: '25px' }}
             onChange={(event) => {

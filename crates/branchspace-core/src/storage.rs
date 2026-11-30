@@ -982,13 +982,15 @@ impl StorageManager {
             .ok_or(CoreError::InvalidId)?;
         let ids = self.board_ids()?;
         for id in ids {
-            let document = self.load_disk_board(&id)?;
+            let mut document = self.load_disk_board(&id)?;
             if document
                 .folder
                 .as_deref()
                 .is_some_and(|folder| names_equal(folder, &name))
             {
-                self.delete_board(&id).await?;
+                let revision = document.revision;
+                document.folder = None;
+                self.save_board(revision, document).await?;
             }
         }
         let rel = Path::new("folders").join(&name);
@@ -2595,6 +2597,19 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "goodboard");
         assert_eq!(listed[0].name, "Good");
+    }
+
+    #[tokio::test]
+    async fn delete_folder_unfiles_boards_instead_of_trashing_them() {
+        let (_guard, manager) = temp_manager();
+        manager.create_folder("Keepers").unwrap();
+        let board = manager.create_board("Survivor", Some("Keepers")).unwrap();
+        manager.delete_folder("Keepers").await.unwrap();
+        assert!(manager.board_on_disk(&board.id).unwrap());
+        let loaded = manager.load_board(&board.id).await.unwrap();
+        assert_eq!(loaded.folder, None);
+        let listed = manager.list_boards().unwrap();
+        assert!(listed.iter().any(|entry| entry.id == board.id));
     }
 
     #[test]

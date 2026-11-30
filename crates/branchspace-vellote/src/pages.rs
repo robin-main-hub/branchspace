@@ -261,7 +261,12 @@ impl PageStore {
             .into_iter()
             .map(|meta| summary_of(meta, &catalog))
             .collect();
-        pages.sort_by(|left, right| left.page_id.cmp(&right.page_id));
+        pages.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then(left.page_id.cmp(&right.page_id))
+        });
         Ok(pages)
     }
 
@@ -473,7 +478,7 @@ impl PageStore {
         meta.revision = meta.revision.checked_add(1).ok_or(PageError::Overflow)?;
         meta.title = restored.title;
         meta.author = restored.author;
-        meta.tags = restored.tags;
+        // Tags are workflow metadata and stay independent of restored content.
         // Workflow status is independent of restored content.
         meta.current_markdown = restored.markdown;
         meta.content_sha256 = content_hash(&meta.current_markdown);
@@ -714,8 +719,13 @@ impl PageStore {
             if name.starts_with('.') || !name.ends_with(".meta.json") {
                 continue;
             }
-            let bytes = fs::read(entry.path())?;
-            metas.push(serde_json::from_slice(&bytes)?);
+            let Ok(bytes) = fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(meta) = serde_json::from_slice(&bytes) else {
+                continue;
+            };
+            metas.push(meta);
         }
         Ok(metas)
     }
@@ -1077,7 +1087,7 @@ mod tests {
             operation_id: operation_id.to_owned(),
             title: None,
             markdown: markdown.to_owned(),
-            author: Some("robin".to_owned()),
+            author: Some("test-author".to_owned()),
             tags: Some(vec!["vellote".to_owned()]),
         }
     }

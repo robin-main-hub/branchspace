@@ -240,7 +240,7 @@ function PersonasPane() {
           onChange={(event) => setDraft({ ...draft, prompt: event.target.value })}
         />
         <div className="flex gap-2">
-          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save()}>
+          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save persona')))}>
             {draft.id ? 'Save persona' : 'Add persona'}
           </button>
           {draft.id ? (
@@ -265,7 +265,7 @@ function PersonasPane() {
                 <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => setDraft(persona)}>
                   Edit
                 </button>
-                <button type="button" aria-label={`Delete ${persona.name}`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" onClick={() => void deletePersona(persona.id)}>
+                <button type="button" aria-label={`Delete ${persona.name}`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" onClick={() => void deletePersona(persona.id).catch((reason: unknown) => setError(errorText(reason, 'Could not delete persona')))}>
                   <Trash2 {...icon} />
                 </button>
               </span>
@@ -368,10 +368,9 @@ function SubscriptionPane() {
     setError('');
     setSaving(true);
     try {
-      const latest = useSettingsStore.getState().config as AppConfigWithCliOptions;
       const claudePath = claude.cliPath?.trim() ?? '';
       const codexPath = codex.cliPath?.trim() ?? '';
-      const next: AppConfigWithCliOptions = {
+      await updateConfig((latest) => ({
         ...latest,
         claudeCodeOptions: {
           permissionMode: claude.permissionMode,
@@ -383,8 +382,7 @@ function SubscriptionPane() {
           sandboxMode: codex.sandboxMode,
           cliPath: codexPath ? codexPath : null,
         },
-      };
-      await updateConfig(next);
+      }));
       setDangerAck(false);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not save CLI options.');
@@ -484,7 +482,7 @@ function SubscriptionPane() {
         className="rounded-full px-3 py-1 disabled:opacity-40"
         style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
         disabled={saving || (dangerous && !dangerAck)}
-        onClick={() => void saveCliOptions()}
+        onClick={() => void saveCliOptions().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not save CLI options'))}
       >
         {saving ? 'Saving...' : 'Save CLI options'}
       </button>
@@ -526,7 +524,7 @@ function ProviderRow({ spec }: { spec: (typeof API_SPECS)[number] }) {
           aria-label={`${spec.label} enabled`}
           className="rounded-full px-2.5 py-1"
           style={{ background: enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-          onClick={() => void toggle()}
+          onClick={() => void toggle().catch((reason: unknown) => setError(errorText(reason, 'Could not update provider')))}
         >
           {enabled ? 'On' : 'Off'}
         </button>
@@ -658,7 +656,7 @@ function OllamaPane() {
       </label>
       <div className="mb-4 flex gap-2">
         <input id="ollama-url" className={fieldClass} style={fieldStyle} value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-        <button type="button" className="shrink-0 rounded-full px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save()}>
+        <button type="button" className="shrink-0 rounded-full px-3" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save Ollama settings')))}>
           Save
         </button>
       </div>
@@ -757,6 +755,9 @@ function CustomPane() {
       <div className="mb-4 flex flex-col gap-2">
         <input aria-label="Provider name" className={fieldClass} style={fieldStyle} placeholder="Display name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
         <input aria-label="Base URL" className={fieldClass} style={fieldStyle} placeholder="https://api.example.com/v1" value={draft.baseUrl} onChange={(event) => setDraft({ ...draft, baseUrl: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
+        {draft.id && draft.baseUrl.trim() && draft.baseUrl.trim() !== (providers.find((item) => item.id === draft.id)?.baseUrl ?? '') ? (
+          <p role="note" style={{ color: '#D97706', fontSize: 12 }}>Base URL을 변경하면 저장된 API 키가 초기화됩니다. 저장 후 키를 다시 입력해 주세요.</p>
+        ) : null}
         <input aria-label="API key" type="password" autoComplete="off" className={fieldClass} style={fieldStyle} placeholder="API key" value={draft.secret} onChange={(event) => setDraft({ ...draft, secret: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
         <div role="radiogroup" aria-label="Wire protocol" className="flex gap-1">
           {WIRE_PROTOCOLS.map((option) => {
@@ -777,7 +778,7 @@ function CustomPane() {
           })}
         </div>
         <div className="flex gap-2">
-          <button type="button" className="inline-flex items-center gap-1 rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save()}>
+          <button type="button" className="inline-flex items-center gap-1 rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(errorText(reason, 'Could not save provider')))}>
             <Plus {...icon} />
             {draft.id ? 'Save provider' : 'Add provider'}
           </button>
@@ -810,7 +811,7 @@ function CustomPane() {
                     aria-checked={provider.enabled}
                     className="rounded-full px-2 py-1"
                     style={{ background: provider.enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: provider.enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-                    onClick={() => void upsertProvider({ ...provider, enabled: !provider.enabled })}
+                    onClick={() => void upsertProvider({ ...provider, enabled: !provider.enabled }).catch((reason: unknown) => setError(errorText(reason, 'Could not update provider')))}
                   >
                     {provider.enabled ? 'On' : 'Off'}
                   </button>
@@ -822,10 +823,10 @@ function CustomPane() {
                   >
                     Edit
                   </button>
-                  <button type="button" aria-label={`Delete ${provider.displayName}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteProvider(provider.id)}>
+                  <button type="button" aria-label={`Delete ${provider.displayName}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteProvider(provider.id).catch((reason: unknown) => setError(errorText(reason, 'Could not delete provider')))}>
                     <Trash2 {...icon} />
                   </button>
-                  <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)' }} onClick={() => void clearProviderCredential(provider.id)}>
+                  <button type="button" className="rounded-lg px-2 py-1" style={{ color: 'var(--bs-secondary)' }} onClick={() => void clearProviderCredential(provider.id).catch((reason: unknown) => setError(errorText(reason, 'Could not clear key')))}>
                     Clear key
                   </button>
                 </span>
@@ -1001,7 +1002,7 @@ function ConnectorsPane() {
           Enabled
         </label>
         <div className="flex gap-2">
-          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save()}>
+          <button type="button" className="rounded-full px-3 py-1" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => void save().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not save connector'))}>
             {draft.id ? 'Save connector' : 'Add connector'}
           </button>
           {draft.id ? (
@@ -1030,7 +1031,7 @@ function ConnectorsPane() {
                 aria-checked={server.enabled}
                 className="rounded-full px-2 py-1"
                 style={{ background: server.enabled ? 'var(--bs-cta)' : 'var(--bs-well)', color: server.enabled ? 'var(--bs-cta-text)' : 'var(--bs-secondary)' }}
-                onClick={() => void upsertMcpServer({ ...server, enabled: !server.enabled })}
+                onClick={() => void upsertMcpServer({ ...server, enabled: !server.enabled }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not update connector'))}
               >
                 {server.enabled ? 'On' : 'Off'}
               </button>
@@ -1054,7 +1055,7 @@ function ConnectorsPane() {
               >
                 Edit
               </button>
-              <button type="button" aria-label={`Delete ${server.name}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteMcpServer(server.id)}>
+              <button type="button" aria-label={`Delete ${server.name}`} className="inline-flex h-7 w-7 items-center justify-center" onClick={() => void deleteMcpServer(server.id).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not delete connector'))}>
                 <Trash2 {...icon} />
               </button>
             </span>
@@ -1068,14 +1069,21 @@ function ConnectorsPane() {
 function ModelSelect({
   label,
   value,
+  current,
   groups,
   onChange,
 }: {
   label: string;
   value: string;
+  current: ModelConfig | undefined;
   groups: ModelGroup[];
-  onChange: (model: ModelConfig) => void;
+  onChange: (model: ModelConfig | undefined) => void;
 }) {
+  // A saved custom/ollama default may be absent from the static catalog
+  // (e.g. right after restart): always list it so the select never snaps
+  // back to "Select a model".
+  const known = value === '' || groups.some((group) => group.models.some((model) => encodeModel(model) === value));
+  const missing = !known && current ? current : undefined;
   return (
     <label className="mb-3 block">
       <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
@@ -1087,11 +1095,21 @@ function ModelSelect({
         style={fieldStyle}
         value={value}
         onChange={(event) => {
-          const next = modelFromKey(groups, event.target.value);
+          const key = event.target.value;
+          if (key === '') {
+            onChange(undefined);
+            return;
+          }
+          if (missing && key === encodeModel(missing)) {
+            onChange(missing);
+            return;
+          }
+          const next = modelFromKey(groups, key);
           if (next) onChange(next);
         }}
       >
         <option value="">Select a model</option>
+        {missing ? <option value={encodeModel(missing)}>{missing.displayName}</option> : null}
         {groups.map((group) => (
           <optgroup key={group.id} label={group.label}>
             {group.models.map((model) => (
@@ -1114,8 +1132,7 @@ function ModelsPane() {
   const [error, setError] = useState('');
 
   async function assign(patch: Partial<Pick<AppConfig, 'defaultChatModel' | 'defaultTitleModel' | 'defaultOrchestratorModel'>>): Promise<void> {
-    const latest = useSettingsStore.getState().config;
-    await updateConfig({ ...latest, ...patch });
+    await updateConfig((latest) => ({ ...latest, ...patch }));
   }
 
   return (
@@ -1135,9 +1152,9 @@ function ModelsPane() {
         }
       />
       <ErrorLine message={error} />
-      <ModelSelect label="Default Chat" value={encodeModel(config.defaultChatModel)} groups={groups} onChange={(model) => void assign({ defaultChatModel: model })} />
-      <ModelSelect label="Default Title" value={encodeModel(config.defaultTitleModel)} groups={groups} onChange={(model) => void assign({ defaultTitleModel: model })} />
-      <ModelSelect label="Default Orchestrator" value={encodeModel(config.defaultOrchestratorModel)} groups={groups} onChange={(model) => void assign({ defaultOrchestratorModel: model })} />
+      <ModelSelect label="Default Chat" value={encodeModel(config.defaultChatModel)} current={config.defaultChatModel} groups={groups} onChange={(model) => void assign({ defaultChatModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
+      <ModelSelect label="Default Title" value={encodeModel(config.defaultTitleModel)} current={config.defaultTitleModel} groups={groups} onChange={(model) => void assign({ defaultTitleModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
+      <ModelSelect label="Default Orchestrator" value={encodeModel(config.defaultOrchestratorModel)} current={config.defaultOrchestratorModel} groups={groups} onChange={(model) => void assign({ defaultOrchestratorModel: model }).catch((reason: unknown) => setError(errorText(reason, 'Could not save default model')))} />
     </div>
   );
 }
@@ -1216,17 +1233,17 @@ function ShortcutsPane() {
 
   async function apply(next: string): Promise<void> {
     setError('');
-    const latest = useSettingsStore.getState().config;
-    if (latest.globalShortcut === next) {
+    const previous = useSettingsStore.getState().config.globalShortcut;
+    if (previous === next) {
       setValue(next);
       return;
     }
     setSaving(true);
     try {
-      await updateConfig({ ...latest, globalShortcut: next });
+      await updateConfig((current) => ({ ...current, globalShortcut: next }));
       setValue(next);
     } catch (reason) {
-      setValue(latest.globalShortcut);
+      setValue(previous);
       setError(reason instanceof Error ? reason.message : 'Could not update the global shortcut.');
     } finally {
       setSaving(false);
@@ -1268,6 +1285,7 @@ function ShortcutsPane() {
     if (outcome.kind === 'ignored' || outcome.kind === 'tab-exit') return;
     if (outcome.kind === 'cancelled') {
       event.preventDefault();
+      event.stopPropagation();
       setValue(shortcut);
       return;
     }
@@ -1325,6 +1343,7 @@ function ShortcutsPane() {
         <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>
           Shortcut recorder
         </span>
+        <p className="mb-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>Press Enter to save, Esc to cancel</p>
         <input
           id="global-shortcut"
           aria-label="Global shortcut"
@@ -1384,8 +1403,7 @@ function SystemPane() {
   }, []);
 
   function patch(recipe: (current: AppConfig) => AppConfig): void {
-    const latest = useSettingsStore.getState().config;
-    void updateConfig(recipe(latest));
+    void updateConfig(recipe).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not update settings'));
   }
 
   function commitPinch(value: number): void {
@@ -1406,7 +1424,7 @@ function SystemPane() {
             aria-pressed={config.theme === mode}
             className="rounded-full px-3 py-1 capitalize"
             style={{ background: config.theme === mode ? 'var(--bs-card)' : 'transparent', color: config.theme === mode ? 'var(--bs-ink)' : 'var(--bs-muted)' }}
-            onClick={() => void setTheme(mode)}
+            onClick={() => void setTheme(mode).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not change theme'))}
           >
             {mode}
           </button>
@@ -1546,6 +1564,7 @@ export function SettingsModal() {
     if (!open) return;
     function onKey(event: KeyboardEvent): void {
       if (event.key !== 'Escape') return;
+      if (event.defaultPrevented) return;
       event.preventDefault();
       setSettingsOpen(false);
     }

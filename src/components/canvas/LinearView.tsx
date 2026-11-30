@@ -95,9 +95,29 @@ export function LinearView() {
 
   const items = useMemo(() => {
     const nodes = document?.nodes ?? [];
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const absolute = (node: BoardNode): { x: number; y: number } => {
+      let x = node.position.x;
+      let y = node.position.y;
+      const seen = new Set([node.id]);
+      let parentId = node.parentId;
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        x += parent.position.x;
+        y += parent.position.y;
+        parentId = parent.parentId;
+      }
+      return { x, y };
+    };
     return nodes
       .slice()
-      .sort((left, right) => left.position.y - right.position.y || left.position.x - right.position.x);
+      .sort((left, right) => {
+        const a = absolute(left);
+        const b = absolute(right);
+        return a.y - b.y || a.x - b.x;
+      });
   }, [document]);
 
   const itemKey = items.map((node) => node.id).join('|');

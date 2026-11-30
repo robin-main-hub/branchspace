@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use branchspace_core::approvals::ApprovalRegistry;
 use branchspace_core::board_mcp::BoardMcpHandle;
@@ -7,7 +7,8 @@ use branchspace_core::cli_agents::PidfileReaper;
 use branchspace_core::error::CoreError;
 use branchspace_core::mcp_client::StdioMcpPool;
 use branchspace_core::models::{
-    AppConfig, ModelConfig, ProviderConfig, ProviderKind, ProviderSummary, ToolApprovalRequest,
+    AppConfig, CliAgentStatus, ModelConfig, ProviderConfig, ProviderKind, ProviderSummary,
+    ToolApprovalRequest,
 };
 use branchspace_core::secrets::{provider_account, KeychainSecretStore, SecretStore};
 use branchspace_core::storage::{BoardChangedEvent, StorageManager};
@@ -147,6 +148,31 @@ fn emit_board_changed(app: &AppHandle, event: &BoardChangedEvent) {
     let _ = app.emit("board://changed", payload);
 }
 
+#[derive(Default)]
+pub struct CliAgentCache {
+    inner: Mutex<Option<Vec<CliAgentStatus>>>,
+}
+
+impl CliAgentCache {
+    pub fn get(&self) -> Vec<CliAgentStatus> {
+        let mut guard = lock(&self.inner);
+        guard
+            .get_or_insert_with(branchspace_core::cli_agents::detect_cli_agents)
+            .clone()
+    }
+
+    pub fn refresh(&self) -> Vec<CliAgentStatus> {
+        let detected = branchspace_core::cli_agents::detect_cli_agents();
+        *lock(&self.inner) = Some(detected.clone());
+        detected
+    }
+}
+
+fn fallback_cli_cache() -> &'static CliAgentCache {
+    static CACHE: OnceLock<CliAgentCache> = OnceLock::new();
+    CACHE.get_or_init(CliAgentCache::default)
+}
+
 pub struct AppState {
     pub storage: Arc<StorageManager>,
     pub secrets: Arc<dyn SecretStore>,
@@ -161,6 +187,7 @@ pub struct AppState {
     pub grants: Mutex<HashMap<String, GrantMeta>>,
     pub shortcut: Mutex<String>,
     pub sync: Arc<SyncRuntime>,
+    pub cli_agents: Arc<CliAgentCache>,
 }
 
 impl AppState {
@@ -194,6 +221,7 @@ impl AppState {
             grants: Mutex::new(HashMap::new()),
             shortcut: Mutex::new(String::new()),
             sync: Arc::new(SyncRuntime::new()),
+            cli_agents: Arc::new(CliAgentCache::default()),
         })
     }
 
@@ -254,11 +282,23 @@ pub fn load_public_config(
     storage: &StorageManager,
     secrets: &dyn SecretStore,
 ) -> Result<AppConfig, CoreError> {
+    load_public_config_with_cache(storage, secrets, fallback_cli_cache())
+}
+
+pub fn load_public_config_with_cache(
+    storage: &StorageManager,
+    secrets: &dyn SecretStore,
+    cli_agents: &CliAgentCache,
+) -> Result<AppConfig, CoreError> {
     let mut config = storage.load_config()?;
     seed_providers_if_empty(&mut config);
-    refresh_derived(&mut config, storage, secrets)?;
+    refresh_derived(&mut config, storage, secrets, cli_agents)?;
     storage.save_config(&config)?;
     Ok(config)
+}
+
+pub fn load_public_config_for(state: &AppState) -> Result<AppConfig, CoreError> {
+    load_public_config_with_cache(&state.storage, state.secrets.as_ref(), &state.cli_agents)
 }
 
 pub fn builtin_provider_kind(id: &str) -> Option<ProviderKind> {
@@ -306,7 +346,16 @@ pub fn enforce_provider_lock(
 pub fn store_public_config(
     storage: &StorageManager,
     secrets: &dyn SecretStore,
+    config: AppConfig,
+) -> Result<AppConfig, CoreError> {
+    store_public_config_with_cache(storage, secrets, config, fallback_cli_cache())
+}
+
+pub fn store_public_config_with_cache(
+    storage: &StorageManager,
+    secrets: &dyn SecretStore,
     mut config: AppConfig,
+    cli_agents: &CliAgentCache,
 ) -> Result<AppConfig, CoreError> {
     let existing = storage.load_config()?;
     enforce_provider_lock(&existing.providers, &config.providers, secrets)?;
@@ -315,9 +364,21 @@ pub fn store_public_config(
             let _ = secrets.delete(&provider_account(&previous.id));
         }
     }
-    refresh_derived(&mut config, storage, secrets)?;
+    refresh_derived(&mut config, storage, secrets, cli_agents)?;
     storage.save_config(&config)?;
     Ok(config)
+}
+
+pub fn store_public_config_for(
+    state: &AppState,
+    config: AppConfig,
+) -> Result<AppConfig, CoreError> {
+    store_public_config_with_cache(
+        &state.storage,
+        state.secrets.as_ref(),
+        config,
+        &state.cli_agents,
+    )
 }
 
 pub fn seed_providers_if_empty(config: &mut AppConfig) {
@@ -355,6 +416,7 @@ pub fn refresh_derived(
     config: &mut AppConfig,
     storage: &StorageManager,
     secrets: &dyn SecretStore,
+    cli_agents: &CliAgentCache,
 ) -> Result<(), CoreError> {
     let mut summaries = Vec::with_capacity(config.providers.len());
     for provider in &config.providers {
@@ -362,7 +424,7 @@ pub fn refresh_derived(
     }
     config.provider_summaries = summaries;
     config.skills = storage.list_local_skills();
-    config.cli_agents = branchspace_core::cli_agents::detect_cli_agents();
+    config.cli_agents = cli_agents.get();
     Ok(())
 }
 

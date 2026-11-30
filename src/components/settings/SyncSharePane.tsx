@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Copy, Radio, Server } from 'lucide-react';
 import type { SyncConnectionState, SyncMode } from '../../lib/bindings';
+import { copyText } from '../../lib/clipboard';
 import { useSyncStore } from '../../store/sync-store';
 
 const icon = { strokeWidth: 1.75, size: 15 } as const;
@@ -75,11 +76,6 @@ function displayFolder(name: string | undefined, linked: boolean): string {
   if (!linked || !name) return 'No folder selected';
   const parts = name.split(/[/\\]/).filter((part) => part.length > 0);
   return parts[parts.length - 1] || 'BranchSpaceSync';
-}
-
-async function copyText(value: string): Promise<void> {
-  if (!navigator.clipboard?.writeText) return;
-  await navigator.clipboard.writeText(value);
 }
 
 export function SyncSharePane() {
@@ -223,7 +219,9 @@ export function SyncSharePane() {
             onChange={setTokenDraft}
             onSave={() => {
               const next = token;
-              void setToken(next).then(() => setTokenDraft(''));
+              void setToken(next).then((saved) => {
+                if (saved) setTokenDraft('');
+              });
             }}
             onClear={() => void clearToken()}
           />
@@ -292,7 +290,8 @@ export function SyncSharePane() {
                   const next = effectiveRelayUrl;
                   if (!next) return;
                   void (async () => {
-                    await updateConfig({ relayUrl: next });
+                    const saved = await updateConfig({ relayUrl: next });
+                    if (!saved) return;
                     await testConnection();
                   })();
                 }}
@@ -418,6 +417,11 @@ function StatusBadge({ state }: { state: SyncConnectionState }) {
 
 function RelayUrlRow({ label, url }: { label: string; url: string }) {
   const updateConfig = useSyncStore((state) => state.updateConfig);
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span style={{ color: 'var(--bs-secondary)', minWidth: 96 }}>{label}</span>
@@ -427,9 +431,24 @@ function RelayUrlRow({ label, url }: { label: string; url: string }) {
       <button type="button" className="rounded-lg px-2 py-1" style={{ border: '1px solid var(--bs-border)', background: 'var(--bs-card)' }} onClick={() => void updateConfig({ mode: 'relay', relayUrl: url })}>
         Use as Relay URL
       </button>
-      <button type="button" aria-label={`Copy ${label}`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void copyText(url)}>
+      <button
+        type="button"
+        aria-label={`Copy ${label}`}
+        className="inline-flex h-7 w-7 items-center justify-center rounded-lg"
+        style={{ color: 'var(--bs-secondary)' }}
+        onClick={() => {
+          void copyText(url)
+            .then(() => {
+              setCopied(true);
+              if (timer.current !== null) window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setCopied(false), 2000);
+            })
+            .catch(() => setCopied(false));
+        }}
+      >
         <Copy {...icon} />
       </button>
+      <span role="status" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{copied ? '복사됨' : ''}</span>
     </div>
   );
 }

@@ -636,6 +636,8 @@
   font-size: var(--bs-prose-size);
   line-height: var(--bs-prose-leading);
   color: var(--bs-ink);
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .bs-card-header {

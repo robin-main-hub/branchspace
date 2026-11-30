@@ -273,7 +273,8 @@ pub(crate) async fn vellote_page_promote_note(
     let title = note
         .markdown
         .lines()
-        .next()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
         .unwrap_or_default()
         .trim_start_matches('#')
         .trim();
@@ -296,7 +297,9 @@ fn list_tables(root: &Path) -> Result<Vec<vellote::TableSchema>, CoreErrorPayloa
                 .file_name()
                 .into_string()
                 .map_err(|_| vellote::TableError::InvalidId)?;
-            schemas.push(store.get_schema(&id)?);
+            if let Ok(schema) = store.get_schema(&id) {
+                schemas.push(schema);
+            }
         }
         schemas.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(schemas)

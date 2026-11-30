@@ -41,14 +41,23 @@ export function App() {
     ]);
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK' && event.shiftKey) {
-        event.preventDefault(); event.stopImmediatePropagation();
-        useBoardStore.getState().setSearchOpen(false);
-        state().setModal(state().openModal === 'commandPalette' ? null : 'commandPalette');
-        return;
-      }
       if ((event.metaKey || event.ctrlKey) && event.code === 'KeyK') {
+        // Never steal Cmd+K while a modal is open or focus sits inside a
+        // dialog (settings, share/remix, recorder, command palette, ...).
+        const boardState = useBoardStore.getState();
+        const focusInDialog = event.target instanceof Element && event.target.closest('[role="dialog"]') !== null;
+        if (
+          boardState.settingsOpen || boardState.shareOpen || boardState.remixOpen || boardState.replayOpen ||
+          state().openModal !== null || focusInDialog
+        ) {
+          return;
+        }
         event.preventDefault(); event.stopImmediatePropagation();
+        if (event.shiftKey) {
+          useBoardStore.getState().setSearchOpen(false);
+          state().setModal(state().openModal === 'commandPalette' ? null : 'commandPalette');
+          return;
+        }
         if (state().openModal === 'commandPalette') state().setModal(null);
         useBoardStore.getState().setSearchOpen(true);
         return;
@@ -74,47 +83,58 @@ export function App() {
     let alive = true;
     const unlisteners: Array<() => void> = [];
     void (async () => {
-      await Promise.all([loadSettings(), loadInitial(), loadSync()]);
-      if (!alive) return;
-      const [pending, turns] = await Promise.all([api.approvalsListPending(), api.turnsListActive()]);
-      if (!alive) return;
-      useBoardStore.getState().setPendingApprovals(pending);
-      const boardId = useBoardStore.getState().document?.id;
-      for (const turn of turns) {
-        if (turn.boardId === boardId) useBoardStore.getState().setNodeStreaming(turn.nodeId, true);
+      // Register listeners first so one failing initial load cannot block them.
+      const listenerResults = await Promise.allSettled([
+        api.onApprovalsChanged(() => {
+          void api.approvalsListPending().then((next) => {
+            if (alive) useBoardStore.getState().setPendingApprovals(next);
+          });
+        }),
+        api.listenQuickOpen(({ boardId: targetBoardId, nodeId }) => {
+          void useBoardStore.getState().selectBoard(targetBoardId).then(() => {
+            if (nodeId) useBoardStore.getState().focusNode(nodeId);
+          });
+        }),
+        api.onSyncStatus((snapshot) => {
+          if (alive) useSyncStore.getState().applyStatus(snapshot);
+        }),
+        api.onSyncRemoteUpdated(({ boardId }) => {
+          void (async () => {
+            await useSyncStore.getState().refreshRemote();
+            const [boards, folders] = await Promise.all([api.boardList(), api.folderList()]);
+            if (!alive) return;
+            useBoardStore.setState({ boards, folders });
+            const current = useBoardStore.getState().document;
+            if (current?.id !== boardId) return;
+            const fresh = await api.boardLoad(boardId);
+            await useBoardStore.getState().syncFromBackendChanged({ boardId, revision: fresh.revision });
+          })();
+        }),
+      ]);
+      for (const result of listenerResults) {
+        if (result.status === 'rejected') {
+          reportModuleError(result.reason);
+          continue;
+        }
+        if (!alive) result.value();
+        else unlisteners.push(result.value);
       }
-      const unlistenApprovals = await api.onApprovalsChanged(() => {
-        void api.approvalsListPending().then((next) => {
-          if (alive) useBoardStore.getState().setPendingApprovals(next);
-        });
-      });
-      const unlistenQuick = await api.listenQuickOpen(({ boardId: targetBoardId, nodeId }) => {
-        void useBoardStore.getState().selectBoard(targetBoardId).then(() => {
-          if (nodeId) useBoardStore.getState().focusNode(nodeId);
-        });
-      });
-      const unlistenSync = await api.onSyncStatus((snapshot) => {
-        if (alive) useSyncStore.getState().applyStatus(snapshot);
-      });
-      const unlistenRemote = await api.onSyncRemoteUpdated(({ boardId }) => {
-        void (async () => {
-          await useSyncStore.getState().refreshRemote();
-          const [boards, folders] = await Promise.all([api.boardList(), api.folderList()]);
-          if (!alive) return;
-          useBoardStore.setState({ boards, folders });
-          const current = useBoardStore.getState().document;
-          if (current?.id !== boardId) return;
-          const fresh = await api.boardLoad(boardId);
-          await useBoardStore.getState().syncFromBackendChanged({ boardId, revision: fresh.revision });
-        })();
-      });
-      if (!alive) {
-        unlistenApprovals();
-        unlistenQuick();
-        unlistenSync();
-        unlistenRemote();
+      const loadResults = await Promise.allSettled([loadSettings(), loadInitial(), loadSync()]);
+      if (!alive) return;
+      for (const result of loadResults) {
+        if (result.status === 'rejected') reportModuleError(result.reason);
+      }
+      const [pendingResult, turnsResult] = await Promise.allSettled([api.approvalsListPending(), api.turnsListActive()]);
+      if (!alive) return;
+      if (pendingResult.status === 'fulfilled') useBoardStore.getState().setPendingApprovals(pendingResult.value);
+      else reportModuleError(pendingResult.reason);
+      if (turnsResult.status === 'fulfilled') {
+        const boardId = useBoardStore.getState().document?.id;
+        for (const turn of turnsResult.value) {
+          if (turn.boardId === boardId) useBoardStore.getState().setNodeStreaming(turn.nodeId, true);
+        }
       } else {
-        unlisteners.push(unlistenApprovals, unlistenQuick, unlistenSync, unlistenRemote);
+        reportModuleError(turnsResult.reason);
       }
     })();
     return () => {

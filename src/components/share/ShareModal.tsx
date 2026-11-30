@@ -180,14 +180,12 @@ export function ShareModal() {
   function exportMarkdown(): void {
     if (!document) return;
     const slug = document.name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 100) || 'board';
-    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
-    const link = globalThis.document.createElement('a');
-    link.href = url;
-    link.download = slug + '.md';
-    globalThis.document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    void api
+      .saveTextExport(`${slug}.md`, 'text/markdown;charset=utf-8', markdown)
+      .then((saved) => {
+        if (saved) setMarkdownFeedback(`Saved ${saved.fileName}`);
+      })
+      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Export failed'));
   }
 
   const boardId = document?.id ?? null;
@@ -240,6 +238,7 @@ export function ShareModal() {
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
       if (event.key === 'Escape') {
+        if (event.defaultPrevented) return;
         event.preventDefault();
         setShareOpen(false);
         return;
@@ -553,6 +552,11 @@ function AuditRow({ label, value }: { label: string; value: string }) {
 }
 
 function CopyLine({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current);
+  }, []);
   return (
     <div className="mt-2 flex items-center gap-2">
       <span style={{ color: 'var(--bs-muted)', minWidth: 72 }}>{label}</span>
@@ -565,9 +569,23 @@ function CopyLine({ label, value }: { label: string; value: string }) {
         <ExternalLink {...icon} />
         <span className="truncate">{value}</span>
       </button>
-      <button type="button" aria-label={`Copy ${label}`} className="inline-flex h-7 w-7 items-center justify-center rounded-lg" onClick={() => void copyText(value)}>
+      <button
+        type="button"
+        aria-label={`Copy ${label}`}
+        className="inline-flex h-7 w-7 items-center justify-center rounded-lg"
+        onClick={() => {
+          void copyText(value)
+            .then(() => {
+              setCopied(true);
+              if (timer.current !== null) window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setCopied(false), 2000);
+            })
+            .catch(() => setCopied(false));
+        }}
+      >
         <Copy {...icon} />
       </button>
+      <span role="status" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{copied ? '복사됨' : ''}</span>
     </div>
   );
 }

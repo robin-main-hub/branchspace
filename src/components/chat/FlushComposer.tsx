@@ -355,7 +355,8 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
         return;
       }
     }
-    if (token && event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
+    const candidateCount = token?.kind === 'mention' ? mentionNodes.length : token?.kind === 'slash' ? slashSkills.length : 0;
+    if (token && candidateCount > 0 && event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       if (token.kind === 'mention') {
         const node = mentionNodes[0];

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useBoardStore } from '../../store/board-store';
@@ -16,6 +16,53 @@ export function RemixModal() {
     await selectBoard(boardId);
     setRemixOpen(false);
   }
+
+  const remixFromUrl = useCallback(async (): Promise<void> => {
+    const target = url.trim();
+    if (busy || target.length === 0) return;
+    setBusy(true);
+    setError('');
+    try {
+      const board = await api.shareRemixFromUrl(target);
+      await adopt(board.id);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : 'Could not remix this link');
+    } finally {
+      setBusy(false);
+    }
+  }, [url, busy]);
+
+  const importFromFile = useCallback(async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const board = await api.shareRemixFromFile();
+      if (board) await adopt(board.id);
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : 'Could not import this file');
+    } finally {
+      setBusy(false);
+    }
+  }, [busy]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent): void {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setRemixOpen(false);
+        return;
+      }
+      if (event.key === 'Enter') {
+        if (event.target instanceof HTMLTextAreaElement) return;
+        event.preventDefault();
+        void remixFromUrl();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [remixFromUrl]);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0, 0, 0, 0.28)' }} onMouseDown={() => setRemixOpen(false)}>
@@ -57,15 +104,7 @@ export function RemixModal() {
             className="rounded-lg px-3 py-1.5"
             style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
             disabled={busy || url.trim().length === 0}
-            onClick={() => {
-              setBusy(true);
-              setError('');
-              void api
-                .shareRemixFromUrl(url.trim())
-                .then((board) => adopt(board.id))
-                .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not remix this link'))
-                .finally(() => setBusy(false));
-            }}
+            onClick={() => void remixFromUrl()}
           >
             Remix from URL
           </button>
@@ -74,18 +113,7 @@ export function RemixModal() {
             className="rounded-lg px-3 py-1.5"
             style={{ border: '1px solid var(--bs-border)' }}
             disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              setError('');
-              void api
-                .shareRemixFromFile()
-                .then(async (board) => {
-                  if (!board) return;
-                  await adopt(board.id);
-                })
-                .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'Could not import this file'))
-                .finally(() => setBusy(false));
-            }}
+            onClick={() => void importFromFile()}
           >
             Import .branchspace File
           </button>

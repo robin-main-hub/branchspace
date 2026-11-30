@@ -297,6 +297,12 @@
           "markdownDescription": "Enables the edit_text_ai command without any pre-configured scope."
         },
         {
+          "description": "Enables the export_node_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-export-node-asset",
+          "markdownDescription": "Enables the export_node_asset command without any pre-configured scope."
+        },
+        {
           "description": "Enables the folder_create command without any pre-configured scope.",
           "type": "string",
           "const": "allow-folder-create",
@@ -393,6 +399,12 @@
           "markdownDescription": "Enables the open_external_url command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_node_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-node-file",
+          "markdownDescription": "Enables the open_node_file command without any pre-configured scope."
+        },
+        {
           "description": "Enables the persona_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-persona-delete",
@@ -481,6 +493,12 @@
           "type": "string",
           "const": "allow-reveal-node-file",
           "markdownDescription": "Enables the reveal_node_file command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the save_text_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-save-text-export",
+          "markdownDescription": "Enables the save_text_export command without any pre-configured scope."
         },
         {
           "description": "Enables the share_export_bundle command without any pre-configured scope.",
@@ -879,6 +897,12 @@
           "markdownDescription": "Denies the edit_text_ai command without any pre-configured scope."
         },
         {
+          "description": "Denies the export_node_asset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-export-node-asset",
+          "markdownDescription": "Denies the export_node_asset command without any pre-configured scope."
+        },
+        {
           "description": "Denies the folder_create command without any pre-configured scope.",
           "type": "string",
           "const": "deny-folder-create",
@@ -975,6 +999,12 @@
           "markdownDescription": "Denies the open_external_url command without any pre-configured scope."
         },
         {
+          "description": "Denies the open_node_file command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-node-file",
+          "markdownDescription": "Denies the open_node_file command without any pre-configured scope."
+        },
+        {
           "description": "Denies the persona_delete command without any pre-configured scope.",
           "type": "string",
           "const": "deny-persona-delete",
@@ -1063,6 +1093,12 @@
           "type": "string",
           "const": "deny-reveal-node-file",
           "markdownDescription": "Denies the reveal_node_file command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the save_text_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-save-text-export",
+          "markdownDescription": "Denies the save_text_export command without any pre-configured scope."
         },
         {
           "description": "Denies the share_export_bundle command without any pre-configured scope.",

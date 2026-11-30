@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { type Node, type NodeProps } from '@xyflow/react';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
 import { useBoardStore } from '../../store/board-store';
@@ -18,6 +18,11 @@ export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
   const relevance = useModulesStore((state) => state.relevance);
   const document = useBoardStore((state) => state.document);
   const [removedStatus, setRemovedStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!removedStatus) return;
+    const timer = window.setTimeout(() => setRemovedStatus(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [removedStatus]);
   const pagesLoaded = useModulesStore((state) => state.pagesLoaded);
   const loadError = useModulesStore((state) => state.loadError);
   if (!data) return null;
@@ -53,9 +58,9 @@ export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
         <TaskProgress done={page.tasks.filter((task) => task.checked).length} total={page.tasks.length} />
         <PageCardBody markdown={page.markdown} tasks={page.tasks} onOpenDrawer={open}
           onToggleTask={(task, checked) => void useModulesStore.getState().togglePageTask(pageId, task.index, task.text, checked).catch(reportModuleError)} />
-        {removedStatus ? <div role="status" className="text-xs">상태를 삭제했습니다 <button type="button" onClick={() => {
+        {removedStatus ? <div role="status" className="flex items-center gap-2 text-xs">상태를 삭제했습니다 <button type="button" onClick={() => {
           void useModulesStore.getState().applyStatusOp({ op: 'restore', id: removedStatus }).then(() => setRemovedStatus(null)).catch(reportModuleError);
-        }}>되돌리기</button></div> : null}
+        }}>되돌리기</button><button type="button" aria-label="알림 닫기" onClick={() => setRemovedStatus(null)}>닫기</button></div> : null}
       </div> : pagesLoaded && !loadError ? <MissingPageCard title={title} onRemoveCard={() => void useBoardStore.getState().deleteNodes([id]).catch(reportModuleError)} /> : null}
       <button type="button" className="bs-btn-subtle nodrag nopan mx-3 mb-2 rounded-lg px-2 py-1 text-left text-xs"
         onClick={() => {

@@ -486,8 +486,14 @@ export const modulesApi = {
   listTables: async (): Promise<ModuleTable[]> => {
     if (!api.isTauriRuntime()) return structuredClone(db().tables);
     const schemas = await call<TableSchema[]>('vellote_table_list', {}, () => []);
-    const tables = await Promise.all(schemas.map(async (schema) => nativeTable(await call<ModuleTable>('vellote_table_get', { tableId: schema.id }, () => ({ schema, rows: [] })))));
-    for (const table of tables) nativeTables.set(table.schema.id, table);
+    // One corrupt table must not wipe the whole Tables list.
+    const settled = await Promise.allSettled(schemas.map(async (schema) => nativeTable(await call<ModuleTable>('vellote_table_get', { tableId: schema.id }, () => ({ schema, rows: [] })))));
+    const tables: ModuleTable[] = [];
+    for (const result of settled) {
+      if (result.status !== 'fulfilled') continue;
+      nativeTables.set(result.value.schema.id, result.value);
+      tables.push(result.value);
+    }
     return tables;
   },
   saveTable: (table: ModuleTable): Promise<ModuleTable> => api.isTauriRuntime() ? nativeSaveTable(table) : call('vellote_table_save', {}, () => {

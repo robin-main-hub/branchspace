@@ -322,10 +322,8 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         if (mountedRef.current) setStatus('');
         return;
       }
-      if (mountedRef.current && useBoardStore.getState().document?.id === requestBoardId) {
-        setStatus('Use Reveal in folder to open this file.');
-      }
-      return;
+      await api.openNodeFile(requestBoardId, id);
+      if (mountedRef.current && useBoardStore.getState().document?.id === requestBoardId) setStatus('');
     } catch (error) {
       if (!mountedRef.current || useBoardStore.getState().document?.id !== requestBoardId) return;
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -455,17 +453,14 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
       menuItems={[
         {
           label: 'Open file',
-          disabled: !hasFile || opening || revealing || api.isTauriRuntime(),
-          title: api.isTauriRuntime() ? 'Use Reveal in folder to open this file.' : undefined,
+          disabled: !hasFile || opening || revealing,
           onClick: () => void openFile(),
         },
         {
           label: 'Open in default app',
-          disabled: true,
-          title: 'Use Reveal in folder to open this file.',
-          onClick: () => undefined,
+          disabled: !hasFile || opening || revealing,
+          onClick: () => void openFile(),
         },
-        { label: revealLabel(), disabled: !hasFile || revealing, onClick: () => void reveal() },
       ]}
       title={data.meta.displayName || 'Document'}
       minWidth={296}
@@ -589,7 +584,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
         <Action label={uploading ? 'Opening...' : 'Upload'} onClick={() => void triggerUpload()} disabled={uploading}>
           <Upload {...icon} />
         </Action>
-        <Action label={opening ? 'Opening...' : api.isTauriRuntime() ? 'Open in default app' : 'Open'} onClick={() => void openFile()} disabled={opening || revealing || !hasFile || api.isTauriRuntime()} title={api.isTauriRuntime() ? 'Use Reveal in folder to open this file.' : undefined}>
+        <Action label={opening ? 'Opening...' : api.isTauriRuntime() ? 'Open in default app' : 'Open'} onClick={() => void openFile()} disabled={opening || revealing || !hasFile}>
           <FileText {...icon} />
         </Action>
         <Action label={revealing ? 'Opening...' : revealLabel()} onClick={() => void reveal()} disabled={revealing || opening || !hasFile}>

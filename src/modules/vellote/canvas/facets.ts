@@ -41,7 +41,10 @@ export function matchesFilter(facets: CardFacets | null, filter: CanvasFilter): 
   if (filter.statusIds.length > 0 && (facets.statusId === null || !filter.statusIds.includes(facets.statusId))) {
     return false;
   }
-  if (filter.tags.length > 0 && !filter.tags.some((tag) => facets.tags.includes(tag))) return false;
+  if (filter.tags.length > 0) {
+    const have = new Set(facets.tags.map((tag) => tag.toLocaleLowerCase()));
+    if (!filter.tags.some((tag) => have.has(tag.toLocaleLowerCase()))) return false;
+  }
   if (filter.onlyOpenTasks && facets.tasksOpen <= 0) return false;
   return true;
 }

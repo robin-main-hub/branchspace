@@ -128,7 +128,7 @@ it('toggles PageCardBody tasks and updates the actual PageNode progress bar', as
   expect(useModulesStore.getState().activePageId).toBeNull();
 });
 
-it('filters the real canvas projection, dims only both-endpoint edges, clears with Escape and releases its listener', async () => {
+it('filters the real canvas projection, dims only both-endpoint edges, closes the panel with Escape without clearing and releases its listener', async () => {
   const a = await page('A', '- [ ] open'); const b = await page('B'); const c = await page('C');
   await useModulesStore.getState().setPageTags(a.pageId, ['important']);
   const board = useBoardStore.getState().document!;
@@ -145,8 +145,9 @@ it('filters the real canvas projection, dims only both-endpoint edges, clears wi
   await click('지우기'); await click('미완료 있음');
   expect(host.querySelector('output')?.textContent).toBe('1/3');
   await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
-  expect(host.querySelectorAll('.bs-node-dimmed')).toHaveLength(0);
   expect(useCanvasFilterStore.getState().open).toBe(false);
+  expect(useCanvasFilterStore.getState().onlyOpenTasks).toBe(true);
+  expect(host.querySelectorAll('.bs-node-dimmed').length).toBeGreaterThan(0);
   await act(async () => root.render(<div />));
   expect(remove.mock.calls.some(([name]) => name === 'keydown')).toBe(true);
   useCanvasFilterStore.getState().toggleTag('after-unmount');
@@ -248,7 +249,7 @@ it('ignores IME Enter in TagEditor and StatusPopover', async () => {
   expect(catalogOp).toHaveBeenCalledWith({ op: 'rename', id: 's1', name: '이름 변경' });
 });
 
-it('keeps filters when Escape fires while closed and clears only when open', async () => {
+it('keeps filters when Escape fires whether closed or open', async () => {
   const a = await page('Esc A');
   const board = useBoardStore.getState().document!;
   useBoardStore.setState({ document: { ...board, nodes: [card(a, 'a')], edges: [] }, selectedNodeIds: [] });
@@ -259,7 +260,7 @@ it('keeps filters when Escape fires while closed and clears only when open', asy
   await act(async () => useCanvasFilterStore.setState({ open: true, tags: ['after-unmount'] }));
   await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
   expect(useCanvasFilterStore.getState().open).toBe(false);
-  expect(useCanvasFilterStore.getState().tags).toEqual([]);
+  expect(useCanvasFilterStore.getState().tags).toEqual(['after-unmount']);
 });
 
 it.each(['wiki', 'typed'] as const)('refreshes saved %s links through expansion and the visible related overlay', async (kind) => {
@@ -660,7 +661,7 @@ it('searches full node and page text with match count and next/prev', async () =
 
 it('opens search on Cmd+K and the command palette on Cmd+Shift+K', async () => {
   await act(async () => root.render(<App />));
-  expect(button('⌘K 작업대')).toBeDefined();
+  expect(button('⌘⇧K 작업대')).toBeDefined();
   await act(async () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyK', metaKey: true, bubbles: true, cancelable: true }));
   });

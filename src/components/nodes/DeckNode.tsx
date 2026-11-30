@@ -56,7 +56,7 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
   const members = useBoardStore(useShallow((state) => deckMemberSlice(id, state.document?.nodes, memberOrder)));
   const updateNodeData = useBoardStore((state) => state.updateNodeData);
   const unstackDeck = useBoardStore((state) => state.unstackDeck);
-  const [open, setOpen] = useState(data?.expanded ?? false);
+  const open = Boolean(data?.expanded);
   const [fanned, setFanned] = useState(false);
 
   useEffect(() => {
@@ -106,7 +106,6 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
             className="nodrag nopan rounded-lg px-2 py-1"
             style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 12 }}
             onClick={() => {
-              setOpen(true);
               void updateNodeData(id, { ...data, expanded: true });
             }}
           >
@@ -134,7 +133,6 @@ export function DeckNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
                       type="button"
                       style={{ color: 'var(--bs-ink)', fontSize: 12 }}
                       onClick={() => {
-                        setOpen(false);
                         void updateNodeData(id, { ...data, expanded: false });
                       }}
                     >

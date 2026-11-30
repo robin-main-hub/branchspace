@@ -74,6 +74,10 @@ export function EdgeLabel({ x, y, label, selected, onSave }: EdgeLabelProps) {
                 aria-label="연결 라벨"
                 maxLength={MAX_LABEL}
                 onChange={(event) => setDraft(event.target.value.slice(0, MAX_LABEL))}
+                onBlur={() => {
+                  const next = normalizeLabel(draft);
+                  if (next !== (label?.trim() ? label.trim().slice(0, MAX_LABEL) : null)) onSave(next);
+                }}
                 onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
                   if (isImeConfirm(event)) return;
                   if (event.key !== 'Enter') return;

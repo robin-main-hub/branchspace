@@ -25,6 +25,7 @@ export function TableModal({
     if (!open) return undefined;
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.isComposing || isImeConfirm(event)) return;
+      if (event.defaultPrevented) return;
       event.preventDefault();
       onClose();
     }

@@ -291,9 +291,9 @@ it('refreshes relevance from snake_case or camelCase page events and reloads cat
 
 it('isolates load failures and publishes core independently of relevance', async () => {
   vi.spyOn(modulesApi, 'listPages').mockRejectedValueOnce(new Error('core down'));
-  await expect(useModulesStore.getState().load()).rejects.toThrow('core down');
-  expect(useModulesStore.getState().loadError).toBe('core down');
-  expect(useModulesStore.getState().pagesLoaded).toBe(false);
+  await expect(useModulesStore.getState().load()).rejects.toThrow('pages: core down');
+  expect(useModulesStore.getState().loadError).toBe('pages: core down');
+  expect(useModulesStore.getState().pagesLoaded).toBe(true);
   vi.spyOn(modulesApi, 'listPages').mockResolvedValue([pageSummary(page('kept'))]);
   vi.spyOn(modulesApi, 'listTables').mockResolvedValue([]);
   vi.spyOn(modulesApi, 'getStatusCatalog').mockResolvedValue({ schemaVersion: 1, revision: 0, statuses: [], removed: [] });
