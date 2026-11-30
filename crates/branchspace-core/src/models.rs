@@ -855,6 +855,12 @@ pub struct AppConfig {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_orchestrator_model: Option<ModelConfig>,
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_code_options: Option<ClaudeCodeOptions>,
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_options: Option<CodexOptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1343,6 +1349,11 @@ mod tests {
             McpServerConfig,
             LocalSkillInfo,
             CliAgentStatus,
+            ClaudePermissionMode,
+            ClaudeCodeOptions,
+            CodexApprovalPolicy,
+            CodexSandboxMode,
+            CodexOptions,
             AppConfig,
             StreamEvent,
             ChatToolHints,

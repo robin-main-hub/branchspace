@@ -2103,6 +2103,8 @@ fn default_config() -> AppConfig {
         default_chat_model: None,
         default_title_model: None,
         default_orchestrator_model: None,
+        claude_code_options: None,
+        codex_options: None,
     }
 }
 

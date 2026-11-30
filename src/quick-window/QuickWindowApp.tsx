@@ -90,6 +90,22 @@ function boardLabel(board: BoardSummary): string {
   return board.folder ? `${board.folder} / ${board.name}` : board.name;
 }
 
+export function defaultBoardActiveIndex(query: string, matchCount: number): number {
+  if (query.trim().length > 0 && matchCount > 0) return 1;
+  return 0;
+}
+
+export interface QuickComposeSnapshot {
+  mode: Mode;
+  text: string;
+  answer: string;
+  saved: QuickSaveResult | null;
+}
+
+export function initialQuickComposeState(): QuickComposeSnapshot {
+  return { mode: 'compose', text: '', answer: '', saved: null };
+}
+
 function preferredBoardId(boards: BoardSummary[]): string {
   let saved = '';
   try {
@@ -118,8 +134,8 @@ function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; valu
   const options = useMemo(() => ['new', ...filtered.map((board) => board.id)], [filtered]);
 
   useEffect(() => {
-    if (open) setActiveIndex(0);
-  }, [open, query]);
+    if (open) setActiveIndex(defaultBoardActiveIndex(query, filtered.length));
+  }, [open, query, filtered.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -137,6 +153,7 @@ function BoardPicker({ boards, value, onChange }: { boards: BoardSummary[]; valu
   }
 
   function onSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    if (isImeConfirm(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -376,6 +393,7 @@ export function QuickWindowApp() {
 
   useEffect(() => {
     function onKey(event: KeyboardEvent): void {
+      if (isImeConfirm(event)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         void api.quickWindowHide();
@@ -440,7 +458,6 @@ export function QuickWindowApp() {
       setMode('saved');
       setTarget(result.boardId);
       targetTouchedRef.current = true;
-      await api.quickWindowSetMode('saved').catch(() => undefined);
       try {
         setBoards(await api.boardList());
       } catch {
@@ -558,16 +575,22 @@ export function QuickWindowApp() {
     }
   }
 
-  function reset(): void {
-    setText('');
-    setAnswer('');
-    setSaved(null);
+  function resetLocal(): void {
+    const initial = initialQuickComposeState();
+    setText(initial.text);
+    setAnswer(initial.answer);
+    setSaved(initial.saved);
     setOpened(null);
     setApprovals([]);
     targetRef.current = null;
     targetTouchedRef.current = false;
     setError('');
-    setMode('compose');
+    setMode(initial.mode);
+    areaRef.current?.focus();
+  }
+
+  function reset(): void {
+    resetLocal();
     void api.quickWindowSetMode('compose');
     areaRef.current?.focus();
   }
@@ -635,7 +658,9 @@ export function QuickWindowApp() {
               event.preventDefault();
               if (event.metaKey || event.ctrlKey) {
                 void saveNote().then((ok) => {
-                  if (ok) void api.quickWindowHide();
+                  if (!ok) return;
+                  resetLocal();
+                  void api.quickWindowHide();
                 });
                 return;
               }
@@ -708,7 +733,9 @@ export function QuickWindowApp() {
                 disabled={text.trim().length === 0 || busy}
                 onClick={() => {
                   void saveNote().then((ok) => {
-                    if (ok) void api.quickWindowHide();
+                    if (!ok) return;
+                    resetLocal();
+                    void api.quickWindowHide();
                   });
                 }}
               >

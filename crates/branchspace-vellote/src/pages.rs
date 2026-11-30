@@ -532,7 +532,10 @@ impl PageStore {
         let mut previous = snapshot_of(&meta);
         previous.task_only = true;
         match meta.history.last_mut() {
-            Some(last) if last.task_only => *last = previous,
+            Some(last) if last.task_only => {
+                last.saved_at = now.clone();
+                last.operation_id = meta.last_operation_id.clone();
+            }
             _ => push_history(&mut meta.history, previous),
         }
         meta.revision = meta.revision.checked_add(1).ok_or(PageError::Overflow)?;
@@ -1469,6 +1472,53 @@ mod tests {
             }));
         }
         assert!(after.history.len() <= before.history.len() + 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn burst_task_toggle_restore_returns_to_initial_state() {
+        let dir = scratch();
+        let pages = PageService::open(&dir).expect("open");
+        let original = "draft\n- [ ] alpha\n";
+        let created = pages
+            .create_page("Burst", original, "op-burst-create")
+            .expect("create");
+        let mut expected = created.revision;
+        for step in 1..=5 {
+            let receipt = pages
+                .set_tasks(&TaskSetRequest {
+                    page_id: created.page_id.clone(),
+                    expected_revision: expected,
+                    operation_id: format!("op-burst-toggle-{step}"),
+                    changes: vec![TaskChange {
+                        task_index: 0,
+                        expected_text: "alpha".to_owned(),
+                        checked: step % 2 == 1,
+                    }],
+                })
+                .expect("toggle");
+            expected = receipt.revision;
+        }
+        let after = pages.get_page(&created.page_id).expect("after");
+        assert_eq!(after.markdown, "draft\n- [x] alpha\n");
+        let snapshot = after
+            .history
+            .iter()
+            .find(|snapshot| snapshot.task_only)
+            .expect("burst snapshot");
+        assert_eq!(snapshot.revision, created.revision);
+        assert_eq!(snapshot.markdown, original);
+        let restored = pages
+            .restore_revision(
+                &created.page_id,
+                snapshot.revision,
+                after.revision,
+                "op-burst-restore",
+            )
+            .expect("restore");
+        assert_eq!(restored.revision, after.revision + 1);
+        let page = pages.get_page(&created.page_id).expect("restored");
+        assert_eq!(page.markdown, original);
         let _ = fs::remove_dir_all(dir);
     }
 

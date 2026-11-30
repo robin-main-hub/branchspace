@@ -16,6 +16,7 @@ import { useModulesStore, reportModuleError } from '../../store/modules-store';
 import { editLockRegistry } from '../ui/useEditGuard';
 import { queueScopeKey } from '../../modules/chat/queue/pending-queue';
 import { formatToolLabel, matchesToolApproval, toolTone, type ToolTone } from './tool-label';
+import { messageShortcut, shouldOfferSaveAndRerun } from '../../lib/chat-ui-state';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
@@ -116,11 +117,10 @@ export function MessageItem({
         onBranchRight();
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-      const key = event.key.toLowerCase();
-      if (key !== 'r' && key !== 'e') return;
+      const shortcut = messageShortcut(event);
+      if (!shortcut) return;
       event.preventDefault();
-      if (key === 'r') onRegenerate(message.id);
+      if (shortcut === 'regenerate') onRegenerate(message.id);
       else onEditInBranch(message.id);
     }
     window.addEventListener('keydown', onKey);
@@ -211,10 +211,10 @@ export function MessageItem({
         <IconButton label="Edit" onClick={openEdit}>
           <Pencil {...icon} />
         </IconButton>
-        <IconButton label="Regenerate (R)" onClick={() => onRegenerate(message.id)}>
+        <IconButton label="Regenerate (Alt+R)" onClick={() => onRegenerate(message.id)}>
           <RefreshCw {...icon} />
         </IconButton>
-        <IconButton label="Edit in new branch (E)" onClick={() => onEditInBranch(message.id)}>
+        <IconButton label="Edit in new branch (Alt+E)" onClick={() => onEditInBranch(message.id)}>
           <GitBranch {...icon} />
         </IconButton>
         <IconButton label="Branch right (Cmd+B)" onClick={onBranchRight}>
@@ -232,7 +232,7 @@ export function MessageItem({
               onChange={setDraft}
               onCancel={() => setEditing(false)}
               onSave={saveEdit}
-              onSaveAndRerun={onEditSaveAndRerun ? () => {
+              onSaveAndRerun={shouldOfferSaveAndRerun(message.role) && onEditSaveAndRerun ? () => {
                 onEditSaveAndRerun(message.id, draft);
                 setEditing(false);
               } : undefined}
@@ -490,11 +490,21 @@ function EditDialog({
             <button
               type="button"
               className="rounded-lg px-2 py-1"
-              style={{ background: onSaveAndRerun ? 'var(--bs-well)' : 'var(--bs-cta)', color: onSaveAndRerun ? 'var(--bs-ink)' : 'var(--bs-cta-text)', border: onSaveAndRerun ? '1px solid var(--bs-border)' : '1px solid transparent', fontSize: 12 }}
-              onClick={onSaveAndRerun ?? onSave}
+              style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', border: '1px solid transparent', fontSize: 12 }}
+              onClick={onSave}
             >
-              {onSaveAndRerun ? 'Save & Re-run' : 'Save'}
+              Save
             </button>
+            {onSaveAndRerun ? (
+              <button
+                type="button"
+                className="rounded-lg px-2 py-1"
+                style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 12 }}
+                onClick={onSaveAndRerun}
+              >
+                Save &amp; Re-run
+              </button>
+            ) : null}
           </div>
         </div>
       </div>

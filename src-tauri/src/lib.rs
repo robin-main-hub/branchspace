@@ -191,13 +191,10 @@ pub fn run() {
                 .unwrap_or_else(|_| "Alt+/".to_owned());
             app.manage(app_state);
             state::spawn_approval_listener(app.handle().clone(), approvals);
-            let shortcut_target = if commands::parse_shortcut(&shortcut).is_err() {
-                "Alt+/"
-            } else {
-                shortcut.as_str()
-            };
-            if let Err(err) = commands::install_shortcut(app.handle(), shortcut_target) {
-                eprintln!("branchspace global shortcut warning ({shortcut_target}): {err}");
+            if let Some(shortcut_target) = commands::startup_shortcut_target(&shortcut) {
+                if let Err(err) = commands::install_shortcut(app.handle(), shortcut_target) {
+                    eprintln!("branchspace global shortcut warning ({shortcut_target}): {err}");
+                }
             }
             Ok(())
         })

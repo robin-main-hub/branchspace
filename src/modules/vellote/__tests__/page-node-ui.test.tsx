@@ -323,7 +323,15 @@ it('reverses an edge in one undo step and uses the edge menu for labels and dele
 
   useBoardStore.setState({ document: { ...useBoardStore.getState().document!, nodes, edges: [{ id: 'custom', source: 'a', target: 'b', sourceHandle: 'alpha', targetHandle: 'beta' }] }, undoStack: [] });
   await useBoardStore.getState().reverseEdge('custom');
-  expect(useBoardStore.getState().document?.edges.find((edge) => edge.id === 'custom')).toMatchObject({ source: 'b', target: 'a', sourceHandle: 'beta', targetHandle: 'alpha' });
+  expect(useBoardStore.getState().document?.edges.find((edge) => edge.id === 'custom')).toMatchObject({ source: 'b', target: 'a', sourceHandle: 'out', targetHandle: 'in' });
+
+  useBoardStore.setState({ document: { ...useBoardStore.getState().document!, nodes, edges: [{ id: 'bottom', source: 'a', target: 'b', sourceHandle: 'bottom' }] }, undoStack: [] });
+  await useBoardStore.getState().reverseEdge('bottom');
+  expect(useBoardStore.getState().document?.edges.find((edge) => edge.id === 'bottom')).toMatchObject({ source: 'b', target: 'a', sourceHandle: 'out', targetHandle: 'in' });
+
+  useBoardStore.setState({ document: { ...useBoardStore.getState().document!, nodes, edges: [{ id: 'sink-bottom', source: 'a', target: 'b', targetHandle: 'bottom' }] }, undoStack: [] });
+  await useBoardStore.getState().reverseEdge('sink-bottom');
+  expect(useBoardStore.getState().document?.edges.find((edge) => edge.id === 'sink-bottom')).toMatchObject({ source: 'b', target: 'a', sourceHandle: 'bottom', targetHandle: 'in' });
 
   useBoardStore.setState({ document: { ...useBoardStore.getState().document!, nodes, edges: [{ id: 'plain', source: 'a', target: 'b' }, { id: 'mirror', source: 'b', target: 'a' }] } });
   await expect(useBoardStore.getState().reverseEdge('plain')).rejects.toThrow('이미 같은 연결이 있습니다.');
@@ -612,7 +620,7 @@ it('searches full node and page text with match count and next/prev', async () =
   const value = await page('Long doc', `intro prologue ${'padding '.repeat(30)}needle-page-text`);
   const board = useBoardStore.getState().document!;
   useBoardStore.setState({
-    document: { ...board, nodes: [chatNode('chat1', long), card(value, 'p1')] },
+    document: { ...board, nodes: [card(value, 'p1'), chatNode('chat1', long)] },
     selectedNodeIds: [],
     searchOpen: true,
   });
@@ -631,16 +639,23 @@ it('searches full node and page text with match count and next/prev', async () =
   expect(host.textContent).toMatch(/1\s*\/\s*2\s*matches/);
   const field = host.querySelector('input[aria-label="Search nodes and messages"]')!;
   await act(async () => {
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  });
+  expect(useBoardStore.getState().focusNodeId).toBe('p1');
+  expect(useBoardStore.getState().searchOpen).toBe(true);
+  await act(async () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   });
   expect(host.textContent).toMatch(/2\s*\/\s*2\s*matches/);
+  expect(useBoardStore.getState().focusNodeId).toBe('p1');
   await act(async () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
   expect(useBoardStore.getState().focusNodeId).toBe('chat1');
   expect(useBoardStore.getState().searchOpen).toBe(true);
-  await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
-  expect(useBoardStore.getState().focusNodeId).toBe('p1');
+  await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  expect(host.textContent).toMatch(/1\s*\/\s*2\s*matches/);
+  expect(useBoardStore.getState().focusNodeId).toBe('chat1');
 });
 
 it('opens search on Cmd+K and the command palette on Cmd+Shift+K', async () => {
@@ -880,14 +895,16 @@ it('creates a chat at modified pane-click coordinates and keeps pinch zoom in bo
 
 it('requires board-delete confirmation in the sidebar', async () => {
   const board = useBoardStore.getState().document!;
-  const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
   const remove = vi.spyOn(useBoardStore.getState(), 'deleteBoard').mockResolvedValue();
   await act(async () => root.render(<CanvasSidebar />));
   await click(`Delete ${board.name}`);
-  expect(confirmation).toHaveBeenCalledOnce();
   expect(remove).not.toHaveBeenCalled();
-  confirmation.mockReturnValue(true);
+  expect(host.textContent).toContain('삭제할까요?');
+  await click('취소');
+  expect(host.textContent).not.toContain('삭제할까요?');
   await click(`Delete ${board.name}`);
+  await click('삭제');
+  expect(remove).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledWith(board.id);
 });
 

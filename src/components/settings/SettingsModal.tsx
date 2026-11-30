@@ -30,7 +30,7 @@ import type {
   ThemeMode,
   WireProtocol,
 } from '../../lib/bindings';
-import { api, type CatalogModel, type ModelGroup } from '../../lib/api';
+import { api, type AppPaths, type CatalogModel, type ModelGroup } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { SyncSharePane } from './SyncSharePane';
 import { SETTINGS_TABS, type SettingsTab, useBoardStore } from '../../store/board-store';
@@ -113,6 +113,57 @@ function modelFromKey(groups: ModelGroup[], key: string): ModelConfig | undefine
 
 function agentLabel(agent: CliAgentKind): string {
   return agent === 'claudeCode' ? 'Claude Code' : 'Codex CLI';
+}
+
+// CLI subscription options. Local 1:1 mirror of
+// crates/branchspace-core/src/models.rs (ClaudeCodeOptions / CodexOptions,
+// read-only reference - the Rust structs are the contract). Kept local so
+// this file stays tsc-clean until batch A regenerates bindings.ts.
+// Serialized values: ClaudePermissionMode is camelCase
+// ("default" | "acceptEdits" | "plan"); CodexApprovalPolicy and
+// CodexSandboxMode are kebab-case ("on-request" | "untrusted" | "never",
+// "workspace-write" | "read-only" | "danger-full-access").
+export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'plan';
+export type CodexApprovalPolicy = 'on-request' | 'untrusted' | 'never';
+export type CodexSandboxMode = 'workspace-write' | 'read-only' | 'danger-full-access';
+
+export interface ClaudeCodeOptions {
+  permissionMode: ClaudePermissionMode;
+  maxTurns: number;
+  cliPath: string | null;
+}
+
+export interface CodexOptions {
+  approvalPolicy: CodexApprovalPolicy;
+  sandboxMode: CodexSandboxMode;
+  cliPath: string | null;
+}
+
+export type AppConfigWithCliOptions = AppConfig & {
+  claudeCodeOptions?: ClaudeCodeOptions | null;
+  codexOptions?: CodexOptions | null;
+};
+
+export const DEFAULT_CLAUDE_CODE_OPTIONS: ClaudeCodeOptions = { permissionMode: 'default', maxTurns: 25, cliPath: null };
+export const DEFAULT_CODEX_OPTIONS: CodexOptions = { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', cliPath: null };
+
+export interface CliDangerSelection {
+  permissionMode: string;
+  approvalPolicy: string;
+  sandboxMode: string;
+}
+
+export function isDangerousCliSelection(selection: CliDangerSelection): boolean {
+  return (
+    selection.sandboxMode === 'danger-full-access' ||
+    selection.approvalPolicy === 'never' ||
+    selection.permissionMode === 'bypassPermissions'
+  );
+}
+
+export function normalizeClaudeMaxTurns(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CLAUDE_CODE_OPTIONS.maxTurns;
+  return Math.min(100, Math.max(1, Math.round(value)));
 }
 
 function PaneTitle({ title, action }: { title: string; action?: ReactNode }) {
@@ -263,10 +314,85 @@ function SkillsPane() {
 }
 
 function SubscriptionPane() {
-  const agents = useSettingsStore((state) => state.config.cliAgents);
+  const fullConfig = useSettingsStore((state) => state.config);
+  const config = fullConfig as AppConfigWithCliOptions;
+  const agents = fullConfig.cliAgents;
+  const updateConfig = useSettingsStore((state) => state.updateConfig);
   const refreshCliAgents = useSettingsStore((state) => state.refreshCliAgents);
   const refreshModels = useSettingsStore((state) => state.refreshModels);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [dangerAck, setDangerAck] = useState(false);
+  const [claude, setClaude] = useState<ClaudeCodeOptions>(() => ({
+    permissionMode: config.claudeCodeOptions?.permissionMode ?? DEFAULT_CLAUDE_CODE_OPTIONS.permissionMode,
+    maxTurns: config.claudeCodeOptions?.maxTurns ?? DEFAULT_CLAUDE_CODE_OPTIONS.maxTurns,
+    cliPath: config.claudeCodeOptions?.cliPath ?? null,
+  }));
+  const [codex, setCodex] = useState<CodexOptions>(() => ({
+    approvalPolicy: config.codexOptions?.approvalPolicy ?? DEFAULT_CODEX_OPTIONS.approvalPolicy,
+    sandboxMode: config.codexOptions?.sandboxMode ?? DEFAULT_CODEX_OPTIONS.sandboxMode,
+    cliPath: config.codexOptions?.cliPath ?? null,
+  }));
+
+  useEffect(() => {
+    if (config.claudeCodeOptions) {
+      setClaude({
+        permissionMode: config.claudeCodeOptions.permissionMode,
+        maxTurns: config.claudeCodeOptions.maxTurns,
+        cliPath: config.claudeCodeOptions.cliPath,
+      });
+    }
+  }, [config.claudeCodeOptions]);
+
+  useEffect(() => {
+    if (config.codexOptions) {
+      setCodex({
+        approvalPolicy: config.codexOptions.approvalPolicy,
+        sandboxMode: config.codexOptions.sandboxMode,
+        cliPath: config.codexOptions.cliPath,
+      });
+    }
+  }, [config.codexOptions]);
+
+  const dangerous = isDangerousCliSelection({
+    permissionMode: claude.permissionMode,
+    approvalPolicy: codex.approvalPolicy,
+    sandboxMode: codex.sandboxMode,
+  });
+
+  async function saveCliOptions(): Promise<void> {
+    if (dangerous && !dangerAck) {
+      setError('This combination runs without asking. Tick the confirmation box to apply it.');
+      return;
+    }
+    setError('');
+    setSaving(true);
+    try {
+      const latest = useSettingsStore.getState().config as AppConfigWithCliOptions;
+      const claudePath = claude.cliPath?.trim() ?? '';
+      const codexPath = codex.cliPath?.trim() ?? '';
+      const next: AppConfigWithCliOptions = {
+        ...latest,
+        claudeCodeOptions: {
+          permissionMode: claude.permissionMode,
+          maxTurns: normalizeClaudeMaxTurns(claude.maxTurns),
+          cliPath: claudePath ? claudePath : null,
+        },
+        codexOptions: {
+          approvalPolicy: codex.approvalPolicy,
+          sandboxMode: codex.sandboxMode,
+          cliPath: codexPath ? codexPath : null,
+        },
+      };
+      await updateConfig(next);
+      setDangerAck(false);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save CLI options.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div>
       <PaneTitle
@@ -292,7 +418,7 @@ function SubscriptionPane() {
         }
       />
       <ErrorLine message={error} />
-      <ul className="flex flex-col gap-2">
+      <ul className="mb-5 flex flex-col gap-2">
         {agents.map((agent) => (
           <li key={agent.agent} className="flex items-center justify-between rounded-xl px-3 py-3" style={{ border: '1px solid var(--bs-border)' }}>
             <div>
@@ -305,6 +431,63 @@ function SubscriptionPane() {
           </li>
         ))}
       </ul>
+      <p className="mb-2 font-medium">Claude Code options</p>
+      <div className="mb-5 flex flex-col gap-2">
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Permission mode</span>
+          <select aria-label="Claude Code permission mode" className={fieldClass} style={fieldStyle} value={claude.permissionMode} onChange={(event) => setClaude({ ...claude, permissionMode: event.target.value as ClaudePermissionMode })}>
+            <option value="default">Default</option>
+            <option value="acceptEdits">Accept edits</option>
+            <option value="plan">Plan</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Max turns (1-100)</span>
+          <input aria-label="Claude Code max turns" type="number" min={1} max={100} step={1} className={fieldClass} style={fieldStyle} value={claude.maxTurns} onChange={(event) => setClaude({ ...claude, maxTurns: Number(event.target.value) })} />
+        </label>
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI path (optional)</span>
+          <input aria-label="Claude Code CLI path" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/claude" value={claude.cliPath ?? ''} onChange={(event) => setClaude({ ...claude, cliPath: event.target.value })} />
+        </label>
+      </div>
+      <p className="mb-2 font-medium">Codex options</p>
+      <div className="mb-4 flex flex-col gap-2">
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Approval policy</span>
+          <select aria-label="Codex approval policy" className={fieldClass} style={fieldStyle} value={codex.approvalPolicy} onChange={(event) => setCodex({ ...codex, approvalPolicy: event.target.value as CodexApprovalPolicy })}>
+            <option value="on-request">On request</option>
+            <option value="untrusted">Untrusted</option>
+            <option value="never">Never</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>Sandbox mode</span>
+          <select aria-label="Codex sandbox mode" className={fieldClass} style={fieldStyle} value={codex.sandboxMode} onChange={(event) => setCodex({ ...codex, sandboxMode: event.target.value as CodexSandboxMode })}>
+            <option value="workspace-write">Workspace write</option>
+            <option value="read-only">Read only</option>
+            <option value="danger-full-access">Danger full access</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI path (optional)</span>
+          <input aria-label="Codex CLI path" className={fieldClass} style={fieldStyle} placeholder="/usr/local/bin/codex" value={codex.cliPath ?? ''} onChange={(event) => setCodex({ ...codex, cliPath: event.target.value })} />
+        </label>
+      </div>
+      {dangerous ? (
+        <label className="mb-3 flex items-start gap-2 rounded-xl px-3 py-2" style={{ border: '1px solid var(--bs-secondary)' }}>
+          <input type="checkbox" className="mt-1" checked={dangerAck} onChange={(event) => setDangerAck(event.target.checked)} aria-label="Confirm unsafe CLI options" />
+          <span style={{ fontSize: 12 }}>This runs without asking for approval. Tick to confirm, then save.</span>
+        </label>
+      ) : null}
+      <button
+        type="button"
+        className="rounded-full px-3 py-1 disabled:opacity-40"
+        style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
+        disabled={saving || (dangerous && !dangerAck)}
+        onClick={() => void saveCliOptions()}
+      >
+        {saving ? 'Saving...' : 'Save CLI options'}
+      </button>
     </div>
   );
 }
@@ -709,6 +892,33 @@ function normalizeSecretMap(raw: string): string {
   return JSON.stringify(result);
 }
 
+function SecretMapField({ label, value, placeholder, onChange }: { label: string; value: string; placeholder: string; onChange: (next: string) => void }) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div>
+      <textarea
+        aria-label={label}
+        autoComplete="off"
+        className={`${fieldClass} min-h-16 resize-y`}
+        style={visible ? fieldStyle : ({ ...fieldStyle, WebkitTextSecurity: 'disc' }) as typeof fieldStyle}
+        placeholder={placeholder}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <button
+        type="button"
+        className="mt-1 rounded-full px-2 py-0.5"
+        style={{ background: 'var(--bs-well)', color: 'var(--bs-secondary)', fontSize: 12 }}
+        aria-pressed={visible}
+        aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+        onClick={() => setVisible((next) => !next)}
+      >
+        {visible ? 'Hide' : 'Show'}
+      </button>
+    </div>
+  );
+}
+
 function ConnectorsPane() {
   const servers = useSettingsStore((state) => state.config.mcpServers);
   const upsertMcpServer = useSettingsStore((state) => state.upsertMcpServer);
@@ -774,23 +984,17 @@ function ConnectorsPane() {
         ) : (
           <input aria-label="Server URL" className={fieldClass} style={fieldStyle} placeholder="https://example.com/mcp" value={draft.url} onChange={(event) => setDraft({ ...draft, url: event.target.value })} />
         )}
-        <textarea
-          aria-label="Environment secrets"
-          autoComplete="off"
-          className={`${fieldClass} min-h-16 resize-y`}
-          style={fieldStyle}
+        <SecretMapField
+          label="Environment secrets"
           placeholder={'KEY=value\nANOTHER_KEY=value'}
           value={draft.envSecret}
-          onChange={(event) => setDraft({ ...draft, envSecret: event.target.value })}
+          onChange={(value) => setDraft({ ...draft, envSecret: value })}
         />
-        <textarea
-          aria-label="Header secrets"
-          autoComplete="off"
-          className={`${fieldClass} min-h-16 resize-y`}
-          style={fieldStyle}
+        <SecretMapField
+          label="Header secrets"
           placeholder={'Authorization=Bearer ...\nX-Api-Key=value'}
           value={draft.headerSecret}
-          onChange={(event) => setDraft({ ...draft, headerSecret: event.target.value })}
+          onChange={(value) => setDraft({ ...draft, headerSecret: value })}
         />
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={draft.enabled} onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })} />
@@ -938,6 +1142,66 @@ function ModelsPane() {
   );
 }
 
+const CODE_KEY_NAMES: Record<string, string> = {
+  Slash: '/',
+  Backslash: '\\',
+  Period: '.',
+  Comma: ',',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  Space: 'Space',
+  BracketLeft: '[',
+  BracketRight: ']',
+};
+
+export function codeToKeyName(code: string, fallbackKey: string): string {
+  const letter = /^Key([A-Z])$/.exec(code);
+  if (letter) return letter[1];
+  const digit = /^Digit([0-9])$/.exec(code);
+  if (digit) return digit[1];
+  const numpadDigit = /^Numpad([0-9])$/.exec(code);
+  if (numpadDigit) return numpadDigit[1];
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  const mapped = CODE_KEY_NAMES[code];
+  if (mapped) return mapped;
+  return fallbackKey.length === 1 ? fallbackKey.toUpperCase() : fallbackKey;
+}
+
+export type ShortcutRecordOutcome =
+  | { kind: 'recorded'; value: string }
+  | { kind: 'ignored' }
+  | { kind: 'cancelled' }
+  | { kind: 'tab-exit' }
+  | { kind: 'needs-modifier' };
+
+export interface ShortcutRecordInput {
+  key: string;
+  code: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  composing: boolean;
+}
+
+export function recordShortcutStep(input: ShortcutRecordInput): ShortcutRecordOutcome {
+  if (input.composing) return { kind: 'ignored' };
+  if (input.key === 'Escape') return { kind: 'cancelled' };
+  if (input.code === 'Tab' || input.key === 'Tab') return { kind: 'tab-exit' };
+  if (['Control', 'Meta', 'Alt', 'Shift', 'CapsLock'].includes(input.key)) return { kind: 'ignored' };
+  if (!input.metaKey && !input.ctrlKey && !input.altKey) return { kind: 'needs-modifier' };
+  const parts: string[] = [];
+  if (input.metaKey) parts.push('CommandOrControl');
+  else if (input.ctrlKey) parts.push('Control');
+  if (input.altKey) parts.push('Alt');
+  if (input.shiftKey) parts.push('Shift');
+  parts.push(codeToKeyName(input.code, input.key));
+  return { kind: 'recorded', value: parts.join('+') };
+}
+
 function ShortcutsPane() {
   const shortcut = useSettingsStore((state) => state.config.globalShortcut);
   const updateConfig = useSettingsStore((state) => state.updateConfig);
@@ -992,22 +1256,32 @@ function ShortcutsPane() {
   }
 
   function record(event: ReactKeyboardEvent<HTMLInputElement>): void {
-    if (event.key === 'Escape') {
+    const outcome = recordShortcutStep({
+      key: event.key,
+      code: event.code,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      shiftKey: event.shiftKey,
+      composing: isImeConfirm(event),
+    });
+    if (outcome.kind === 'ignored' || outcome.kind === 'tab-exit') return;
+    if (outcome.kind === 'cancelled') {
       event.preventDefault();
       setValue(shortcut);
       return;
     }
-    const bare = ['Control', 'Meta', 'Alt', 'Shift', 'CapsLock'];
-    if (bare.includes(event.key)) return;
-    const parts: string[] = [];
-    if (event.metaKey) parts.push('CommandOrControl');
-    else if (event.ctrlKey) parts.push('Control');
-    if (event.altKey) parts.push('Alt');
-    if (event.shiftKey) parts.push('Shift');
-    const key = event.key === ' ' ? 'Space' : event.key;
-    parts.push(key.length === 1 ? key.toUpperCase() : key);
+    if (outcome.kind === 'needs-modifier') {
+      setError('Add Command, Control, or Option to the shortcut. Single keys are not allowed.');
+      return;
+    }
     event.preventDefault();
-    setValue(parts.join('+'));
+    setError('');
+    setValue(outcome.value);
+  }
+
+  function cancelRecording(): void {
+    setValue(shortcut);
   }
 
   function commit(): void {
@@ -1061,6 +1335,7 @@ function ShortcutsPane() {
           readOnly
           disabled={saving}
           onKeyDown={(event) => {
+            if (isImeConfirm(event)) return;
             if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
               event.preventDefault();
               commit();
@@ -1068,9 +1343,18 @@ function ShortcutsPane() {
             }
             record(event);
           }}
-          onBlur={commit}
+          onBlur={cancelRecording}
         />
       </label>
+    </div>
+  );
+}
+
+function PathRow({ label, value }: { label: string; value: string | undefined }) {
+  return (
+    <div>
+      <dt style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{label}</dt>
+      <dd className="bs-mono truncate">{value ?? '...'}</dd>
     </div>
   );
 }
@@ -1080,10 +1364,24 @@ function SystemPane() {
   const setTheme = useSettingsStore((state) => state.setTheme);
   const updateConfig = useSettingsStore((state) => state.updateConfig);
   const [pinch, setPinch] = useState(config.navigation.pinchZoomSensitivity);
+  const [paths, setPaths] = useState<AppPaths | null>(null);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     setPinch(config.navigation.pinchZoomSensitivity);
   }, [config.navigation.pinchZoomSensitivity]);
+
+  useEffect(() => {
+    let alive = true;
+    void api.getAppPaths().then((next) => {
+      if (alive) setPaths(next);
+    }).catch((reason: unknown) => {
+      if (alive) setError(reason instanceof Error ? reason.message : 'Could not read storage paths');
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   function patch(recipe: (current: AppConfig) => AppConfig): void {
     const latest = useSettingsStore.getState().config;
@@ -1098,6 +1396,7 @@ function SystemPane() {
   return (
     <div>
       <PaneTitle title="System" />
+      <ErrorLine message={error} />
       <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Theme</p>
       <div className="mb-4 flex gap-1 rounded-full p-0.5" style={{ background: 'var(--bs-well)', width: 'fit-content' }} role="group" aria-label="Theme">
         {(['system', 'light', 'dark'] as const satisfies readonly ThemeMode[]).map((mode) => (
@@ -1172,6 +1471,12 @@ function SystemPane() {
           ))}
         </select>
       </label>
+      <p className="mb-2" style={{ color: 'var(--bs-secondary)' }}>Storage</p>
+      <dl className="mb-4 flex flex-col gap-2">
+        <PathRow label="Data" value={paths?.dataDir} />
+        <PathRow label="Config" value={paths?.configDir} />
+        <PathRow label="Workspaces" value={paths?.workspacesDir} />
+      </dl>
       <div className="mb-4 flex flex-col gap-2">
         <button
           type="button"

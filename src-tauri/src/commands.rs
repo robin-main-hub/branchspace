@@ -1809,6 +1809,7 @@ pub(crate) async fn generate_title(
 ) -> Result<(), CoreErrorPayload> {
     streaming::generate_title(&state, request, channel)
         .await
+        .map(|_| ())
         .map_err(|error| error.payload())
 }
 
@@ -2647,6 +2648,16 @@ pub fn parse_shortcut(raw: &str) -> Result<Shortcut, CoreError> {
     Shortcut::from_str(raw).map_err(|_| CoreError::InvalidId)
 }
 
+pub(crate) fn startup_shortcut_target(shortcut: &str) -> Option<&str> {
+    if shortcut.trim().is_empty() {
+        None
+    } else if parse_shortcut(shortcut).is_err() {
+        Some("Alt+/")
+    } else {
+        Some(shortcut)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2654,6 +2665,14 @@ mod tests {
     use branchspace_core::secrets::SecretStore;
     use branchspace_core::storage::StorageManager;
     use serde_json::json;
+
+    #[test]
+    fn blank_global_shortcut_stays_off() {
+        assert_eq!(startup_shortcut_target(""), None);
+        assert_eq!(startup_shortcut_target("   "), None);
+        assert_eq!(startup_shortcut_target("Alt+/"), Some("Alt+/"));
+        assert_eq!(startup_shortcut_target("not a shortcut"), Some("Alt+/"));
+    }
 
     #[test]
     fn every_command_is_in_default_capability() {

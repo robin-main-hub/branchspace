@@ -13,12 +13,13 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { useReactFlow } from '@xyflow/react';
-import type { BoardNode, NodeType } from '../../lib/bindings';
+import type { NodeType } from '../../lib/bindings';
 import { api } from '../../lib/api';
 import { useBoardStore, type CanvasContextMenu } from '../../store/board-store';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
 import { useSettingsStore } from '../../store/settings-store';
 import { useCanvasFilterStore } from '../../modules/vellote/canvas/filter-store';
+import { generateChatTitle } from '../../lib/generate-title';
 
 // Build-time Refero query: "canvas context menu zoom controls" (web).
 // Mural 2b0da91d-a35d-4da0-befc-eafadfd5d2c7: contextual action groups;
@@ -233,13 +234,6 @@ function EdgeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'edge' }>
   );
 }
 
-function chatText(node: BoardNode): string {
-  if (node.data.kind !== 'chat') return '';
-  return node.data.messages
-    .map((message) => message.parts.map((part) => (part.kind === 'text' || part.kind === 'reasoning' ? part.text : '')).join(' '))
-    .join('\n');
-}
-
 function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }> }) {
   const node = useBoardStore((state) => state.document?.nodes.find((entry) => entry.id === menu.nodeId));
   const createBranch = useBoardStore((state) => state.createBranch);
@@ -260,41 +254,18 @@ function NodeMenu({ menu }: { menu: Extract<CanvasContextMenu, { kind: 'node' }>
   const hasUserMessage = node.data.kind === 'chat' && node.data.messages.some((message) => message.role === 'user');
 
   const generateTitle = () => {
-    const state = useBoardStore.getState();
-    const document = state.document;
-    const current = document?.nodes.find((entry) => entry.id === menu.nodeId);
-    if (!document || !current || current.data.kind !== 'chat') {
-      closeContextMenu();
-      return;
-    }
-    const text = chatText(current);
-    if (!text.trim()) {
+    const current = useBoardStore.getState().document?.nodes.find((entry) => entry.id === menu.nodeId);
+    if (!current || current.data.kind !== 'chat') {
       closeContextMenu();
       return;
     }
     closeContextMenu();
-    let output = '';
-    void api
-      .generateTitle(
-        { boardId: document.id, nodeId: menu.nodeId, text, baseRevision: document.revision, ...(useSettingsStore.getState().config.defaultTitleModel ? { model: useSettingsStore.getState().config.defaultTitleModel! } : {}) },
-        (event) => {
-          if (event.type === 'textDelta') output += event.text;
-        },
-      )
-      .then(async () => {
-        if (useBoardStore.getState().document?.id !== document.id) return;
-        if (api.isTauriRuntime()) {
-          const refreshed = await api.boardLoad(document.id);
-          if (useBoardStore.getState().document?.id !== document.id) return;
-          useBoardStore.getState().adoptReloadedBoard(refreshed);
-        }
-        const trimmed = output.trim();
-        if (!trimmed) return;
-        const latest = useBoardStore.getState().document?.nodes.find((entry) => entry.id === menu.nodeId);
-        if (!latest || latest.data.kind !== 'chat') return;
-        return useBoardStore.getState().updateNodeData(menu.nodeId, { ...latest.data, title: trimmed });
-      })
-      .catch(reportModuleError);
+    const model = useSettingsStore.getState().config.defaultTitleModel;
+    void generateChatTitle({
+      nodeId: menu.nodeId,
+      messages: current.data.messages,
+      ...(model ? { model } : {}),
+    }).catch(reportModuleError);
   };
 
   return (

@@ -7,7 +7,7 @@ import {
   useViewport,
   type EdgeProps,
 } from '@xyflow/react';
-import type { EdgeStyle } from '../../lib/bindings';
+import type { BoardEdge, EdgeStyle } from '../../lib/bindings';
 import { collectAncestorEdgeIds } from '../../lib/context-plan';
 import { useBoardStore } from '../../store/board-store';
 import { useSettingsStore } from '../../store/settings-store';
@@ -17,6 +17,19 @@ import { reportModuleError } from '../../store/modules-store';
 type FlowStyle = EdgeStyle | 'bezier';
 
 const LOW_ZOOM = 0.3;
+
+let ancestorCache: { edges: readonly BoardEdge[]; selected: readonly string[]; ids: Set<string> } | null = null;
+
+function ancestorEdgeIdsFor(edges: BoardEdge[], selected: readonly string[]): Set<string> | null {
+  if (selected.length === 0) return null;
+  if (ancestorCache && ancestorCache.edges === edges && ancestorCache.selected === selected) return ancestorCache.ids;
+  const ids = new Set<string>();
+  for (const nodeId of selected) {
+    for (const edgeId of collectAncestorEdgeIds(edges, nodeId)) ids.add(edgeId);
+  }
+  ancestorCache = { edges, selected, ids };
+  return ids;
+}
 
 function isFlowStyle(value: unknown): value is FlowStyle {
   return (
@@ -89,11 +102,8 @@ export function CustomEdge({
   );
   const ancestorOfSelection = useBoardStore((state) => {
     if (state.selectedNodeIds.length === 0 || !state.document) return false;
-    // Cycle-safe: collectAncestorEdgeIds tracks visited edges internally.
-    for (const nodeId of state.selectedNodeIds) {
-      if (collectAncestorEdgeIds(state.document.edges, nodeId).includes(id)) return true;
-    }
-    return false;
+    // Cycle-safe and shared per document/selection: each edge only performs a Set lookup.
+    return ancestorEdgeIdsFor(state.document.edges, state.selectedNodeIds)?.has(id) ?? false;
   });
   const chosen = styleFromData(data) ?? configured;
   const [path, labelX, labelY] = edgePath(chosen === 'bezier' ? 'default' : chosen, {

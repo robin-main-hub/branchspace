@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use branchspace_core::board_mcp::BoardSession;
 use branchspace_core::cli_agents::{
-    run_claude_code, run_codex_app_server, CliRun, PreparedMcpServer,
+    run_claude_code, run_claude_code_with_options, run_codex_app_server,
+    run_codex_app_server_with_options, CliRun, PreparedMcpServer,
 };
 use branchspace_core::context::render_board_context_md;
 use branchspace_core::error::CoreError;
@@ -2149,10 +2150,23 @@ async fn run_cli_turn(
         node_id: Some(request.node_id.clone()),
         extra_mcp,
     };
+    let cli_config = state.storage.load_config().ok();
+    let claude_options = cli_config
+        .as_ref()
+        .and_then(|config| config.claude_code_options.clone());
+    let codex_options = cli_config
+        .as_ref()
+        .and_then(|config| config.codex_options.clone());
     let producer = tokio::spawn(async move {
         match kind {
-            CliAgentKind::ClaudeCode => run_claude_code(run).await,
-            CliAgentKind::Codex => run_codex_app_server(run).await,
+            CliAgentKind::ClaudeCode => match claude_options {
+                Some(options) => run_claude_code_with_options(run, options).await,
+                None => run_claude_code(run).await,
+            },
+            CliAgentKind::Codex => match codex_options {
+                Some(options) => run_codex_app_server_with_options(run, options).await,
+                None => run_codex_app_server(run).await,
+            },
         }
     });
     let pump_res = pump_events(
@@ -2447,7 +2461,7 @@ pub async fn generate_title(
     state: &AppState,
     request: GenerateTitleRequest,
     channel: Channel<StreamEvent>,
-) -> Result<(), CoreError> {
+) -> Result<u32, CoreError> {
     branchspace_core::security::validate_entity_id(&request.board_id)?;
     branchspace_core::security::validate_entity_id(&request.node_id)?;
     let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
@@ -2466,27 +2480,18 @@ pub async fn generate_title(
         ),
         attachments: Vec::new(),
     }];
-    let (text, _) =
+    let (_text, _) =
         stream_to_channel(provider, &secret, &model.model_id, &messages, &channel).await?;
-    let mut document = state.storage.load_board(&request.board_id).await?;
-    if let Some(node) = document
-        .nodes
-        .iter_mut()
-        .find(|node| node.id == request.node_id)
-    {
-        if let NodeData::Chat(chat) = &mut node.data {
-            chat.title = Some(text.trim().to_owned());
-        }
-    }
-    state.forwarder.track(&request.board_id);
-    let _ = state
+    let revision = state
         .storage
-        .save_board(request.base_revision, document)
-        .await?;
+        .load_board(&request.board_id)
+        .await
+        .map(|document| document.revision)
+        .unwrap_or(request.base_revision);
     let _ = channel.send(StreamEvent::Done {
         finish_reason: Some("stop".to_owned()),
     });
-    Ok(())
+    Ok(revision)
 }
 
 pub async fn generate_image(
@@ -3292,6 +3297,8 @@ mod tests {
             }),
             default_title_model: None,
             default_orchestrator_model: None,
+            claude_code_options: None,
+            codex_options: None,
         };
         let resolved = resolve_chat_model(chat, &request(), &config);
         assert_eq!(resolved.provider_id, "anthropic");

@@ -62,11 +62,11 @@ describe('buildBoardMarkdown', () => {
     expect(result).toContain('card');
   });
   it('adds a summary only when nonblank and strips secrets and local paths', () => {
-    const document=board([node('n_note',{kind:'note',markdown:'Token sk-abcdefgh12345 /Users/example/private.txt',size:'portrait',version:1})]);
+    const document=board([node('n_note',{kind:'note',markdown:'Token sk-abcdefgh12345 /path/to/workspace/private.txt',size:'portrait',version:1})]);
     expect(buildBoardMarkdown(document,{aiSummary:'  '})).not.toContain('핵심 요약');
     const result=buildBoardMarkdown(document,{aiSummary:'Main finding'});
     expect(result).toContain('## 핵심 요약\n\nMain finding');
-    expect(result).not.toMatch(/sk-abcdefgh|\/Users\/robin/);
+    expect(result).not.toMatch(/sk-abcdefgh|\/path\/to\/workspace/);
   });
   it('exports a live page title, status name, tags, done/total, and body', () => {
     const document = board([

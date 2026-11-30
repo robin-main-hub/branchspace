@@ -4,6 +4,7 @@ import { type Node, type NodeProps } from '@xyflow/react';
 import { api } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
+import { reportModuleError } from '../../store/modules-store';
 import { SafeMarkdown } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
 
@@ -31,7 +32,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
   if (!data) return null;
 
   const host = hostname(data.url);
-  const safe = httpUrl(url);
+  const savedUrl = httpUrl(data.url);
   const resolved = Boolean(data.markdown);
 
   async function fetchPage() {
@@ -71,10 +72,10 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       menuItems={[
         {
           label: 'Open link',
-          disabled: !safe,
+          disabled: !savedUrl,
           title: data.url,
           onClick: () => {
-            if (safe) void api.openExternalUrl(safe);
+            if (savedUrl) void api.openExternalUrl(savedUrl).catch(reportModuleError);
           },
         },
         { label: resolved ? 'Refresh page' : 'Fetch page', disabled: busy, onClick: () => void fetchPage() },
@@ -105,9 +106,9 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
           type="button"
           className="bs-btn-subtle nodrag nopan ml-auto inline-flex items-center gap-1"
           style={{ color: 'var(--bs-secondary)', fontSize: 12 }}
-          disabled={!safe}
+          disabled={!savedUrl}
           onClick={() => {
-            if (safe) void api.openExternalUrl(safe);
+            if (savedUrl) void api.openExternalUrl(savedUrl).catch(reportModuleError);
           }}
         >
           <ExternalLink {...icon} />

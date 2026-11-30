@@ -22,6 +22,7 @@ import type { AppConfig, BoardEdge, BoardNode, ChatMode, NodeData, ReasoningEffo
 import { api, type ChatToolHints, type ModelGroup, type ModelGroupKind } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
+import { composerCanSubmit } from '../../lib/chat-ui-state';
 import { useSettingsStore } from '../../store/settings-store';
 import { canvasNodeLabel } from '../nodes/NodeShell';
 import { ModelPicker, type ModelSelection } from './ModelPicker';
@@ -334,7 +335,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
 
   function submit() {
     const text = draft.trim();
-    if (!text || streaming) return;
+    if (!composerCanSubmit(text)) return;
     onSend(text, toolHintsFromTools([...activeTools]));
     setDraft('');
     if (areaRef.current) areaRef.current.style.height = '24px';

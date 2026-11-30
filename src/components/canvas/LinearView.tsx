@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, GitBranch, MessageSquare, Pencil, StickyNote, Trash2, X } from 'lucide-react';
 import type { BoardNode, NodeData } from '../../lib/bindings';
 import { api } from '../../lib/api';
@@ -9,6 +9,7 @@ import { SafeMarkdown } from '../chat/MessageItem';
 import { ChatContent } from '../nodes/ChatNode';
 import { canvasNodeLabel } from '../nodes/NodeShell';
 import { useBridgeSubscription } from './BranchCanvas';
+import { withLeadingTitle } from '../../lib/note-title';
 
 const icon = { strokeWidth: 1.75, size: 16 } as const;
 
@@ -64,7 +65,7 @@ function renamedData(node: BoardNode, title: string): NodeData | null {
     case 'note':
       return {
         ...data,
-        markdown: `# ${title}\n\n${data.markdown.replace(/^#+\s*.*\n*/, '')}`,
+        markdown: withLeadingTitle(data.markdown, title),
         version: data.version + 1,
       };
     default:
@@ -87,6 +88,7 @@ export function LinearView() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const renameCommitLockRef = useRef(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const boardId = document?.id ?? '';
@@ -141,6 +143,7 @@ export function LinearView() {
 
   function startRename(node: BoardNode): void {
     setDeletingId(null);
+    renameCommitLockRef.current = false;
     setRenamingId(node.id);
     setRenameDraft(canvasNodeLabel(node));
   }
@@ -244,11 +247,21 @@ export function LinearView() {
                       className="mt-1 w-full rounded-lg bg-transparent px-1 py-0.5 outline-none"
                       style={{ color: 'var(--bs-ink)', fontSize: 13, border: '1px solid var(--bs-border)' }}
                       onChange={(event) => setRenameDraft(event.target.value)}
-                      onBlur={() => commitRename(node)}
+                      onBlur={() => {
+                        if (renameCommitLockRef.current) return;
+                        commitRename(node);
+                      }}
                       onKeyDown={(event) => {
                         event.stopPropagation();
-                        if (event.key === 'Enter') commitRename(node);
-                        if (event.key === 'Escape') setRenamingId(null);
+                        if (event.key === 'Enter' && !isImeConfirm(event)) {
+                          event.preventDefault();
+                          commitRename(node);
+                        }
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          renameCommitLockRef.current = true;
+                          setRenamingId(null);
+                        }
                       }}
                     />
                   ) : null}

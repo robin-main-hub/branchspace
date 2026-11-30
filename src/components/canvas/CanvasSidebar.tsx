@@ -44,6 +44,8 @@ export function CanvasSidebar() {
   const folderLock = useRef(false);
   const folderRenameLock = useRef(false);
   const [editing, setEditing] = useState<{ kind: 'board' | 'folder'; id: string; value: string } | null>(null);
+  const [confirmDeleteBoardId, setConfirmDeleteBoardId] = useState<string | null>(null);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null);
 
   const commitFolder = () => {
     if (folderLock.current) return;
@@ -75,17 +77,23 @@ export function CanvasSidebar() {
   const unfiled = visible.filter((board) => !board.folder);
   const remoteOnly = useMemo(() => remoteBoards.filter((entry) => !entry.localPresent), [remoteBoards]);
   const syncEnabled = syncMode !== 'off';
+  const requestRemoveBoard = (boardId: string): void => {
+    setConfirmDeleteFolder(null);
+    setConfirmDeleteBoardId(boardId);
+  };
   const removeBoard = (boardId: string): void => {
-    const board = boards.find((entry) => entry.id === boardId);
-    if (!window.confirm(`Delete board "${board?.name ?? boardId}"? This cannot be undone.`)) return;
+    setConfirmDeleteBoardId(null);
     setError('');
     void deleteBoard(boardId).catch((deleteError: unknown) => {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete board');
     });
   };
+  const requestRemoveFolder = (folder: string): void => {
+    setConfirmDeleteBoardId(null);
+    setConfirmDeleteFolder(folder);
+  };
   const removeFolder = (folder: string): void => {
-    const boardCount = boards.filter((board) => board.folder === folder).length;
-    if (boardCount > 0 && !window.confirm(`Delete folder "${folder}" and its ${boardCount} board${boardCount === 1 ? '' : 's'}?`)) return;
+    setConfirmDeleteFolder(null);
     setError('');
     void deleteFolder(folder).catch((deleteError: unknown) => {
       setError(deleteError instanceof Error ? deleteError.message : 'Could not delete folder');
@@ -258,21 +266,31 @@ export function CanvasSidebar() {
                   {folder}
                 </button>
               )}
-              {syncEnabled ? (
-                <button
-                  type="button"
-                  aria-label={syncedFolders.includes(folder) ? `Unsync folder ${folder}` : `Sync folder ${folder}`}
-                  title={syncedFolders.includes(folder) ? 'Unsync folder' : 'Sync folder'}
-                  className="ml-auto"
-                  style={{ color: syncedFolders.includes(folder) ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
-                  onClick={() => toggleFolder(folder)}
-                >
-                  {syncedFolders.includes(folder) ? <Cloud {...icon} /> : <CloudOff {...icon} />}
-                </button>
-              ) : null}
-              <button type="button" aria-label={`Delete folder ${folder}`} className={syncEnabled ? '' : 'ml-auto'} style={{ color: 'var(--bs-muted)' }} onClick={() => removeFolder(folder)}>
-                <Trash2 {...icon} />
-              </button>
+              {confirmDeleteFolder === folder ? (
+                <span className="ml-auto flex items-center gap-1" style={{ fontSize: 11, color: 'var(--bs-secondary)' }}>
+                  삭제할까요?
+                  <button type="button" className="rounded px-1.5 py-0.5" style={{ border: '1px solid var(--bs-border)' }} onClick={() => setConfirmDeleteFolder(null)}>취소</button>
+                  <button type="button" className="rounded px-1.5 py-0.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={() => removeFolder(folder)}>삭제</button>
+                </span>
+              ) : (
+                <>
+                  {syncEnabled ? (
+                    <button
+                      type="button"
+                      aria-label={syncedFolders.includes(folder) ? `Unsync folder ${folder}` : `Sync folder ${folder}`}
+                      title={syncedFolders.includes(folder) ? 'Unsync folder' : 'Sync folder'}
+                      className="ml-auto"
+                      style={{ color: syncedFolders.includes(folder) ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
+                      onClick={() => toggleFolder(folder)}
+                    >
+                      {syncedFolders.includes(folder) ? <Cloud {...icon} /> : <CloudOff {...icon} />}
+                    </button>
+                  ) : null}
+                  <button type="button" aria-label={`Delete folder ${folder}`} className={syncEnabled ? '' : 'ml-auto'} style={{ color: 'var(--bs-muted)' }} onClick={() => requestRemoveFolder(folder)}>
+                    <Trash2 {...icon} />
+                  </button>
+                </>
+              )}
             </div>
             {visible.filter((board) => board.folder === folder).map((board) => (
               <BoardRow
@@ -291,7 +309,10 @@ export function CanvasSidebar() {
                 onCancel={() => setEditing(null)}
                 onOpen={() => void selectBoard(board.id)}
                 onDuplicate={() => void duplicateBoard(board.id)}
-                onDelete={() => removeBoard(board.id)}
+                onDelete={() => requestRemoveBoard(board.id)}
+                confirmingDelete={confirmDeleteBoardId === board.id}
+                onConfirmDelete={() => removeBoard(board.id)}
+                onCancelDelete={() => setConfirmDeleteBoardId(null)}
                 onToggleSync={() => {
                   if (syncedBoardIds.includes(board.id)) void disableBoard(board.id);
                   else void enableBoard(board.id);
@@ -322,7 +343,10 @@ export function CanvasSidebar() {
                 onCancel={() => setEditing(null)}
                 onOpen={() => void selectBoard(board.id)}
                 onDuplicate={() => void duplicateBoard(board.id)}
-                onDelete={() => removeBoard(board.id)}
+                onDelete={() => requestRemoveBoard(board.id)}
+                confirmingDelete={confirmDeleteBoardId === board.id}
+                onConfirmDelete={() => removeBoard(board.id)}
+                onCancelDelete={() => setConfirmDeleteBoardId(null)}
                 onToggleSync={() => {
                   if (syncedBoardIds.includes(board.id)) void disableBoard(board.id);
                   else void enableBoard(board.id);
@@ -388,6 +412,9 @@ function BoardRow({
   onOpen,
   onDuplicate,
   onDelete,
+  confirmingDelete,
+  onConfirmDelete,
+  onCancelDelete,
   onToggleSync,
 }: {
   board: BoardSummary;
@@ -402,6 +429,9 @@ function BoardRow({
   onOpen: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
+  confirmingDelete: boolean;
+  onConfirmDelete: () => void;
+  onCancelDelete: () => void;
   onToggleSync: () => void;
 }) {
   const renameLock = useRef(false);
@@ -436,24 +466,34 @@ function BoardRow({
           <span className="truncate">{board.name}</span>
         </button>
       )}
-      {syncEnabled ? (
-        <button
-          type="button"
-          aria-label={explicit ? `Unsync ${board.name}` : `Sync ${board.name}`}
-          title={explicit ? 'Unsync board' : 'Sync board'}
-          className="opacity-0 group-hover:opacity-100"
-          style={{ color: explicit ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
-          onClick={onToggleSync}
-        >
-          {explicit ? <Cloud {...icon} /> : <CloudOff {...icon} />}
-        </button>
-      ) : null}
-      <button type="button" aria-label={`Duplicate ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDuplicate}>
-        <Copy {...icon} />
-      </button>
-      <button type="button" aria-label={`Delete ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDelete}>
-        <Trash2 {...icon} />
-      </button>
+      {confirmingDelete ? (
+        <span className="ml-auto flex items-center gap-1" style={{ fontSize: 11, color: 'var(--bs-secondary)' }}>
+          삭제할까요?
+          <button type="button" className="rounded px-1.5 py-0.5" style={{ border: '1px solid var(--bs-border)' }} onClick={onCancelDelete}>취소</button>
+          <button type="button" className="rounded px-1.5 py-0.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} onClick={onConfirmDelete}>삭제</button>
+        </span>
+      ) : (
+        <>
+          {syncEnabled ? (
+            <button
+              type="button"
+              aria-label={explicit ? `Unsync ${board.name}` : `Sync ${board.name}`}
+              title={explicit ? 'Unsync board' : 'Sync board'}
+              className="opacity-0 group-hover:opacity-100"
+              style={{ color: explicit ? 'var(--bs-accent-hex)' : 'var(--bs-muted)' }}
+              onClick={onToggleSync}
+            >
+              {explicit ? <Cloud {...icon} /> : <CloudOff {...icon} />}
+            </button>
+          ) : null}
+          <button type="button" aria-label={`Duplicate ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDuplicate}>
+            <Copy {...icon} />
+          </button>
+          <button type="button" aria-label={`Delete ${board.name}`} className="opacity-0 group-hover:opacity-100" style={{ color: 'var(--bs-muted)' }} onClick={onDelete}>
+            <Trash2 {...icon} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -286,13 +286,9 @@ function clampEdgeLabel(label: string | null): string | undefined {
   return clamped || undefined;
 }
 
-function isStandardSideHandle(handle: string | undefined): boolean {
-  return !handle || handle === 'in' || handle === 'out' || handle === 'left' || handle === 'right';
-}
-
 function handleForRole(handle: string | undefined, role: 'source' | 'target'): string {
-  if (isStandardSideHandle(handle)) return role === 'source' ? 'out' : 'in';
-  return handle ?? (role === 'source' ? 'out' : 'in');
+  if (role === 'target') return 'in';
+  return handle === 'bottom' ? 'bottom' : 'out';
 }
 
 function reversedHandles(sourceHandle?: string, targetHandle?: string): { sourceHandle: string; targetHandle: string } {
@@ -313,6 +309,25 @@ function sameDirectedConnection(
     && edge.target === target
     && handleForRole(edge.sourceHandle, 'source') === sourceHandle
     && handleForRole(edge.targetHandle, 'target') === targetHandle;
+}
+
+export type ReverseEdgePlan =
+  | { kind: 'missing' }
+  | { kind: 'duplicate' }
+  | { kind: 'cycle' }
+  | { kind: 'reverse'; source: string; target: string; sourceHandle: string; targetHandle: string };
+
+export function planReverseEdge(document: BoardDocument, edgeId: string): ReverseEdgePlan {
+  const edge = document.edges.find((item) => item.id === edgeId);
+  if (!edge) return { kind: 'missing' };
+  const source = edge.target;
+  const target = edge.source;
+  const handles = reversedHandles(edge.sourceHandle, edge.targetHandle);
+  if (document.edges.some((item) => item.id !== edge.id && sameDirectedConnection(item, source, target, handles.sourceHandle, handles.targetHandle))) {
+    return { kind: 'duplicate' };
+  }
+  if (reaches(document.edges, edge.id, target, source)) return { kind: 'cycle' };
+  return { kind: 'reverse', source, target, sourceHandle: handles.sourceHandle, targetHandle: handles.targetHandle };
 }
 
 function reaches(edges: readonly BoardEdge[], excludeId: string, from: string, to: string): boolean {
@@ -724,6 +739,7 @@ async function settleMissingBoard(boardId: string): Promise<void> {
 async function openDocument(boardId: string): Promise<void> {
   const document = await api.boardLoad(boardId);
   writeSavedBoardId(document.id);
+  nodeClipboard = null;
   const state = useBoardStore.getState();
   useBoardStore.setState({
     document,
@@ -735,6 +751,7 @@ async function openDocument(boardId: string): Promise<void> {
     selectedNodeIds: [],
     streamingNodeIds: [],
     animatedEdgeIds: [],
+    contextMenu: null,
     activeNoteId: null,
     focusNodeId: null,
     boards: state.boards.some((board) => board.id === document.id)
@@ -1610,33 +1627,23 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     }, undefined, undefined, boardId);
   },
   reverseEdge: async (edgeId) => {
-    const boardId = get().document?.id;
-    let rejected: string | null = null;
-    await publish((draft) => {
-      rejected = null;
-      const edge = draft.edges.find((item) => item.id === edgeId);
-      if (!edge) return;
-      const nextSource = edge.target;
-      const nextTarget = edge.source;
-      const handles = reversedHandles(edge.sourceHandle, edge.targetHandle);
-      const duplicate = draft.edges.some((item) => item.id !== edge.id && sameDirectedConnection(item, nextSource, nextTarget, handles.sourceHandle, handles.targetHandle));
-      if (duplicate) {
-        rejected = '이미 같은 연결이 있습니다.';
-        return;
-      }
-      if (reaches(draft.edges, edge.id, nextTarget, nextSource)) {
-        rejected = '방향을 뒤집으면 순환이 생깁니다.';
-        return;
-      }
-      edge.source = nextSource;
-      edge.target = nextTarget;
-      edge.sourceHandle = handles.sourceHandle;
-      edge.targetHandle = handles.targetHandle;
-    }, undefined, undefined, boardId);
-    if (rejected) {
+    const document = get().document;
+    if (!document) return;
+    const plan = planReverseEdge(document, edgeId);
+    if (plan.kind === 'missing') return;
+    if (plan.kind === 'duplicate' || plan.kind === 'cycle') {
+      const rejected = plan.kind === 'duplicate' ? '이미 같은 연결이 있습니다.' : '방향을 뒤집으면 순환이 생깁니다.';
       get().pushToast(rejected, 'warning');
       throw new Error(rejected);
     }
+    await publish((draft) => {
+      const edge = draft.edges.find((item) => item.id === edgeId);
+      if (!edge) return;
+      edge.source = plan.source;
+      edge.target = plan.target;
+      edge.sourceHandle = plan.sourceHandle;
+      edge.targetHandle = plan.targetHandle;
+    }, undefined, undefined, document.id);
   },
   pinRelevanceEdge: (sourceNodeId, targetNodeId, label) => {
     const boardId = get().document?.id;

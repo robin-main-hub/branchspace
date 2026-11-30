@@ -13,6 +13,7 @@ import {
   type ImageModelOption,
 } from '../chat/FlushComposer';
 import { NodeShell, readKind } from './NodeShell';
+import { shouldWriteImageTerminal } from '../../lib/image-generation-state';
 
 const RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] as const;
 
@@ -127,6 +128,12 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       generationRef.current !== generation ||
       !mountedRef.current ||
       useBoardStore.getState().document?.id !== requestBoardId;
+    const canPatch = (): boolean => shouldWriteImageTerminal({
+      mounted: mountedRef.current,
+      documentId: useBoardStore.getState().document?.id,
+      requestBoardId,
+      generationCurrent: generationRef.current === generation,
+    });
     try {
       try {
         await updateNodeData(id, {
@@ -144,7 +151,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
         if (!stale()) setNotice(error instanceof Error ? error.message : 'Could not start generation');
         return;
       }
-      if (stale()) return;
+      if (!canPatch()) return;
       const revision = useBoardStore.getState().document?.revision ?? board.revision;
       let storageName = data.storageName;
       let failed = '';
@@ -159,17 +166,17 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
       } catch (error) {
         failed = error instanceof Error ? error.message : 'Image generation failed';
       }
-      if (stale()) return;
+      if (!canPatch()) return;
       if (api.isTauriRuntime()) {
         try {
           const reloaded = await api.boardLoad(requestBoardId);
-          if (stale() || reloaded.id !== requestBoardId) return;
+          if (!canPatch() || reloaded.id !== requestBoardId) return;
           useBoardStore.getState().adoptReloadedBoard(reloaded);
         } catch {
           // Keep the local document; the completion save below still applies.
         }
       }
-      if (stale()) return;
+      if (!canPatch()) return;
       const latest = readKind(
         useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
         'image',
@@ -195,7 +202,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
             useBoardStore.getState().document?.nodes.find((node) => node.id === id)?.data,
             'image',
           );
-          if (!stale()) {
+          if (canPatch()) {
             await updateNodeData(id, {
               ...(latestFailed ?? latest ?? data),
               alt: text,

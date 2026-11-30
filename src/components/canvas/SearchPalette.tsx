@@ -6,6 +6,7 @@ import type { BoardDocument, BoardNode } from '../../lib/bindings';
 import type { PageView } from '../../modules/vellote/types';
 import { useBoardStore } from '../../store/board-store';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
+import { searchKeyAction } from '../../lib/search-key';
 
 // Build-time Refero: query "canvas context menu zoom controls" adopted compact
 // bottom-right token-styled controls and contextual tool patterns (Mural contextual
@@ -172,7 +173,6 @@ export function SearchPalette() {
     if (results.length === 0) return;
     const next = (active + delta + results.length) % results.length;
     setActive(next);
-    jump(results[next]);
   };
 
   return (
@@ -192,19 +192,13 @@ export function SearchPalette() {
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (isImeConfirm(event)) return;
-          if (event.key === 'Escape') setSearchOpen(false);
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            step(1);
-          }
-          if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            step(-1);
-          }
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            step(event.shiftKey ? -1 : 1);
-          }
+          const action = searchKeyAction(event);
+          if (!action) return;
+          event.preventDefault();
+          if (action === 'close') setSearchOpen(false);
+          else if (action === 'next') step(1);
+          else if (action === 'prev') step(-1);
+          else jump(results[active]);
         }}
       >
         <label className="flex items-center gap-2 px-3 py-3" style={{ borderBottom: '1px solid var(--bs-border)' }}>
