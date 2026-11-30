@@ -192,8 +192,8 @@ export function TopBar() {
       <div className="pointer-events-auto flex items-center gap-1">
         {syncMode !== 'off' ? <SyncPill state={syncState} /> : null}
         <div
-          className="flex h-6 items-center rounded-full p-0.5"
-          style={{ background: 'var(--bs-well)' }}
+          className="flex h-7 items-center rounded-full p-0.5"
+          style={{ background: 'var(--bs-well)', border: '1px solid var(--bs-border)' }}
           role="group"
           aria-label="View mode"
         >
@@ -202,10 +202,10 @@ export function TopBar() {
               key={mode}
               type="button"
               aria-pressed={viewMode === mode}
-              className="rounded-full px-2 text-xs capitalize transition-colors"
+              className={`h-6 rounded-full px-3 text-xs capitalize transition-colors ${viewMode === mode ? 'font-medium text-[var(--bs-ink)]' : 'text-[var(--bs-muted)] hover:text-[var(--bs-ink)]'}`}
               style={{
                 background: viewMode === mode ? 'var(--bs-card)' : 'transparent',
-                color: viewMode === mode ? 'var(--bs-ink)' : 'var(--bs-muted)',
+                boxShadow: viewMode === mode ? '0 1px 2px rgba(0, 0, 0, 0.08)' : undefined,
               }}
               onClick={() => void setViewMode(mode)}
             >
@@ -214,10 +214,10 @@ export function TopBar() {
           ))}
         </div>
 
-        <button type="button" aria-label="Undo" title={`Undo (${modifier}+Z)`} disabled={undoStack.length === 0} className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/10" style={{ color: 'var(--bs-secondary)' }} onClick={() => void undo()}>
+        <button type="button" aria-label="Undo" title={`Undo (${modifier}+Z)`} disabled={undoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void undo()}>
           <Undo2 {...icon} />
         </button>
-        <button type="button" aria-label="Redo" title={`Redo (Shift+${modifier}+Z)`} disabled={redoStack.length === 0} className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/10" style={{ color: 'var(--bs-secondary)' }} onClick={() => void redo()}>
+        <button type="button" aria-label="Redo" title={`Redo (Shift+${modifier}+Z)`} disabled={redoStack.length === 0} className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg" style={{ color: 'var(--bs-secondary)' }} onClick={() => void redo()}>
           <Redo2 {...icon} />
         </button>
         <button
@@ -225,7 +225,7 @@ export function TopBar() {
           aria-label="Replay history"
           aria-pressed={replayOpen}
           title="Replay history"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+          className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: replayOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
           onClick={() => setReplayOpen(!replayOpen)}
         >
@@ -237,7 +237,7 @@ export function TopBar() {
           aria-pressed={shareOpen}
           title="Share"
           disabled={!document}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/10"
+          className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: shareOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
           onClick={() => setShareOpen(!shareOpen)}
         >
@@ -248,7 +248,7 @@ export function TopBar() {
           aria-label="Settings"
           aria-pressed={settingsOpen}
           title="Settings"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+          className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: settingsOpen ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}
           onClick={() => setSettingsOpen(!settingsOpen)}
         >
@@ -260,7 +260,7 @@ export function TopBar() {
           aria-pressed={noteOpen}
           title={noteOpen ? 'Close note editor' : 'Create a note first'}
           disabled={!noteExists}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors hover:bg-black/5 disabled:opacity-35 dark:hover:bg-white/10"
+          className="bs-btn-subtle inline-flex h-7 w-7 items-center justify-center rounded-lg"
           style={{ color: noteOpen ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
           onClick={() => { if (noteOpen) window.dispatchEvent(new Event('branchspace:close-document')); else setActiveNoteId(activeNoteTarget(document)); }}
         >

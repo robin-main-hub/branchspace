@@ -1,3 +1,26 @@
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+[role="menuitem"]:not(:disabled) {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease, transform 80ms ease, opacity 120ms ease;
+}
+
+button:active:not(:disabled):not(.react-flow__handle):not(.react-flow__resize-control):not(.bs-no-press),
+[role="menuitem"]:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+[role="menuitem"]:focus-visible {
+  outline: 2px solid var(--bs-accent);
+  outline-offset: 2px;
+}
+
 .bs-canvas {
   min-height: 100vh;
   background-color: var(--bs-canvas);
@@ -18,8 +41,8 @@
 }
 
 .bs-btn-subtle:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--bs-ink) 7%, transparent);
-  border-color: var(--bs-border);
+  background-color: color-mix(in srgb, var(--bs-ink) 9%, transparent);
+  border-color: color-mix(in srgb, var(--bs-ink) 14%, transparent);
 }
 
 .bs-btn-primary {
@@ -30,6 +53,35 @@
 .bs-btn-primary:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--bs-accent) 14%, var(--bs-well));
   border-color: color-mix(in srgb, var(--bs-accent) 45%, var(--bs-border));
+}
+
+.bs-btn-cta {
+  cursor: pointer;
+  background-color: var(--bs-cta);
+  color: var(--bs-cta-text);
+  border: 1px solid transparent;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 80ms ease, opacity 120ms ease;
+}
+
+.bs-btn-cta:hover:not(:disabled) {
+  opacity: 0.9;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
+}
+
+.bs-btn-cta:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.bs-btn-cta:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+  transform: none;
+}
+
+.bs-btn-cta:focus-visible {
+  outline: 2px solid var(--bs-accent);
+  outline-offset: 2px;
 }
 
 .bs-btn-subtle:active:not(:disabled),
@@ -684,6 +736,31 @@
 .bs-relevance-reason[data-visible='true'], .bs-relevance-reason:focus-within { opacity: 1; pointer-events: all; }
 .bs-relevance-reason span { max-width: 200px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bs-relevance-reason button { color: var(--bs-ink); cursor: pointer; }
+.bs-linear-item {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+.bs-linear-item:hover {
+  background: color-mix(in srgb, var(--bs-ink) 5%, transparent);
+  border-color: color-mix(in srgb, var(--bs-border) 80%, transparent);
+}
+.bs-linear-item[data-selected="true"] {
+  position: relative;
+  background: var(--bs-card);
+  border-color: var(--bs-border);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+.bs-linear-item[data-selected="true"]::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--bs-accent-hex);
+}
 .bs-page-place { opacity: 0; }
 .bs-page-row:hover .bs-page-place, .bs-page-row:focus-within .bs-page-place { opacity: 1; }
 @media (hover: none) { .bs-page-place { opacity: 1; } }
