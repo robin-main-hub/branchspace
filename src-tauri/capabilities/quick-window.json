@@ -1,0 +1,29 @@
+{
+  "identifier": "quick-window",
+  "description": "Minimal always-on-top quick window",
+  "windows": ["quick-window"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-hide",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-size",
+    "allow-board-list",
+    "allow-board-load",
+    "allow-board-create",
+    "allow-board-save",
+    "allow-config-get",
+    "allow-models-list",
+    "allow-approvals-list-pending",
+    "allow-approvals-resolve",
+    "allow-turns-list-active",
+    "allow-chat-stream",
+    "allow-chat-cancel",
+    "allow-quick-window-show",
+    "allow-quick-window-hide",
+    "allow-quick-window-toggle",
+    "allow-quick-window-set-mode",
+    "allow-quick-save-note",
+    "allow-quick-open-board"
+  ]
+}

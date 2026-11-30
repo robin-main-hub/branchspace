@@ -1,0 +1,1224 @@
+import { create } from 'zustand';
+import { uniqueBoardName } from '../lib/board-names';
+import { collectAncestorEdgeIds } from '../lib/context-plan';
+import { computeElkLayout } from '../lib/layout';
+import {
+  ApiError,
+  api,
+  type BoardChanged,
+  type BoardSummary,
+  type PendingApproval,
+} from '../lib/api';
+import type {
+  ApprovalDecision,
+  BoardDocument,
+  BoardEdge,
+  BoardNode,
+  ChatMessage,
+  ChatNodeData,
+  NodeData,
+  NodePosition,
+  NodeType,
+  ViewMode,
+} from '../lib/bindings';
+import { useSettingsStore, type UiSound } from './settings-store';
+
+export const SETTINGS_TABS = [
+  'personas',
+  'skills',
+  'subscription',
+  'apiProviders',
+  'ollama',
+  'custom',
+  'connectors',
+  'models',
+  'shortcuts',
+  'system',
+  'syncShare',
+] as const;
+
+export type SettingsTab = (typeof SETTINGS_TABS)[number];
+
+export type CanvasContextMenu = {
+  x: number;
+  y: number;
+  nodeId?: string;
+};
+
+export type ToastTone = 'info' | 'warning' | 'error';
+
+type LiveViewport = { x: number; y: number; zoom: number };
+type CanvasBounds = { width: number; height: number };
+
+export type Toast = {
+  id: string;
+  message: string;
+  tone: ToastTone;
+};
+
+type UndoFrame = {
+  expectedRevision: number;
+  snapshot: BoardDocument;
+};
+
+const UNDO_LIMIT = 100;
+const BRANCH_WIDTH = 600;
+const BRANCH_GAP = 64;
+
+const NODE_SIZE: Record<NodeType, { width: number; height: number }> = {
+  chat: { width: 520, height: 500 },
+  image: { width: 360, height: 320 },
+  document: { width: 280, height: 320 },
+  note: { width: 320, height: 420 },
+  webpage: { width: 360, height: 260 },
+  mediaPost: { width: 360, height: 280 },
+  sketch: { width: 440, height: 320 },
+  group: { width: 480, height: 360 },
+  deck: { width: 280, height: 340 },
+};
+
+type BoardState = {
+  boards: BoardSummary[];
+  folders: string[];
+  document: BoardDocument | null;
+  liveViewport: LiveViewport | null;
+  canvasBounds: CanvasBounds | null;
+  setLiveViewport: (viewport: LiveViewport, bounds?: CanvasBounds) => void;
+  undoStack: UndoFrame[];
+  redoStack: UndoFrame[];
+  streamingNodeIds: string[];
+  animatedEdgeIds: string[];
+  selectedNodeIds: string[];
+  viewMode: ViewMode;
+  activeNoteId: string | null;
+  pendingApprovals: PendingApproval[];
+  activeApprovalIndex: number;
+  focusNodeId: string | null;
+  focusNodeRequestId: number;
+  searchOpen: boolean;
+  settingsOpen: boolean;
+  activeSettingsTab: SettingsTab;
+  replayOpen: boolean;
+  shareOpen: boolean;
+  remixOpen: boolean;
+  contextMenu: CanvasContextMenu | null;
+  toasts: Toast[];
+  pushToast: (message: string, tone?: ToastTone) => void;
+  dismissToast: (id: string) => void;
+  sidebarOpen: boolean;
+  loadInitial: () => Promise<void>;
+  createBoard: (name?: string, folder?: string) => Promise<string | null>;
+  selectBoard: (boardId: string) => Promise<void>;
+  renameBoard: (boardId: string, name: string) => Promise<void>;
+  duplicateBoard: (boardId: string) => Promise<string | null>;
+  moveBoard: (boardId: string, folder: string | null) => Promise<void>;
+  deleteBoard: (boardId: string) => Promise<void>;
+  createFolder: (name: string) => Promise<void>;
+  renameFolder: (name: string, nextName: string) => Promise<void>;
+  deleteFolder: (name: string) => Promise<void>;
+  addNode: (type: NodeType, at?: NodePosition) => Promise<string | null>;
+  updateNodeData: (nodeId: string, data: NodeData) => Promise<void>;
+  updateNoteMarkdownSafe: (boardId: string, nodeId: string, expectedMarkdown: string, nextMarkdown: string) => Promise<{ status: 'saved' } | { status: 'conflict'; remoteMarkdown: string }>;
+  updateNodePosition: (nodeId: string, position: NodePosition) => Promise<void>;
+  resizeNode: (nodeId: string, width: number, height: number, data?: NodeData) => Promise<void>;
+  setNodeColor: (nodeId: string, color: string | null) => Promise<void>;
+  deleteNodes: (nodeIds: string[]) => Promise<void>;
+  duplicateSelected: () => Promise<void>;
+  connectNodes: (source: string, target: string, sourceHandle?: string, targetHandle?: string) => Promise<void>;
+  deleteEdges: (edgeIds: string[]) => Promise<void>;
+  createBranch: (sourceNodeId: string, branchFromMessageId?: string) => Promise<string | null>;
+  createBranchFromSelection: (sourceNodeId: string, passage: string) => Promise<string | null>;
+  alignTop: () => Promise<void>;
+  distributeHorizontal: () => Promise<void>;
+  distributeVertical: () => Promise<void>;
+  groupSelected: () => Promise<void>;
+  stackSelected: () => Promise<void>;
+  ungroupNode: (nodeId: string) => Promise<void>;
+  unstackDeck: (nodeId: string) => Promise<void>;
+  toggleDeckExpanded: (nodeId: string) => Promise<void>;
+  tidyUpLayout: () => Promise<void>;
+  pushPendingApproval: (approval: PendingApproval) => void;
+  setPendingApprovals: (approvals: PendingApproval[]) => void;
+  resolveApproval: (decision: ApprovalDecision) => Promise<void>;
+  adoptReloadedBoard: (document: BoardDocument) => void;
+  syncFromBackendChanged: (change: BoardChanged) => Promise<void>;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  setSelectedNodeIds: (nodeIds: string[]) => void;
+  setViewMode: (mode: ViewMode) => Promise<void>;
+  setActiveNoteId: (nodeId: string | null) => void;
+  setSearchOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, tab?: SettingsTab) => void;
+  setActiveSettingsTab: (tab: SettingsTab) => void;
+  setReplayOpen: (open: boolean) => void;
+  setShareOpen: (open: boolean) => void;
+  setRemixOpen: (open: boolean) => void;
+  setSidebarOpen: (open: boolean) => void;
+  openContextMenu: (menu: CanvasContextMenu) => void;
+  closeContextMenu: () => void;
+  focusNode: (nodeId: string) => void;
+  setNodeStreaming: (nodeId: string, streaming: boolean) => void;
+};
+
+const initialData = {
+  boards: [] as BoardSummary[],
+  folders: [] as string[],
+  document: null as BoardDocument | null,
+  liveViewport: null as LiveViewport | null,
+  canvasBounds: null as CanvasBounds | null,
+  undoStack: [] as UndoFrame[],
+  redoStack: [] as UndoFrame[],
+  streamingNodeIds: [] as string[],
+  animatedEdgeIds: [] as string[],
+  selectedNodeIds: [] as string[],
+  viewMode: 'canvas' as ViewMode,
+  activeNoteId: null as string | null,
+  pendingApprovals: [] as PendingApproval[],
+  activeApprovalIndex: 0,
+  focusNodeId: null as string | null,
+  focusNodeRequestId: 0,
+  searchOpen: false,
+  settingsOpen: false,
+  activeSettingsTab: 'system' as SettingsTab,
+  replayOpen: false,
+  shareOpen: false,
+  remixOpen: false,
+  contextMenu: null as CanvasContextMenu | null,
+  toasts: [],
+  sidebarOpen: true,
+};
+
+let boot: Promise<void> | null = null;
+let stopChanged: (() => void) | null = null;
+let stopRemoteUpdated: (() => void) | null = null;
+let shortcutsBound = false;
+let chain: Promise<void> = Promise.resolve();
+const removedBoardIds = new Set<string>();
+
+function missingBoard(error: unknown): boolean {
+  return error instanceof ApiError && (error.code === 'notFound' || error.code === 'invalidId');
+}
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = chain.then(task, task);
+  chain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`.slice(0, 64);
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function clampApprovalIndex(index: number, length: number): number {
+  if (length === 0) return 0;
+  return Math.min(index, length - 1);
+}
+
+function animatedFor(document: BoardDocument | null, streamingNodeIds: string[]): string[] {
+  if (!document) return [];
+  const ids = new Set<string>();
+  for (const nodeId of streamingNodeIds) {
+    for (const edgeId of collectAncestorEdgeIds(document.edges, nodeId)) ids.add(edgeId);
+  }
+  return [...ids];
+}
+
+function toSummary(document: BoardDocument): BoardSummary {
+  return {
+    id: document.id,
+    name: document.name,
+    ...(document.folder ? { folder: document.folder } : {}),
+    createdAt: document.createdAt,
+    updatedAt: document.updatedAt,
+  };
+}
+
+function signature(document: BoardDocument): string {
+  return JSON.stringify({
+    name: document.name,
+    folder: document.folder ?? null,
+    viewMode: document.viewMode,
+    nodes: document.nodes,
+    edges: document.edges,
+  });
+}
+
+function viewportCenter(document: BoardDocument, width: number, height: number): NodePosition {
+  const state = useBoardStore.getState();
+  const viewport = (state.document?.id === document.id ? state.liveViewport : null) ?? document.lastViewport;
+  const zoom = viewport.zoom || 1;
+  const viewWidth = state.canvasBounds?.width ?? (typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const viewHeight = state.canvasBounds?.height ?? (typeof window !== 'undefined' ? window.innerHeight : 800);
+  return {
+    x: (viewWidth / 2 - viewport.x) / zoom - width / 2,
+    y: (viewHeight / 2 - viewport.y) / zoom - height / 2,
+  };
+}
+
+function defaultData(type: NodeType): NodeData {
+  switch (type) {
+    case 'chat':
+      return { kind: 'chat', chatMode: 'agent', contextMode: 'smart', messages: [], isStreaming: false };
+    case 'image':
+      return { kind: 'image' };
+    case 'document':
+      return { kind: 'document', meta: { displayName: 'Untitled document' } };
+    case 'note':
+      return { kind: 'note', markdown: '', size: 'portrait', version: 1 };
+    case 'webpage':
+      return { kind: 'webpage', url: '' };
+    case 'mediaPost':
+      return { kind: 'mediaPost', platform: 'youtube', url: '' };
+    case 'sketch':
+      return { kind: 'sketch', strokes: [] };
+    case 'group':
+      return { kind: 'group', title: 'Untitled group' };
+    case 'deck':
+      return { kind: 'deck', title: 'Deck', memberOrder: [], expanded: false };
+    default: {
+      const exhaustive: never = type;
+      return exhaustive;
+    }
+  }
+}
+
+function makeNode(type: NodeType, position: NodePosition, size = NODE_SIZE[type]): BoardNode {
+  return {
+    id: newId('n'),
+    type,
+    position,
+    width: size.width,
+    height: size.height,
+    data: defaultData(type),
+  };
+}
+
+function message(role: ChatMessage['role'], text: string): ChatMessage {
+  return {
+    id: newId('m'),
+    role,
+    parts: [{ kind: 'text', text }],
+    createdAt: Date.now(),
+    isStreaming: false,
+  };
+}
+
+function chatSettings(data: ChatNodeData): Pick<ChatNodeData, 'chatMode' | 'contextMode' | 'providerId' | 'modelId' | 'reasoningEffort'> {
+  return {
+    chatMode: data.chatMode,
+    contextMode: data.contextMode,
+    ...(data.providerId ? { providerId: data.providerId } : {}),
+    ...(data.modelId ? { modelId: data.modelId } : {}),
+    ...(data.reasoningEffort ? { reasoningEffort: data.reasoningEffort } : {}),
+  };
+}
+
+function sliceTranscript(messages: ChatMessage[], branchFromMessageId: string | undefined): ChatMessage[] {
+  if (!branchFromMessageId) return clone(messages);
+  const index = messages.findIndex((item) => item.id === branchFromMessageId);
+  return clone(index >= 0 ? messages.slice(0, index + 1) : messages);
+}
+
+function detachChildren(document: BoardDocument, parentId: string): void {
+  const parent = document.nodes.find((node) => node.id === parentId);
+  if (!parent) return;
+  for (const node of document.nodes) {
+    if (node.parentId !== parentId) continue;
+    node.position = { x: parent.position.x + node.position.x, y: parent.position.y + node.position.y };
+    delete node.parentId;
+  }
+}
+
+function selectedNodes(document: BoardDocument, selected: string[]): BoardNode[] {
+  const ids = new Set(selected);
+  return document.nodes.filter((node) => ids.has(node.id));
+}
+
+function play(kind: UiSound): void {
+  useSettingsStore.getState().playUiSound(kind);
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+  return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+}
+
+function onShortcut(event: KeyboardEvent): void {
+  const meta = event.metaKey || event.ctrlKey;
+  if (!meta) return;
+  if (event.code === 'KeyK') {
+    event.preventDefault();
+    useBoardStore.getState().setSearchOpen(!useBoardStore.getState().searchOpen);
+    return;
+  }
+  if (event.code === 'KeyZ' && !isTypingTarget(event.target)) {
+    event.preventDefault();
+    if (event.shiftKey) void useBoardStore.getState().redo();
+    else void useBoardStore.getState().undo();
+  }
+}
+
+function bindShortcuts(): void {
+  if (shortcutsBound || typeof window === 'undefined') return;
+  shortcutsBound = true;
+  window.addEventListener('keydown', onShortcut);
+}
+
+function nextToastId(): string {
+  return `t-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function publish(
+  recipe: (draft: BoardDocument) => void,
+  sound?: UiSound,
+  after?: (saved: BoardDocument) => Partial<BoardState>,
+  expectedBoardId?: string,
+): Promise<BoardDocument | null> {
+  return enqueue(async () => {
+    const current = useBoardStore.getState().document;
+    if (!current) return null;
+    if (expectedBoardId && current.id !== expectedBoardId) return null;
+    let snapshot = clone(current);
+    const draft = clone(current);
+    recipe(draft);
+    if (signature(draft) === signature(snapshot)) return current;
+    let saved: BoardDocument;
+    try {
+      saved = await api.boardSave(draft, current.revision);
+    } catch (saveError) {
+      if (!(saveError instanceof ApiError) || saveError.code !== 'revisionConflict' || useBoardStore.getState().document?.id !== current.id) throw saveError;
+      useBoardStore.setState({ undoStack: [], redoStack: [] });
+      useBoardStore.getState().pushToast('The board changed elsewhere. Your change is being applied to the latest version.', 'warning');
+      try {
+        const latest = await api.boardLoad(current.id);
+        snapshot = clone(latest);
+        const rebase = clone(latest);
+        recipe(rebase);
+        if (signature(rebase) === signature(latest)) {
+          useBoardStore.getState().adoptReloadedBoard(latest);
+          return latest;
+        }
+        saved = await api.boardSave(rebase, latest.revision);
+      } catch {
+        useBoardStore.getState().pushToast('Your change could not be saved because another update conflicts with it. Reload the board and retry.', 'error');
+        throw new Error('Board save conflict');
+      }
+    }
+    const state = useBoardStore.getState();
+    if (state.document?.id !== saved.id) {
+      useBoardStore.setState({ boards: state.boards.map((board) => board.id === saved.id ? toSummary(saved) : board) });
+      return saved;
+    }
+    const undoStack = [...state.undoStack, { expectedRevision: saved.revision, snapshot }];
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+    useBoardStore.setState({
+      document: saved,
+      boards: state.boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)),
+      undoStack,
+      redoStack: [],
+      viewMode: saved.viewMode,
+      animatedEdgeIds: animatedFor(saved, state.streamingNodeIds),
+      ...after?.(saved),
+    });
+    if (sound) play(sound);
+    return saved;
+  });
+}
+
+async function restore(from: 'undoStack' | 'redoStack', to: 'undoStack' | 'redoStack'): Promise<void> {
+  await enqueue(async () => {
+    const state = useBoardStore.getState();
+    const document = state.document;
+    const stack = state[from];
+    const frame = stack[stack.length - 1];
+    if (!document || !frame) return;
+    if (document.revision !== frame.expectedRevision) {
+      const fresh = await api.boardLoad(document.id);
+      const streaming = state.streamingNodeIds.length > 0;
+      useBoardStore.setState({
+        document: fresh,
+        ...(streaming ? {} : { undoStack: [], redoStack: [] }),
+        viewMode: fresh.viewMode,
+        animatedEdgeIds: animatedFor(fresh, state.streamingNodeIds),
+        boards: state.boards.map((board) => (board.id === fresh.id ? toSummary(fresh) : board)),
+      });
+      return;
+    }
+    const restored = clone(frame.snapshot);
+    restored.revision = document.revision;
+    const saved = await api.boardSave(restored, document.revision);
+    const remaining = stack.slice(0, -1);
+    if (remaining.length > 0) {
+      const last = remaining[remaining.length - 1];
+      if (last) remaining[remaining.length - 1] = { ...last, expectedRevision: saved.revision };
+    }
+    const opposite = [...state[to]];
+    if (opposite.length > 0) {
+      const last = opposite[opposite.length - 1];
+      if (last) opposite[opposite.length - 1] = { ...last, expectedRevision: saved.revision };
+    }
+    opposite.push({ expectedRevision: saved.revision, snapshot: clone(document) });
+    useBoardStore.setState({
+      document: saved,
+      [from]: remaining,
+      [to]: opposite,
+      boards: state.boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)),
+      viewMode: saved.viewMode,
+      animatedEdgeIds: animatedFor(saved, state.streamingNodeIds),
+    });
+  });
+}
+
+function seedDocument(blank: BoardDocument): BoardDocument {
+  const center = viewportCenter(blank, 0, 0);
+  const note = makeNode('note', { x: center.x - 760, y: center.y - 330 });
+  note.data = {
+    kind: 'note',
+    markdown:
+      '## Research Brief\n\n- Compare studio workflows across canvas-first tools.\n- Capture visual hierarchy, motion, and interaction density.\n- Identify the systems that make AI results feel editable.\n- Keep references adjacent to the working conversation.',
+    size: 'portrait',
+    version: 1,
+  };
+  const document = makeNode('document', { x: center.x - 760, y: center.y + 230 });
+  document.data = {
+    kind: 'document',
+    meta: { displayName: 'Channel_Guide.pdf', extension: 'pdf', mime: 'application/pdf' },
+    text: 'A concise channel guide covering tone, typography, spacing, and the studio’s preferred presentation rhythm.',
+  };
+  const chat = makeNode('chat', { x: center.x - 270, y: center.y - 250 }, { width: 540, height: 500 });
+  chat.data = {
+    kind: 'chat',
+    chatMode: 'agent',
+    contextMode: 'smart',
+    isStreaming: false,
+    title: 'Competitor & Studio Research',
+    messages: [
+      message('user', 'Compare the reference studios and summarize what makes their research canvas feel polished.'),
+      message(
+        'assistant',
+        '1. **Clarity first** — source cards stay readable while active work dominates the canvas.\n2. **Calm connections** — generous spacing keeps relationships easy to follow.\n3. **Editable outcomes** — research, documents, and conversation feed one shared workspace.',
+      ),
+    ],
+  };
+  const webpage = makeNode('webpage', { x: center.x + 400, y: center.y - 170 });
+  webpage.data = {
+    kind: 'webpage',
+    url: 'https://example.com/design-reference',
+  };
+  if (webpage.data.kind === 'webpage') webpage.data.title = 'Design Reference';
+  if (webpage.data.kind === 'webpage') webpage.data.markdown = 'Minimalist spatial canvas patterns: quiet paper surface, generous edge clearance, and focused side-by-side editing.';
+  return {
+    ...blank,
+    nodes: [note, document, chat, webpage],
+    edges: [
+      { id: newId('e'), source: note.id, target: chat.id },
+      { id: newId('e'), source: document.id, target: chat.id },
+      { id: newId('e'), source: chat.id, target: webpage.id },
+    ],
+  };
+}
+
+async function settleMissingBoard(boardId: string): Promise<void> {
+  const boards = (await api.boardList()).filter((board) => board.id !== boardId);
+  const folders = await api.folderList();
+  const document = useBoardStore.getState().document;
+  if (!document || document.id !== boardId) {
+    useBoardStore.setState({ boards, folders });
+    return;
+  }
+  const next = boards[0];
+  if (!next) {
+    useBoardStore.setState({
+      boards,
+      folders,
+      document: null,
+      undoStack: [],
+      redoStack: [],
+      animatedEdgeIds: [],
+      selectedNodeIds: [],
+    });
+    return;
+  }
+  useBoardStore.setState({ boards, folders });
+  await openDocument(next.id);
+}
+
+async function openDocument(boardId: string): Promise<void> {
+  const document = await api.boardLoad(boardId);
+  const state = useBoardStore.getState();
+  useBoardStore.setState({
+    document,
+    liveViewport: null,
+    canvasBounds: null,
+    viewMode: document.viewMode,
+    undoStack: [],
+    redoStack: [],
+    selectedNodeIds: [],
+    streamingNodeIds: [],
+    animatedEdgeIds: [],
+    activeNoteId: null,
+    focusNodeId: null,
+    boards: state.boards.some((board) => board.id === document.id)
+      ? state.boards.map((board) => (board.id === document.id ? toSummary(document) : board))
+      : [toSummary(document), ...state.boards],
+  });
+}
+
+async function bootOnce(): Promise<void> {
+  bindShortcuts();
+  stopChanged?.();
+  stopChanged = await api.listenBoardChanged((change) => {
+    void useBoardStore.getState().syncFromBackendChanged(change);
+  });
+  stopRemoteUpdated?.();
+  stopRemoteUpdated = await api.onSyncRemoteUpdated((payload) => {
+    if (payload.action === 'removed_remotely') {
+      const board = useBoardStore.getState().boards.find((item) => item.id === payload.boardId);
+      useBoardStore.getState().pushToast(
+        `${board?.name ?? 'This board'} was removed from remote sync. Your local board has been kept.`,
+        'warning',
+      );
+      void Promise.all([api.boardList(), api.folderList()]).then(([boards, folders]) => {
+        useBoardStore.setState({ boards, folders });
+      });
+    }
+  });
+  let boards = await api.boardList();
+  let folders = await api.folderList();
+  if (boards.length === 0) {
+    if (!folders.some((folder) => folder.toLocaleLowerCase() === 'studio')) {
+      await api.folderCreate('Studio');
+    }
+    folders = await api.folderList();
+    const created = await api.boardCreate({ name: 'Research Canvas', folder: 'Studio' });
+    await api.boardSave(seedDocument(created), created.revision);
+    boards = await api.boardList();
+  }
+  const pending = await api.approvalsListPending();
+  useBoardStore.setState({
+    boards,
+    folders,
+    pendingApprovals: pending,
+    activeApprovalIndex: 0,
+  });
+  const first = boards[0];
+  if (first) await openDocument(first.id);
+}
+
+export function resetBoardSessionForTests(): void {
+  stopChanged?.();
+  stopChanged = null;
+  stopRemoteUpdated?.();
+  stopRemoteUpdated = null;
+  boot = null;
+  chain = Promise.resolve();
+  removedBoardIds.clear();
+  api.resetBrowserPreview();
+  useBoardStore.setState(initialData);
+}
+
+export const useBoardStore = create<BoardState>((set, get) => ({
+  ...initialData,
+  setLiveViewport: (viewport, bounds) => {
+    set({ liveViewport: { ...viewport }, ...(bounds ? { canvasBounds: { ...bounds } } : {}) });
+  },
+  loadInitial: () => {
+    boot ??= bootOnce();
+    return boot;
+  },
+  createBoard: async (name, folder) => {
+    const requested = name?.trim() ? name.trim() : 'Untitled board';
+    const resolved =
+      requested.normalize('NFC').toLocaleLowerCase() === 'untitled board'
+        ? uniqueBoardName('Untitled board', folder, get().boards)
+        : requested;
+    const created = await api.boardCreate({ name: resolved, ...(folder ? { folder } : {}) });
+    const boards = await api.boardList();
+    set({ boards });
+    await openDocument(created.id);
+    return created.id;
+  },
+  selectBoard: async (boardId) => {
+    if (get().document?.id === boardId) return;
+    await openDocument(boardId);
+  },
+  renameBoard: async (boardId, name) => {
+    const document = get().document;
+    if (document?.id === boardId) {
+      await publish((draft) => {
+        draft.name = name;
+      }, undefined, undefined, boardId);
+      return;
+    }
+    const loaded = await api.boardLoad(boardId);
+    const saved = await api.boardRename(boardId, name, loaded.revision);
+    set({ boards: get().boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)) });
+  },
+  duplicateBoard: async (boardId) => {
+    const copy = await api.boardDuplicate(boardId);
+    set({ boards: await api.boardList() });
+    await openDocument(copy.id);
+    return copy.id;
+  },
+  moveBoard: async (boardId, folder) => {
+    const trimmed = folder?.trim() ?? '';
+    const resolved = trimmed
+      ? (get().folders.find((item) => item.toLocaleLowerCase() === trimmed.toLocaleLowerCase()) ??
+        (await api.folderCreate(trimmed)))
+      : null;
+    if (resolved) set({ folders: await api.folderList() });
+    const document = get().document;
+    if (document?.id === boardId) {
+      await publish((draft) => {
+        if (resolved) draft.folder = resolved;
+        else delete draft.folder;
+      }, undefined, undefined, boardId);
+      return;
+    }
+    const loaded = await api.boardLoad(boardId);
+    const saved = await api.boardMove(boardId, resolved, loaded.revision);
+    set({ boards: get().boards.map((board) => (board.id === saved.id ? toSummary(saved) : board)) });
+  },
+  deleteBoard: async (boardId) => {
+    const previousDocument = get().document;
+    const previousBoards = get().boards;
+    const previousSession = {
+      viewMode: get().viewMode,
+      undoStack: get().undoStack,
+      redoStack: get().redoStack,
+      selectedNodeIds: get().selectedNodeIds,
+      streamingNodeIds: get().streamingNodeIds,
+      animatedEdgeIds: get().animatedEdgeIds,
+      activeNoteId: get().activeNoteId,
+      focusNodeId: get().focusNodeId,
+    };
+    let deleted = false;
+    try {
+      removedBoardIds.add(boardId);
+      const viewing = previousDocument?.id === boardId;
+      if (viewing) {
+        const fallback = previousBoards.find((board) => board.id !== boardId);
+        if (fallback) await openDocument(fallback.id);
+        else {
+          set({
+            document: null,
+            undoStack: [],
+            redoStack: [],
+            animatedEdgeIds: [],
+            selectedNodeIds: [],
+          });
+        }
+      }
+      await api.boardDelete(boardId);
+      deleted = true;
+      const boards = await api.boardList();
+      const folders = await api.folderList();
+      set({ boards, folders });
+      if (get().document?.id !== boardId) return;
+      await settleMissingBoard(boardId);
+    } catch (error) {
+      if (!deleted) {
+        removedBoardIds.delete(boardId);
+        set({ document: previousDocument, boards: previousBoards, ...previousSession });
+      }
+      throw error;
+    }
+  },
+  createFolder: async (name) => {
+    await api.folderCreate(name);
+    set({ folders: await api.folderList() });
+  },
+  renameFolder: async (name, nextName) => {
+    await api.folderRename(name, nextName);
+    const document = get().document;
+    set({
+      folders: await api.folderList(),
+      boards: await api.boardList(),
+      ...(document?.folder === name && document ? { document: { ...document, folder: nextName } } : {}),
+    });
+  },
+  deleteFolder: async (name) => {
+    await api.folderDelete(name);
+    const document = get().document;
+    const nextDocument = document?.folder === name ? { ...document, folder: undefined } : document;
+    if (nextDocument && document?.folder === name) delete nextDocument.folder;
+    set({
+      folders: await api.folderList(),
+      boards: await api.boardList(),
+      ...(nextDocument ? { document: nextDocument } : {}),
+    });
+  },
+  addNode: async (type, at) => {
+    const created = { id: '' };
+    await publish(
+      (draft) => {
+        const size = NODE_SIZE[type];
+        const base = at ?? viewportCenter(draft, size.width, size.height);
+        let position = base;
+        if (!at) {
+          const overlaps = (x: number, y: number) => draft.nodes.some((existing) => {
+            const width = existing.width ?? NODE_SIZE[existing.type].width;
+            const height = existing.height ?? NODE_SIZE[existing.type].height;
+            return x < existing.position.x + width + 40 &&
+              x + size.width > existing.position.x - 40 &&
+              y < existing.position.y + height + 40 &&
+              y + size.height > existing.position.y - 40;
+          });
+          let candidate = { ...base };
+          for (let step = 0; step < 32; step += 1) {
+            if (!overlaps(candidate.x, candidate.y)) break;
+            candidate = { x: base.x + (step + 1) * 56, y: base.y + (step + 1) * 56 };
+          }
+          position = candidate;
+        }
+        while (draft.nodes.some((existing) => existing.position.x === position.x && existing.position.y === position.y)) {
+          position = { x: position.x + 44, y: position.y + 44 };
+        }
+        const node = makeNode(type, position);
+        draft.nodes.push(node);
+        created.id = node.id;
+      },
+      'addNode',
+      () => ({ selectedNodeIds: created.id ? [created.id] : [] }),
+    );
+    return created.id || null;
+  },
+  updateNoteMarkdownSafe: (boardId, nodeId, expectedMarkdown, nextMarkdown) => enqueue(async () => {
+    const active = get().document;
+    let current = active?.id === boardId ? clone(active) : await api.boardLoad(boardId);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const draft = clone(current);
+      const note = draft.nodes.find((node) => node.id === nodeId);
+      if (!note || note.data.kind !== 'note') throw new Error('The note no longer exists.');
+      if (note.data.markdown !== expectedMarkdown) {
+        get().adoptReloadedBoard(current);
+        return { status: 'conflict', remoteMarkdown: note.data.markdown };
+      }
+      if (note.data.markdown === nextMarkdown) return { status: 'saved' };
+      note.data = { ...note.data, markdown: nextMarkdown, version: note.data.version + 1 };
+      try {
+        const saved = await api.boardSave(draft, current.revision);
+        if (get().document?.id === boardId) {
+          set((state) => ({ undoStack: [...state.undoStack, { expectedRevision: saved.revision, snapshot: current }].slice(-UNDO_LIMIT), redoStack: [] }));
+        }
+        get().adoptReloadedBoard(saved);
+        return { status: 'saved' };
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'revisionConflict') throw error;
+        current = await api.boardLoad(boardId);
+        get().adoptReloadedBoard(current);
+        const remote = current.nodes.find((node) => node.id === nodeId);
+        if (!remote || remote.data.kind !== 'note') throw new Error('The note no longer exists.');
+        if (remote.data.markdown !== expectedMarkdown) return { status: 'conflict', remoteMarkdown: remote.data.markdown };
+      }
+    }
+    throw new Error('Board save conflict');
+  }),
+  updateNodeData: async (nodeId, data) => {
+    const boardId = get().document?.id;
+    await publish((draft) => {
+      const node = draft.nodes.find((item) => item.id === nodeId);
+      if (!node) return;
+      node.data = data;
+      node.type = data.kind;
+    }, undefined, undefined, boardId);
+  },
+  updateNodePosition: async (nodeId, position) => {
+    await publish((draft) => {
+      const node = draft.nodes.find((item) => item.id === nodeId);
+      if (node) node.position = position;
+    });
+  },
+  resizeNode: async (nodeId, width, height, data) => {
+    await publish((draft) => {
+      const node = draft.nodes.find((item) => item.id === nodeId);
+      if (!node) return;
+      if (data) node.data = data;
+      node.width = width;
+      node.height = height;
+    });
+  },
+  setNodeColor: async (nodeId, color) => {
+    const boardId = get().document?.id;
+    if (!boardId) return;
+    await publish(
+      (draft) => {
+        const node = draft.nodes.find((item) => item.id === nodeId);
+        if (!node) return;
+        if (color) node.style = { ...node.style, tint: color };
+        else if (node.style?.width !== undefined || node.style?.height !== undefined) {
+          node.style = { ...node.style, tint: undefined };
+        } else delete node.style;
+      },
+      undefined,
+      undefined,
+      boardId,
+    );
+  },
+  deleteNodes: async (nodeIds) => {
+    const removing = new Set(nodeIds);
+    await publish((draft) => {
+      for (const nodeId of removing) {
+        const node = draft.nodes.find((item) => item.id === nodeId);
+        if (node && (node.type === 'group' || node.type === 'deck')) detachChildren(draft, nodeId);
+      }
+      draft.nodes = draft.nodes.filter((node) => !removing.has(node.id));
+      draft.edges = draft.edges.filter((edge) => !removing.has(edge.source) && !removing.has(edge.target));
+      for (const node of draft.nodes) {
+        if (node.data.kind === 'deck') {
+          node.data = { ...node.data, memberOrder: node.data.memberOrder.filter((id) => !removing.has(id)) };
+        }
+      }
+    }, 'deleteNode');
+    set({
+      selectedNodeIds: get().selectedNodeIds.filter((id) => !removing.has(id)),
+      streamingNodeIds: get().streamingNodeIds.filter((id) => !removing.has(id)),
+      activeNoteId: get().activeNoteId && removing.has(get().activeNoteId ?? '') ? null : get().activeNoteId,
+      animatedEdgeIds: animatedFor(get().document, get().streamingNodeIds),
+    });
+  },
+  duplicateSelected: async () => {
+    const selected = get().selectedNodeIds;
+    const copies: string[] = [];
+    await publish((draft) => {
+      const idMap = new Map<string, string>();
+      const created: BoardNode[] = [];
+      for (const node of draft.nodes) {
+        if (!selected.includes(node.id)) continue;
+        const copy = clone(node);
+        copy.id = newId('n');
+        copy.position = { x: node.position.x + 32, y: node.position.y + 32 };
+        idMap.set(node.id, copy.id);
+        created.push(copy);
+      }
+      for (const copy of created) {
+        if (copy.parentId) {
+          const mapped = idMap.get(copy.parentId);
+          if (mapped) copy.parentId = mapped;
+          else delete copy.parentId;
+        }
+        if (copy.data.kind === 'deck') {
+          copy.data = {
+            ...copy.data,
+            memberOrder: copy.data.memberOrder.map((id) => idMap.get(id) ?? id),
+          };
+        }
+      }
+      draft.nodes.push(...created);
+      for (const edge of [...draft.edges]) {
+        const source = idMap.get(edge.source);
+        const target = idMap.get(edge.target);
+        if (!source || !target) continue;
+        draft.edges.push({ ...edge, id: newId('e'), source, target });
+      }
+      copies.push(...created.map((node) => node.id));
+    });
+    if (copies.length > 0) set({ selectedNodeIds: copies });
+  },
+  connectNodes: async (source, target, sourceHandle, targetHandle) => {
+    await publish((draft) => {
+      if (source === target) return;
+      if (!draft.nodes.some((node) => node.id === source) || !draft.nodes.some((node) => node.id === target)) return;
+      const exists = draft.edges.some(
+        (edge) =>
+          edge.source === source &&
+          edge.target === target &&
+          edge.sourceHandle === sourceHandle &&
+          edge.targetHandle === targetHandle,
+      );
+      if (exists) return;
+      const edge: BoardEdge = {
+        id: newId('e'),
+        source,
+        target,
+        ...(sourceHandle ? { sourceHandle } : {}),
+        ...(targetHandle ? { targetHandle } : {}),
+      };
+      draft.edges.push(edge);
+    }, 'connect');
+  },
+  deleteEdges: async (edgeIds) => {
+    const removing = new Set(edgeIds);
+    await publish((draft) => {
+      draft.edges = draft.edges.filter((edge) => !removing.has(edge.id));
+    });
+  },
+  createBranch: async (sourceNodeId, branchFromMessageId) => {
+    const created = { id: '' };
+    await publish((draft) => {
+      const source = draft.nodes.find((node) => node.id === sourceNodeId);
+      if (!source) return;
+      const width = source.width ?? NODE_SIZE.chat.width;
+      const node = makeNode('chat', { x: source.position.x + width + BRANCH_GAP, y: source.position.y }, { width: BRANCH_WIDTH, height: NODE_SIZE.chat.height });
+      const settings = source.data.kind === 'chat' ? chatSettings(source.data) : { chatMode: 'agent' as const, contextMode: 'smart' as const };
+      const messages = source.data.kind === 'chat' ? sliceTranscript(source.data.messages, branchFromMessageId) : [];
+      node.data = {
+        kind: 'chat',
+        ...settings,
+        messages,
+        isStreaming: false,
+        ...(branchFromMessageId ? { branchFromMessageId } : {}),
+      };
+      draft.nodes.push(node);
+      draft.edges.push({ id: newId('e'), source: source.id, target: node.id });
+      created.id = node.id;
+    }, 'addNode');
+    if (created.id) set({ selectedNodeIds: [created.id] });
+    return created.id || null;
+  },
+  createBranchFromSelection: async (sourceNodeId, passage) => {
+    const created = { id: '' };
+    await publish((draft) => {
+      const source = draft.nodes.find((node) => node.id === sourceNodeId);
+      if (!source) return;
+      const width = source.width ?? NODE_SIZE.chat.width;
+      const node = makeNode('chat', { x: source.position.x + width + BRANCH_GAP, y: source.position.y }, { width: BRANCH_WIDTH, height: NODE_SIZE.chat.height });
+      const settings = source.data.kind === 'chat' ? chatSettings(source.data) : { chatMode: 'agent' as const, contextMode: 'smart' as const };
+      node.data = {
+        kind: 'chat',
+        ...settings,
+        messages: [message('user', passage)],
+        isStreaming: false,
+      };
+      draft.nodes.push(node);
+      draft.edges.push({ id: newId('e'), source: source.id, target: node.id });
+      created.id = node.id;
+    }, 'addNode');
+    if (created.id) set({ selectedNodeIds: [created.id] });
+    return created.id || null;
+  },
+  alignTop: async () => {
+    await publish((draft) => {
+      const nodes = selectedNodes(draft, get().selectedNodeIds);
+      if (nodes.length < 2) return;
+      const top = Math.min(...nodes.map((node) => node.position.y));
+      for (const node of nodes) node.position = { ...node.position, y: top };
+    });
+  },
+  distributeHorizontal: async () => {
+    await publish((draft) => {
+      const nodes = selectedNodes(draft, get().selectedNodeIds).sort((left, right) => left.position.x - right.position.x);
+      if (nodes.length < 3) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (!first || !last) return;
+      const step = (last.position.x - first.position.x) / (nodes.length - 1);
+      nodes.forEach((node, index) => {
+        node.position = { ...node.position, x: first.position.x + step * index };
+      });
+    });
+  },
+  distributeVertical: async () => {
+    await publish((draft) => {
+      const nodes = selectedNodes(draft, get().selectedNodeIds).sort((left, right) => left.position.y - right.position.y);
+      if (nodes.length < 3) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (!first || !last) return;
+      const step = (last.position.y - first.position.y) / (nodes.length - 1);
+      nodes.forEach((node, index) => {
+        node.position = { ...node.position, y: first.position.y + step * index };
+      });
+    });
+  },
+  groupSelected: async () => {
+    const created = { id: '' };
+    await publish((draft) => {
+      const members = selectedNodes(draft, get().selectedNodeIds).filter((node) => !node.parentId);
+      if (members.length < 2) return;
+      const minX = Math.min(...members.map((node) => node.position.x));
+      const minY = Math.min(...members.map((node) => node.position.y));
+      const maxX = Math.max(...members.map((node) => node.position.x + (node.width ?? 200)));
+      const maxY = Math.max(...members.map((node) => node.position.y + (node.height ?? 120)));
+      const pad = 28;
+      const group = makeNode('group', { x: minX - pad, y: minY - pad - 24 }, {
+        width: maxX - minX + pad * 2,
+        height: maxY - minY + pad * 2 + 24,
+      });
+      for (const member of members) {
+        member.parentId = group.id;
+        member.position = { x: member.position.x - group.position.x, y: member.position.y - group.position.y };
+      }
+      draft.nodes.push(group);
+      created.id = group.id;
+    });
+    if (created.id) set({ selectedNodeIds: [created.id] });
+  },
+  stackSelected: async () => {
+    const created = { id: '' };
+    await publish((draft) => {
+      const members = selectedNodes(draft, get().selectedNodeIds).filter((node) => node.type !== 'deck' && node.type !== 'group');
+      if (members.length < 2) return;
+      const x = Math.min(...members.map((node) => node.position.x));
+      const y = Math.min(...members.map((node) => node.position.y));
+      const deck = makeNode('deck', { x, y });
+      if (deck.data.kind === 'deck') {
+        deck.data = { ...deck.data, memberOrder: members.map((node) => node.id), expanded: false };
+      }
+      members.forEach((member, index) => {
+        member.parentId = deck.id;
+        member.position = { x: 12 + index * 8, y: 12 + index * 6 };
+      });
+      draft.nodes.push(deck);
+      created.id = deck.id;
+    }, 'addNode');
+    if (created.id) set({ selectedNodeIds: [created.id] });
+  },
+  ungroupNode: async (nodeId) => {
+    await publish((draft) => {
+      const group = draft.nodes.find((node) => node.id === nodeId && node.type === 'group');
+      if (!group) return;
+      detachChildren(draft, nodeId);
+      draft.nodes = draft.nodes.filter((node) => node.id !== nodeId);
+      draft.edges = draft.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId);
+    });
+  },
+  unstackDeck: async (nodeId) => {
+    await publish((draft) => {
+      const deck = draft.nodes.find((node) => node.id === nodeId && node.type === 'deck');
+      if (!deck) return;
+      detachChildren(draft, nodeId);
+      draft.nodes = draft.nodes.filter((node) => node.id !== nodeId);
+      draft.edges = draft.edges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId);
+    });
+  },
+  toggleDeckExpanded: async (nodeId) => {
+    await publish((draft) => {
+      const node = draft.nodes.find((item) => item.id === nodeId);
+      if (!node || node.data.kind !== 'deck') return;
+      node.data = { ...node.data, expanded: !node.data.expanded };
+    });
+  },
+  tidyUpLayout: async () => {
+    const document = get().document;
+    if (!document) return;
+    const positions = await computeElkLayout(
+      document.nodes.map((node) => ({
+        id: node.id,
+        width: node.width ?? NODE_SIZE[node.type].width,
+        height: node.height ?? NODE_SIZE[node.type].height,
+        ...(node.parentId ? { parentId: node.parentId } : {}),
+      })),
+      document.edges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target })),
+      'RIGHT',
+    );
+    await publish((draft) => {
+      for (const node of draft.nodes) {
+        const position = positions.get(node.id);
+        if (position) node.position = { x: position.x, y: position.y };
+      }
+    });
+  },
+  pushPendingApproval: (approval) => {
+    api.stageApproval(approval);
+    const current = get().pendingApprovals;
+    const existing = current.findIndex((item) => item.approvalId === approval.approvalId);
+    const pendingApprovals =
+      existing >= 0 ? current.map((item, index) => (index === existing ? approval : item)) : [...current, approval];
+    const activeApprovalIndex =
+      existing >= 0 ? clampApprovalIndex(get().activeApprovalIndex, pendingApprovals.length) : pendingApprovals.length - 1;
+    set({
+      pendingApprovals,
+      activeApprovalIndex,
+      ...(approval.nodeId ? { focusNodeId: approval.nodeId, focusNodeRequestId: get().focusNodeRequestId + 1 } : {}),
+    });
+  },
+  setPendingApprovals: (pendingApprovals) => {
+    set({
+      pendingApprovals,
+      activeApprovalIndex: clampApprovalIndex(get().activeApprovalIndex, pendingApprovals.length),
+    });
+  },
+  resolveApproval: async (decision) => {
+    const { pendingApprovals, activeApprovalIndex } = get();
+    const approval = pendingApprovals[activeApprovalIndex];
+    if (!approval) return;
+    await api.approvalsResolve(approval.approvalId, decision, approval.inputSha256);
+    const next = pendingApprovals.filter((item) => item.approvalId !== approval.approvalId);
+    set({
+      pendingApprovals: next,
+      activeApprovalIndex: clampApprovalIndex(activeApprovalIndex, next.length),
+    });
+  },
+  adoptReloadedBoard: (document) => {
+    const state = get();
+    set({
+      ...(!state.document || state.document.id === document.id ? {
+        document,
+        viewMode: document.viewMode,
+        animatedEdgeIds: animatedFor(document, state.streamingNodeIds),
+      } : {}),
+      boards: state.boards.some((board) => board.id === document.id)
+        ? state.boards.map((board) => (board.id === document.id ? toSummary(document) : board))
+        : [toSummary(document), ...state.boards],
+    });
+  },
+  syncFromBackendChanged: async (change) => {
+    if (removedBoardIds.has(change.boardId)) {
+      await settleMissingBoard(change.boardId);
+      return;
+    }
+    const document = get().document;
+    if (!document || document.id !== change.boardId) {
+      set({ boards: await api.boardList(), folders: await api.folderList() });
+      return;
+    }
+    if (document.revision === change.revision) return;
+    try {
+      const fresh = await api.boardLoad(change.boardId);
+      if (get().document?.id !== change.boardId) return;
+      if (get().document?.revision === fresh.revision) return;
+      const streaming = get().streamingNodeIds.length > 0;
+      set({
+        document: fresh,
+        viewMode: fresh.viewMode,
+        ...(streaming ? {} : { undoStack: [], redoStack: [] }),
+        animatedEdgeIds: animatedFor(fresh, get().streamingNodeIds),
+        boards: get().boards.map((board) => (board.id === fresh.id ? toSummary(fresh) : board)),
+      });
+    } catch (error) {
+      if (!missingBoard(error)) throw error;
+      removedBoardIds.add(change.boardId);
+      await settleMissingBoard(change.boardId);
+    }
+  },
+  undo: () => restore('undoStack', 'redoStack'),
+  redo: () => restore('redoStack', 'undoStack'),
+  setSelectedNodeIds: (nodeIds) => set({ selectedNodeIds: nodeIds }),
+  setViewMode: async (mode) => {
+    set({ viewMode: mode });
+    await publish((draft) => {
+      draft.viewMode = mode;
+    });
+  },
+  setActiveNoteId: (nodeId) => set({ activeNoteId: nodeId }),
+  setSearchOpen: (open) => set({ searchOpen: open }),
+  setSettingsOpen: (open, tab) =>
+    set({ settingsOpen: open, ...(tab ? { activeSettingsTab: tab } : {}) }),
+  setActiveSettingsTab: (tab) => set({ activeSettingsTab: tab }),
+  setReplayOpen: (open) => set({ replayOpen: open }),
+  setShareOpen: (open) => set({ shareOpen: open }),
+  setRemixOpen: (open) => set({ remixOpen: open }),
+  setSidebarOpen: (open) => set({ sidebarOpen: open }),
+  openContextMenu: (menu) => set({ contextMenu: menu }),
+  closeContextMenu: () => set({ contextMenu: null }),
+  pushToast: (message, tone = 'info') => {
+    const toast: Toast = { id: nextToastId(), message, tone };
+    set((state) => ({ toasts: [...state.toasts.slice(-3), toast] }));
+  },
+  dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
+  focusNode: (nodeId) => set({ focusNodeId: nodeId, focusNodeRequestId: get().focusNodeRequestId + 1, searchOpen: false }),
+  setNodeStreaming: (nodeId, streaming) => {
+    const streamingNodeIds = streaming
+      ? [...new Set([...get().streamingNodeIds, nodeId])]
+      : get().streamingNodeIds.filter((id) => id !== nodeId);
+    set({ streamingNodeIds, animatedEdgeIds: animatedFor(get().document, streamingNodeIds) });
+  },
+}));

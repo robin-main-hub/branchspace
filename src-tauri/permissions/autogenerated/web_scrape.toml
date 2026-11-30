@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-web-scrape"
+description = "Enables the web_scrape command without any pre-configured scope."
+commands.allow = ["web_scrape"]
+
+[[permission]]
+identifier = "deny-web-scrape"
+description = "Denies the web_scrape command without any pre-configured scope."
+commands.deny = ["web_scrape"]

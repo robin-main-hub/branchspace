@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-table-list"
+description = "Enables the vellote_table_list command without any pre-configured scope."
+commands.allow = ["vellote_table_list"]
+
+[[permission]]
+identifier = "deny-vellote-table-list"
+description = "Denies the vellote_table_list command without any pre-configured scope."
+commands.deny = ["vellote_table_list"]

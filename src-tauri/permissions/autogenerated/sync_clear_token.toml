@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-clear-token"
+description = "Enables the sync_clear_token command without any pre-configured scope."
+commands.allow = ["sync_clear_token"]
+
+[[permission]]
+identifier = "deny-sync-clear-token"
+description = "Denies the sync_clear_token command without any pre-configured scope."
+commands.deny = ["sync_clear_token"]

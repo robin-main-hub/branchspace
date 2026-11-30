@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-window-set-mode"
+description = "Enables the quick_window_set_mode command without any pre-configured scope."
+commands.allow = ["quick_window_set_mode"]
+
+[[permission]]
+identifier = "deny-quick-window-set-mode"
+description = "Denies the quick_window_set_mode command without any pre-configured scope."
+commands.deny = ["quick_window_set_mode"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-skills-refresh"
+description = "Enables the skills_refresh command without any pre-configured scope."
+commands.allow = ["skills_refresh"]
+
+[[permission]]
+identifier = "deny-skills-refresh"
+description = "Denies the skills_refresh command without any pre-configured scope."
+commands.deny = ["skills_refresh"]

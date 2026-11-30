@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-window-show"
+description = "Enables the quick_window_show command without any pre-configured scope."
+commands.allow = ["quick_window_show"]
+
+[[permission]]
+identifier = "deny-quick-window-show"
+description = "Denies the quick_window_show command without any pre-configured scope."
+commands.deny = ["quick_window_show"]

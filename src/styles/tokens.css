@@ -1,0 +1,148 @@
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "tailwindcss";
+
+/* Light-first. Dark is explicit via [data-theme="dark"] on the document root. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+
+  --bs-canvas: #F9F9F8;
+  --bs-dot: #D6D3D1;
+  --bs-card: #FFFFFF;
+  --bs-well: #F4F4F5;
+  --bs-border: rgba(24, 24, 27, 0.08);
+  --bs-ink: #18181B;
+  --bs-secondary: #52525B;
+  --bs-muted: #71717A;
+  --bs-cta: #18181B;
+  --bs-cta-text: #FFFFFF;
+
+  /* Tailwind v4 orange scale. Hex aliases and oklch stops are the same committed colors. */
+  --bs-accent-hex: #EA580C;
+  --bs-accent: oklch(64.6% 0.222 41.116);
+  /* Light labels need a darker orange than the vibrant dark-mode stop. */
+  --bs-running-hex: #C2410C;
+  --bs-running: #C2410C;
+  --bs-accent-dark-hex: #FB923C;
+  --bs-accent-dark: oklch(75% 0.183 55.934);
+  --bs-ai-selection: rgba(234, 88, 12, 0.22);
+
+  --bs-approval-hex: oklch(48% 0.2 260);
+  --bs-approval: #1D4ED8;
+
+  --bs-font-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", sans-serif;
+  --bs-font-mono: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+  --bs-prose-size: 15px;
+  --bs-prose-leading: 25px;
+  --bs-ui-size: 13px;
+  --bs-header-size: 12px;
+  --bs-mono-size: 13px;
+  --bs-icon-stroke: 1.75;
+
+  --bs-radius-node: 16px;
+  --bs-radius-dock: 16px;
+  --bs-radius-quick: 18px;
+  --bs-node-shadow: 0 1px 2px rgba(24, 24, 27, 0.04), 0 8px 24px rgba(24, 24, 27, 0.06);
+  --bs-dock-height: 48px;
+  --bs-dock-bg: rgba(255, 255, 255, 0.92);
+  --bs-dock-blur: 16px;
+  --bs-quick-padding: 20px;
+  --bs-editor-width: 460px;
+
+  --bs-tint-mix: 42%;
+  --bs-handle-rest: 44px;
+  --bs-handle-hover: 56px;
+  --bs-handle-connected: #A8A29E;
+  --bs-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --bs-stack-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --bs-stack-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --bs-edge-rest: #D6D3D1;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bs-canvas: #141413;
+  --bs-dot: #292524;
+  --bs-card: #1C1C1F;
+  --bs-well: #242428;
+  --bs-border: rgba(255, 255, 255, 0.09);
+  --bs-ink: #FAFAFA;
+  --bs-secondary: #A1A1AA;
+  --bs-muted: #71717A;
+  --bs-cta: #FAFAFA;
+  --bs-cta-text: #18181B;
+  --bs-accent: var(--bs-accent-dark);
+  --bs-accent-hex: var(--bs-accent-dark-hex);
+  --bs-running-hex: #F97316;
+  --bs-running: oklch(70.5% 0.213 47.604);
+  --bs-approval-hex: #1D4ED8;
+  --bs-approval: #1D4ED8;
+  --bs-dock-bg: rgba(28, 28, 31, 0.92);
+  --bs-tint-mix: 16%;
+  --bs-handle-connected: #71717A;
+  --bs-edge-rest: #3F3F46;
+}
+
+@theme inline {
+  --color-canvas: var(--bs-canvas);
+  --color-dot: var(--bs-dot);
+  --color-card: var(--bs-card);
+  --color-well: var(--bs-well);
+  --color-ink: var(--bs-ink);
+  --color-secondary: var(--bs-secondary);
+  --color-muted: var(--bs-muted);
+  --color-cta: var(--bs-cta);
+  --color-accent: var(--bs-accent);
+  --color-running: var(--bs-running);
+  --color-accent-dark: var(--bs-accent-dark);
+  --color-approval: var(--bs-approval);
+  --color-orange-600: oklch(64.6% 0.222 41.116);
+  --color-orange-500: oklch(70.5% 0.213 47.604);
+  --color-orange-400: oklch(75% 0.183 55.934);
+  --font-sans: var(--bs-font-ui);
+  --font-mono: var(--bs-font-mono);
+  --radius-node: var(--bs-radius-node);
+  --radius-dock: var(--bs-radius-dock);
+  --radius-quick: var(--bs-radius-quick);
+  --shadow-node: var(--bs-node-shadow);
+  --text-prose: var(--bs-prose-size);
+  --text-prose--line-height: var(--bs-prose-leading);
+  --text-ui: var(--bs-ui-size);
+  --text-card: var(--bs-header-size);
+  --spacing-editor: var(--bs-editor-width);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bs-canvas);
+    color: var(--bs-ink);
+    font-family: var(--bs-font-ui);
+    font-size: var(--bs-ui-size);
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--bs-font-mono);
+    font-size: var(--bs-mono-size);
+  }
+
+  ::selection {
+    background: var(--bs-ai-selection);
+    color: inherit;
+  }
+}

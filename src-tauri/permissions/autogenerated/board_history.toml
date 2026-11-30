@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-board-history"
+description = "Enables the board_history command without any pre-configured scope."
+commands.allow = ["board_history"]
+
+[[permission]]
+identifier = "deny-board-history"
+description = "Denies the board_history command without any pre-configured scope."
+commands.deny = ["board_history"]

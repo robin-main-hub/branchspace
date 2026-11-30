@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approvals-resolve"
+description = "Enables the approvals_resolve command without any pre-configured scope."
+commands.allow = ["approvals_resolve"]
+
+[[permission]]
+identifier = "deny-approvals-resolve"
+description = "Denies the approvals_resolve command without any pre-configured scope."
+commands.deny = ["approvals_resolve"]

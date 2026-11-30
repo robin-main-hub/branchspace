@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-board-disable"
+description = "Enables the sync_board_disable command without any pre-configured scope."
+commands.allow = ["sync_board_disable"]
+
+[[permission]]
+identifier = "deny-sync-board-disable"
+description = "Denies the sync_board_disable command without any pre-configured scope."
+commands.deny = ["sync_board_disable"]

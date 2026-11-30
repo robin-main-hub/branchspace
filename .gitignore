@@ -1,0 +1,16 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+target/
+src-tauri/target/
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo
+*.bak
+
+# Test & coverage outputs
+coverage/
+.vitest/
+*.log

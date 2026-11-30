@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-prepare"
+description = "Enables the share_prepare command without any pre-configured scope."
+commands.allow = ["share_prepare"]
+
+[[permission]]
+identifier = "deny-share-prepare"
+description = "Denies the share_prepare command without any pre-configured scope."
+commands.deny = ["share_prepare"]

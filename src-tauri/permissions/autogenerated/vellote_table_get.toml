@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-table-get"
+description = "Enables the vellote_table_get command without any pre-configured scope."
+commands.allow = ["vellote_table_get"]
+
+[[permission]]
+identifier = "deny-vellote-table-get"
+description = "Denies the vellote_table_get command without any pre-configured scope."
+commands.deny = ["vellote_table_get"]

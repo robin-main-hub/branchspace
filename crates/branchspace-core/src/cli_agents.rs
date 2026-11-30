@@ -1,0 +1,2172 @@
+use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
+
+use regex::Regex;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::sync::{mpsc, watch, Notify};
+
+use crate::approvals::ApprovalRegistry;
+use crate::error::CoreError;
+use crate::models::{ApprovalDecision, CliAgentKind, CliAgentStatus, McpTransport, StreamEvent};
+
+const MODEL_PATTERN: &str = r"^[A-Za-z0-9._:/-]+$";
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct CliRun {
+    pub prompt: String,
+    pub model_id: Option<String>,
+    pub board_mcp_url: String,
+    pub board_mcp_token: String,
+    pub turn_id: String,
+    pub events: mpsc::Sender<StreamEvent>,
+    pub cancel: watch::Receiver<bool>,
+    pub cancel_notify: Arc<Notify>,
+    pub binary: Option<PathBuf>,
+    pub approvals: Arc<ApprovalRegistry>,
+    pub mcp_config_dir: Option<PathBuf>,
+    pub workspace_dir: Option<PathBuf>,
+    pub reaper: Option<PidfileReaper>,
+    pub board_id: Option<String>,
+    pub node_id: Option<String>,
+    pub extra_mcp: Vec<PreparedMcpServer>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedMcpServer {
+    pub id: String,
+    pub transport: McpTransport,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub url: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct TrackedProcess {
+    pid: u32,
+    comm: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct PidfileReaper {
+    path: PathBuf,
+    lock: Arc<Mutex<()>>,
+    session_pgids: Arc<Mutex<HashSet<u32>>>,
+}
+
+impl PidfileReaper {
+    pub fn open(config_root: &Path) -> Result<Self, CoreError> {
+        std::fs::create_dir_all(config_root).map_err(|_| CoreError::IoError)?;
+        let reaper = Self {
+            path: config_root.join("pids.json"),
+            lock: Arc::new(Mutex::new(())),
+            session_pgids: Arc::new(Mutex::new(HashSet::new())),
+        };
+        reaper.reap_stale()?;
+        Ok(reaper)
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn track(&self, pgid: u32) -> Result<(), CoreError> {
+        if pgid <= 1 {
+            return Err(CoreError::ProcessError);
+        }
+        self.session_pgids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(pgid);
+        let _guard = self.guard();
+        let comm = current_comm(pgid).unwrap_or_default();
+        let started_at = process_start_time(pgid);
+        let mut entries = self.read_entries()?;
+        if let Some(existing) = entries.iter_mut().find(|entry| entry.pid == pgid) {
+            existing.comm = comm;
+            existing.started_at = started_at;
+        } else {
+            entries.push(TrackedProcess {
+                pid: pgid,
+                comm,
+                started_at,
+            });
+        }
+        self.write_entries(&entries)
+    }
+
+    pub fn untrack(&self, pgid: u32) -> Result<(), CoreError> {
+        self.session_pgids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&pgid);
+        let _guard = self.guard();
+        let mut entries = self.read_entries()?;
+        entries.retain(|entry| entry.pid != pgid);
+        self.write_entries(&entries)
+    }
+
+    pub fn reap_stale(&self) -> Result<(), CoreError> {
+        let _guard = self.guard();
+        self.reap_locked()
+    }
+
+    pub fn reap_all_tracked(&self) -> Result<(), CoreError> {
+        let pgids: Vec<u32> = self
+            .session_pgids
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .collect();
+        for pgid in pgids {
+            if pgid > 1 && pgid != std::process::id() {
+                let _ = kill_process_group(pgid);
+            }
+        }
+        let _guard = self.guard();
+        self.write_entries(&[])
+    }
+
+    fn reap_locked(&self) -> Result<(), CoreError> {
+        let entries = self.read_entries()?;
+        for entry in entries {
+            if entry.pid <= 1 || entry.pid == std::process::id() || entry.comm.is_empty() {
+                continue;
+            }
+            if identity_confirmed(&entry) {
+                let _ = kill_process_group(entry.pid);
+            }
+        }
+        self.write_entries(&[])
+    }
+
+    pub fn tracked_pids(&self) -> Result<Vec<u32>, CoreError> {
+        let _guard = self.guard();
+        Ok(self
+            .read_entries()?
+            .into_iter()
+            .map(|entry| entry.pid)
+            .collect())
+    }
+
+    fn read_entries(&self) -> Result<Vec<TrackedProcess>, CoreError> {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let bytes = std::fs::read(&self.path).map_err(|_| CoreError::IoError)?;
+        let value: Value = match serde_json::from_slice(&bytes) {
+            Ok(value) => value,
+            Err(_) => return Ok(Vec::new()),
+        };
+        if let Some(items) = value.get("processes").and_then(|item| item.as_array()) {
+            return Ok(items
+                .iter()
+                .filter_map(|item| {
+                    let pid = item
+                        .get("pid")
+                        .and_then(|value| value.as_u64())
+                        .and_then(|pid| u32::try_from(pid).ok())?;
+                    let comm = item
+                        .get("comm")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    Some(TrackedProcess {
+                        pid,
+                        comm,
+                        started_at: item
+                            .get("started_at")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
+                    })
+                })
+                .collect());
+        }
+        let Some(items) = value.get("pids").and_then(|item| item.as_array()) else {
+            return Ok(Vec::new());
+        };
+        Ok(items
+            .iter()
+            .filter_map(|item| {
+                let pid = item.as_u64().and_then(|pid| u32::try_from(pid).ok())?;
+                Some(TrackedProcess {
+                    pid,
+                    comm: String::new(),
+                    started_at: None,
+                })
+            })
+            .collect())
+    }
+
+    fn write_entries(&self, entries: &[TrackedProcess]) -> Result<(), CoreError> {
+        let payload = serde_json::to_vec(&json!({"processes": entries}))
+            .map_err(|_| CoreError::SerializationError)?;
+        let temp = self
+            .path
+            .with_file_name(format!("pids.{}.tmp", uuid::Uuid::new_v4()));
+        let write_result = (|| {
+            let mut file = open_private_new(&temp)?;
+            #[cfg(unix)]
+            restrict_private_file(&file)?;
+            file.write_all(&payload).map_err(|_| CoreError::IoError)?;
+            file.sync_all().map_err(|_| CoreError::IoError)?;
+            drop(file);
+            std::fs::rename(&temp, &self.path).map_err(|_| CoreError::IoError)?;
+            Ok(())
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        write_result
+    }
+}
+
+pub fn validate_model_id(id: &str) -> Result<(), CoreError> {
+    if id.is_empty() || id.starts_with('-') {
+        return Err(CoreError::InvalidId);
+    }
+    let regex = model_regex()?;
+    if regex.is_match(id) {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidId)
+    }
+}
+
+pub fn is_dangerous_env_key(key: &str) -> bool {
+    key == "NODE_OPTIONS"
+        || key == "ELECTRON_RUN_AS_NODE"
+        || key.starts_with("DYLD_")
+        || key.starts_with("CLAUDECODE")
+}
+
+pub fn build_sanitized_env(extra: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    #[cfg(not(windows))]
+    let base_keys = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "PATH"];
+    #[cfg(windows)]
+    let base_keys = [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "LANG",
+        "PATH",
+        "SystemRoot",
+        "SystemDrive",
+        "WINDIR",
+        "PATHEXT",
+        "COMSPEC",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "TEMP",
+        "TMP",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "CommonProgramFiles",
+        "OS",
+        "NUMBER_OF_PROCESSORS",
+    ];
+    for key in base_keys {
+        if let Ok(value) = std::env::var(key) {
+            if !value.is_empty() && !value.contains('\0') {
+                env.push((key.to_owned(), value));
+            }
+        }
+    }
+    for (key, value) in std::env::vars() {
+        if key.starts_with("LC_")
+            && !is_dangerous_env_key(&key)
+            && !is_secret_env_key(&key)
+            && !value.contains('\0')
+        {
+            env.push((key, value));
+        }
+    }
+    for (key, value) in extra {
+        if key.is_empty()
+            || key.contains('=')
+            || key.contains('\0')
+            || value.contains('\0')
+            || *key == "TERM"
+            || is_dangerous_env_key(key)
+            || is_secret_env_key(key)
+        {
+            continue;
+        }
+        env.retain(|(existing, _)| existing != key);
+        env.push(((*key).to_owned(), (*value).to_owned()));
+    }
+    env.retain(|(key, _)| key != "TERM");
+    env.push(("TERM".to_owned(), "dumb".to_owned()));
+    env
+}
+
+#[cfg(unix)]
+pub fn kill_process_group(pid: u32) -> Result<(), CoreError> {
+    use nix::sys::signal::{killpg, Signal};
+    use nix::unistd::Pid;
+    if pid <= 1 {
+        return Err(CoreError::ProcessError);
+    }
+    let target = Pid::from_raw(i32::try_from(pid).map_err(|_| CoreError::ProcessError)?);
+    match killpg(target, Signal::SIGTERM) {
+        Ok(()) => {}
+        Err(nix::errno::Errno::ESRCH) => return Ok(()),
+        Err(_) => return Err(CoreError::ProcessError),
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if !process_group_alive(pid) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = killpg(target, Signal::SIGKILL);
+    let _ = process_group_alive(pid);
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn kill_process_group(pid: u32) -> Result<(), CoreError> {
+    if pid <= 1 {
+        return Err(CoreError::ProcessError);
+    }
+    let output = hidden_command("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output()
+        .map_err(|_| CoreError::ProcessError)?;
+    match output.status.code() {
+        Some(0) | Some(128) => Ok(()),
+        _ => Err(CoreError::ProcessError),
+    }
+}
+
+#[cfg(unix)]
+fn process_group_alive(pid: u32) -> bool {
+    use nix::sys::signal::killpg;
+    use nix::sys::wait::{waitpid, WaitPidFlag};
+    use nix::unistd::Pid;
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    let target = Pid::from_raw(raw);
+    let _ = waitpid(target, Some(WaitPidFlag::WNOHANG));
+    !matches!(killpg(target, None), Err(nix::errno::Errno::ESRCH))
+}
+
+#[cfg(windows)]
+fn process_group_alive(pid: u32) -> bool {
+    process_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn kill_process_group(pid: u32) -> Result<(), CoreError> {
+    let _ = pid;
+    Err(CoreError::ProcessError)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_group_alive(pid: u32) -> bool {
+    let _ = pid;
+    false
+}
+
+pub fn detect_cli_agents() -> Vec<CliAgentStatus> {
+    vec![
+        probe_agent(CliAgentKind::ClaudeCode, "claude"),
+        probe_agent(CliAgentKind::Codex, "codex"),
+    ]
+}
+
+pub fn resolve_cli_binary(name: &str) -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(path) = std::env::var("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    #[cfg(unix)]
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        dirs.push(PathBuf::from(home).join(".local/bin"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Programs"));
+        }
+    }
+    let names = cli_binary_names(name);
+    dirs.into_iter().find_map(|dir| {
+        names.iter().find_map(|candidate_name| {
+            let candidate = dir.join(candidate_name);
+            candidate.is_file().then_some(candidate)
+        })
+    })
+}
+
+#[cfg(windows)]
+fn cli_binary_names(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_owned()];
+    if name == "claude" || name == "codex" {
+        names.push(format!("{name}.cmd"));
+        names.push(format!("{name}.exe"));
+    }
+    names
+}
+
+#[cfg(not(windows))]
+fn cli_binary_names(name: &str) -> Vec<String> {
+    vec![name.to_owned()]
+}
+
+pub fn claude_command_args(
+    mcp_config: &Path,
+    model_id: Option<&str>,
+) -> Result<Vec<String>, CoreError> {
+    if let Some(model_id) = model_id {
+        validate_model_id(model_id)?;
+    }
+    let mut args = vec![
+        "-p".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--verbose".to_owned(),
+        "--mcp-config".to_owned(),
+        mcp_config.display().to_string(),
+        "--strict-mcp-config".to_owned(),
+        "--permission-prompt-tool".to_owned(),
+        "mcp__branchspace_board__approval_prompt".to_owned(),
+        "--permission-mode".to_owned(),
+        "default".to_owned(),
+        "--setting-sources".to_owned(),
+        String::new(),
+    ];
+    if let Some(model_id) = model_id {
+        args.push("--model".to_owned());
+        args.push(model_id.to_owned());
+    }
+    if args
+        .iter()
+        .any(|arg| arg.contains("dangerously-skip-permissions"))
+    {
+        return Err(CoreError::ProcessError);
+    }
+    Ok(args)
+}
+
+pub fn codex_command_args(mcp_url: &str) -> Vec<String> {
+    codex_command_args_with(mcp_url, &[])
+}
+
+pub fn codex_command_args_with(mcp_url: &str, servers: &[PreparedMcpServer]) -> Vec<String> {
+    let mut args = vec![
+        "app-server".to_owned(),
+        "-c".to_owned(),
+        "approval_policy=\"on-request\"".to_owned(),
+        "-c".to_owned(),
+        "sandbox_mode=\"workspace-write\"".to_owned(),
+        "-c".to_owned(),
+        "mcp_servers.branchspace_board.tool_timeout_sec=900".to_owned(),
+        "-c".to_owned(),
+        format!("mcp_servers.branchspace_board.url={mcp_url}"),
+        "-c".to_owned(),
+        "mcp_servers.branchspace_board.bearer_token_env_var=BRANCHSPACE_BOARD_TOKEN".to_owned(),
+    ];
+    for server in servers {
+        append_codex_server_args(&mut args, server);
+    }
+    args
+}
+
+pub fn codex_thread_start_params(workspace_dir: Option<&Path>) -> Value {
+    let mut params = json!({
+        "approvalPolicy": "on-request",
+        "sandbox": "workspace-write",
+        "approvalsReviewer": "user",
+    });
+    if let Some(dir) = workspace_dir {
+        params["cwd"] = json!(dir.display().to_string());
+    }
+    params
+}
+
+fn mcp_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn bearer_env_name(id: &str) -> String {
+    format!(
+        "BRANCHSPACE_MCP_{}_BEARER",
+        id.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+fn header_env_name(server_id: &str, header: &str) -> String {
+    format!(
+        "BRANCHSPACE_MCP_HEADER_{}_{}",
+        server_id.to_ascii_uppercase().replace('-', "_"),
+        header.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
+fn header_name_ok(header: &str) -> bool {
+    !header.is_empty()
+        && header.len() <= 64
+        && header
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+fn append_codex_server_args(args: &mut Vec<String>, server: &PreparedMcpServer) {
+    if !mcp_id_ok(&server.id) {
+        return;
+    }
+    match server.transport {
+        McpTransport::Http | McpTransport::Sse => {
+            let Some(url) = server.url.as_deref() else {
+                return;
+            };
+            if url.contains('\0') || url.contains('\n') || url.contains(' ') {
+                return;
+            }
+            args.push("-c".to_owned());
+            args.push(format!("mcp_servers.{}.url={url}", server.id));
+            if server
+                .headers
+                .iter()
+                .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+            {
+                args.push("-c".to_owned());
+                args.push(format!(
+                    "mcp_servers.{}.bearer_token_env_var={}",
+                    server.id,
+                    bearer_env_name(&server.id)
+                ));
+            }
+            for (key, value) in &server.headers {
+                if key.eq_ignore_ascii_case("authorization")
+                    || !header_name_ok(key)
+                    || value.contains('\0')
+                {
+                    continue;
+                }
+                let env_name = header_env_name(&server.id, key);
+                args.push("-c".to_owned());
+                args.push(format!(
+                    "mcp_servers.{}.env_http_headers.{key}={env_name}",
+                    server.id
+                ));
+            }
+        }
+        McpTransport::Stdio => {
+            if let Some(command) = server.command.as_deref() {
+                if command.is_empty() || command.contains('\0') || command.contains('\n') {
+                    return;
+                }
+                args.push("-c".to_owned());
+                args.push(format!("mcp_servers.{}.command={command}", server.id));
+            }
+            if !server.args.is_empty() {
+                if let Ok(encoded) = serde_json::to_string(&server.args) {
+                    args.push("-c".to_owned());
+                    args.push(format!("mcp_servers.{}.args={encoded}", server.id));
+                }
+            }
+            if !server.env.is_empty() {
+                let keys: Vec<&str> = server.env.iter().map(|(key, _)| key.as_str()).collect();
+                if let Ok(encoded) = serde_json::to_string(&keys) {
+                    args.push("-c".to_owned());
+                    args.push(format!("mcp_servers.{}.env_vars={encoded}", server.id));
+                }
+            }
+        }
+    }
+}
+
+pub fn mcp_process_env(servers: &[PreparedMcpServer]) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    for server in servers {
+        if !mcp_id_ok(&server.id) {
+            continue;
+        }
+        for (key, value) in &server.env {
+            if key.is_empty()
+                || key.contains('=')
+                || key.contains('\0')
+                || value.contains('\0')
+                || is_dangerous_env_key(key)
+            {
+                continue;
+            }
+            env.retain(|(existing, _)| existing != key);
+            env.push((key.clone(), value.clone()));
+        }
+        if let Some((_, token)) = server
+            .headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+        {
+            let token = token.strip_prefix("Bearer ").unwrap_or(token.as_str());
+            if !token.is_empty() && !token.contains('\0') {
+                let name = bearer_env_name(&server.id);
+                env.retain(|(existing, _)| existing != &name);
+                env.push((name, token.to_owned()));
+            }
+        }
+        for (key, value) in &server.headers {
+            if key.eq_ignore_ascii_case("authorization") || key.is_empty() || value.contains('\0') {
+                continue;
+            }
+            let name = header_env_name(&server.id, key);
+            env.retain(|(existing, _)| existing != &name);
+            env.push((name, value.clone()));
+        }
+    }
+    env
+}
+
+pub async fn run_claude_code(run: CliRun) -> Result<(), CoreError> {
+    if let Some(model_id) = run.model_id.as_deref() {
+        validate_model_id(model_id)?;
+    }
+    let binary = resolve_binary(run.binary.as_deref(), "claude")?;
+    let config_dir = run
+        .mcp_config_dir
+        .clone()
+        .unwrap_or_else(std::env::temp_dir);
+    let config_path = write_mcp_config(
+        &config_dir,
+        &run.board_mcp_url,
+        &run.board_mcp_token,
+        &run.extra_mcp,
+    )?;
+    let _cleanup = RemoveFile(config_path.clone());
+    let args = claude_command_args(&config_path, run.model_id.as_deref())?;
+    let mut env = build_sanitized_env(&[("MCP_TOOL_TIMEOUT", "900000")]);
+    env.retain(|(key, _)| key != "MCP_TOOL_TIMEOUT");
+    env.push(("MCP_TOOL_TIMEOUT".to_owned(), "900000".to_owned()));
+    let mut child = spawn_grouped(&binary, &args, &env, run.workspace_dir.as_deref())?;
+    let pgid = child.id().ok_or(CoreError::ProcessError)?;
+    if let Some(reaper) = &run.reaper {
+        reaper.track(pgid)?;
+    }
+    let mut kill = KillGuard {
+        pid: pgid,
+        armed: true,
+    };
+    let prompt = claude_prompt_line(&run.prompt)?;
+    let mut stdin = child.stdin.take().ok_or(CoreError::ProcessError)?;
+    let write_result = stdin
+        .write_all(&prompt)
+        .await
+        .map(|_| ())
+        .map_err(|_| CoreError::ProcessError);
+    drop(stdin);
+    let read_result = if let Err(error) = write_result {
+        Err(error)
+    } else {
+        let stdout = child.stdout.take().ok_or(CoreError::ProcessError)?;
+        read_claude_stdout(stdout, run.events, run.cancel.clone(), &run.cancel_notify).await
+    };
+    finish_child(
+        &mut child,
+        &mut kill,
+        pgid,
+        *run.cancel.borrow() || read_result.is_err(),
+    )
+    .await;
+    disarm_and_untrack(kill, run.reaper.as_ref(), pgid)?;
+    read_result
+}
+
+pub async fn run_codex_app_server(mut run: CliRun) -> Result<(), CoreError> {
+    if let Some(model_id) = run.model_id.as_deref() {
+        validate_model_id(model_id)?;
+    }
+    let binary = resolve_binary(run.binary.as_deref(), "codex")?;
+    let args = codex_command_args_with(&run.board_mcp_url, &run.extra_mcp);
+    if args
+        .iter()
+        .any(|arg| arg.contains("dangerously-skip-permissions"))
+    {
+        return Err(CoreError::ProcessError);
+    }
+    let mut env = build_sanitized_env(&[("MCP_TOOL_TIMEOUT", "900000")]);
+    env.push((
+        "BRANCHSPACE_BOARD_TOKEN".to_owned(),
+        run.board_mcp_token.clone(),
+    ));
+    for (key, value) in mcp_process_env(&run.extra_mcp) {
+        env.retain(|(existing, _)| existing != &key);
+        env.push((key, value));
+    }
+    let mut child = spawn_grouped(&binary, &args, &env, run.workspace_dir.as_deref())?;
+    let pgid = child.id().ok_or(CoreError::ProcessError)?;
+    if let Some(reaper) = &run.reaper {
+        reaper.track(pgid)?;
+    }
+    let mut kill = KillGuard {
+        pid: pgid,
+        armed: true,
+    };
+    let stdin = child.stdin.take().ok_or(CoreError::ProcessError)?;
+    let stdout = child.stdout.take().ok_or(CoreError::ProcessError)?;
+    let reaper = run.reaper.clone();
+    let drive_result = drive_codex(stdin, stdout, &mut run).await;
+    let failed = *run.cancel.borrow() || drive_result.is_err();
+    finish_child(&mut child, &mut kill, pgid, failed).await;
+    disarm_and_untrack(kill, reaper.as_ref(), pgid)?;
+    drive_result
+}
+
+async fn finish_child(child: &mut Child, kill: &mut KillGuard, pgid: u32, terminate: bool) {
+    if terminate {
+        kill.armed = false;
+        let group = pgid;
+        let _ = tokio::task::spawn_blocking(move || kill_process_group(group)).await;
+    }
+    let _ = child.wait().await;
+    if process_group_alive(pgid) {
+        kill.armed = false;
+        let group = pgid;
+        let _ = tokio::task::spawn_blocking(move || kill_process_group(group)).await;
+    }
+}
+
+fn disarm_and_untrack(
+    mut guard: KillGuard,
+    reaper: Option<&PidfileReaper>,
+    pgid: u32,
+) -> Result<(), CoreError> {
+    guard.armed = false;
+    if let Some(reaper) = reaper {
+        reaper.untrack(pgid)?;
+    }
+    Ok(())
+}
+
+struct KillGuard {
+    pid: u32,
+    armed: bool,
+}
+
+impl Drop for KillGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let pid = self.pid;
+            std::thread::spawn(move || {
+                let _ = kill_process_group(pid);
+            });
+        }
+    }
+}
+
+struct RemoveFile(PathBuf);
+
+impl Drop for RemoveFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn spawn_grouped(
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+    workspace_dir: Option<&Path>,
+) -> Result<Child, CoreError> {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    if let Some(dir) = workspace_dir {
+        command.current_dir(dir);
+    }
+    configure_child_command(command.as_std_mut());
+    command.kill_on_drop(true);
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::null());
+    command.env_clear();
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.spawn().map_err(|_| CoreError::ProcessError)
+}
+
+fn resolve_binary(explicit: Option<&Path>, name: &str) -> Result<PathBuf, CoreError> {
+    if let Some(path) = explicit {
+        return if path.is_file() {
+            Ok(path.to_owned())
+        } else {
+            Err(CoreError::ProcessError)
+        };
+    }
+    resolve_cli_binary(name).ok_or(CoreError::ProcessError)
+}
+
+fn write_mcp_config(
+    dir: &Path,
+    url: &str,
+    token: &str,
+    extras: &[PreparedMcpServer],
+) -> Result<PathBuf, CoreError> {
+    std::fs::create_dir_all(dir).map_err(|_| CoreError::IoError)?;
+    let path = dir.join(format!("branchspace-mcp-{}.json", uuid::Uuid::new_v4()));
+    let mut servers = serde_json::Map::new();
+    servers.insert(
+        "branchspace_board".to_owned(),
+        json!({
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": format!("Bearer {token}")}
+        }),
+    );
+    for server in extras {
+        if !mcp_id_ok(&server.id) || server.id == "branchspace_board" {
+            continue;
+        }
+        if let Some(value) = prepared_mcp_json(server) {
+            servers.insert(server.id.clone(), value);
+        }
+    }
+    let body = json!({"mcpServers": servers});
+    let bytes = serde_json::to_vec_pretty(&body).map_err(|_| CoreError::SerializationError)?;
+    let mut file = open_private_new(&path)?;
+    file.write_all(&bytes).map_err(|_| CoreError::IoError)?;
+    Ok(path)
+}
+
+fn prepared_mcp_json(server: &PreparedMcpServer) -> Option<Value> {
+    match server.transport {
+        McpTransport::Stdio => {
+            let command = server.command.clone()?;
+            if command.is_empty() || command.contains('\0') {
+                return None;
+            }
+            let mut env = serde_json::Map::new();
+            for (key, value) in &server.env {
+                if key.is_empty()
+                    || key.contains('\0')
+                    || value.contains('\0')
+                    || is_dangerous_env_key(key)
+                {
+                    continue;
+                }
+                env.insert(key.clone(), json!(value));
+            }
+            Some(json!({
+                "type": "stdio",
+                "command": command,
+                "args": server.args,
+                "env": env,
+            }))
+        }
+        McpTransport::Http | McpTransport::Sse => {
+            let url = server.url.clone()?;
+            let mut headers = serde_json::Map::new();
+            for (key, value) in &server.headers {
+                if key.is_empty()
+                    || key.contains('\0')
+                    || value.contains('\0')
+                    || value.contains('\n')
+                {
+                    continue;
+                }
+                headers.insert(key.clone(), json!(value));
+            }
+            Some(json!({
+                "type": if server.transport == McpTransport::Sse { "sse" } else { "http" },
+                "url": url,
+                "headers": headers,
+            }))
+        }
+    }
+}
+
+fn claude_prompt_line(prompt: &str) -> Result<Vec<u8>, CoreError> {
+    let value = json!({
+        "type": "user",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": prompt}]
+        }
+    });
+    let mut line = serde_json::to_vec(&value).map_err(|_| CoreError::SerializationError)?;
+    line.push(b'\n');
+    Ok(line)
+}
+
+async fn read_claude_stdout(
+    stdout: ChildStdout,
+    events: mpsc::Sender<StreamEvent>,
+    mut cancel: watch::Receiver<bool>,
+    notify: &Notify,
+) -> Result<(), CoreError> {
+    let mut reader = BufReader::new(stdout);
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    let mut watch_open = true;
+    let mut line = String::new();
+    loop {
+        if *cancel.borrow() {
+            return Ok(());
+        }
+        line.clear();
+        tokio::select! {
+            biased;
+            _ = &mut notified => return Ok(()),
+            changed = cancel.changed(), if watch_open => {
+                match changed {
+                    Ok(()) if *cancel.borrow() => return Ok(()),
+                    Ok(()) => {}
+                    Err(_) => {
+                        watch_open = false;
+                        if *cancel.borrow() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            read = reader.read_line(&mut line) => {
+                match read {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => {
+                        for event in parse_claude_stream_line(line.trim_end()) {
+                            if events.send(event).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Err(_) => return Err(CoreError::ProcessError),
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_claude_stream_line(line: &str) -> Vec<StreamEvent> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    match value.get("type").and_then(|item| item.as_str()) {
+        Some("stream_event") => {
+            if let Some(event) = value.get("event") {
+                push_anthropic_like(event, &mut events);
+            }
+        }
+        Some("assistant") => {
+            if let Some(blocks) = value
+                .pointer("/message/content")
+                .and_then(|item| item.as_array())
+            {
+                for block in blocks {
+                    if block.get("type").and_then(|item| item.as_str()) == Some("tool_use") {
+                        events.push(StreamEvent::ToolCallStart {
+                            tool_call_id: block
+                                .get("id")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("")
+                                .to_owned(),
+                            tool_name: block
+                                .get("name")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("")
+                                .to_owned(),
+                            input: block.get("input").cloned().unwrap_or(Value::Null),
+                        });
+                    }
+                }
+            }
+        }
+        Some("user") => {
+            if let Some(blocks) = value
+                .pointer("/message/content")
+                .and_then(|item| item.as_array())
+            {
+                for block in blocks {
+                    if block.get("type").and_then(|item| item.as_str()) == Some("tool_result") {
+                        events.push(StreamEvent::ToolCallResult {
+                            tool_call_id: block
+                                .get("tool_use_id")
+                                .and_then(|item| item.as_str())
+                                .unwrap_or("")
+                                .to_owned(),
+                            output: block.get("content").cloned().unwrap_or(Value::Null),
+                        });
+                    }
+                }
+            }
+        }
+        Some("result") => {
+            let finish = value
+                .get("subtype")
+                .and_then(|item| item.as_str())
+                .map(str::to_owned);
+            if value.get("is_error").and_then(|item| item.as_bool()) == Some(true) {
+                events.push(StreamEvent::Error {
+                    message: value
+                        .get("result")
+                        .and_then(|item| item.as_str())
+                        .unwrap_or("claude error")
+                        .to_owned(),
+                });
+            }
+            events.push(StreamEvent::Done {
+                finish_reason: finish,
+            });
+        }
+        _ => {}
+    }
+    events
+}
+
+fn push_anthropic_like(event: &Value, events: &mut Vec<StreamEvent>) {
+    match event.get("type").and_then(|item| item.as_str()) {
+        Some("content_block_delta") => {
+            let delta = event.get("delta");
+            match delta
+                .and_then(|item| item.get("type"))
+                .and_then(|item| item.as_str())
+            {
+                Some("text_delta") => {
+                    if let Some(text) = delta
+                        .and_then(|item| item.get("text"))
+                        .and_then(|item| item.as_str())
+                    {
+                        events.push(StreamEvent::TextDelta {
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                Some("thinking_delta") => {
+                    if let Some(text) = delta
+                        .and_then(|item| item.get("thinking"))
+                        .and_then(|item| item.as_str())
+                    {
+                        events.push(StreamEvent::ReasoningDelta {
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some("message_stop") => events.push(StreamEvent::Done {
+            finish_reason: None,
+        }),
+        _ => {}
+    }
+}
+
+async fn drive_codex(
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    run: &mut CliRun,
+) -> Result<(), CoreError> {
+    let mut reader = BufReader::new(stdout);
+    write_rpc(
+        &mut stdin,
+        1,
+        "initialize",
+        json!({"clientInfo": {"name": "branchspace", "version": "0.1.0"}, "capabilities": {}}),
+    )
+    .await?;
+    let _ = read_until_response(&mut reader, &mut stdin, 1, run).await?;
+    write_rpc(
+        &mut stdin,
+        2,
+        "thread/start",
+        codex_thread_start_params(run.workspace_dir.as_deref()),
+    )
+    .await?;
+    let started = read_until_response(&mut reader, &mut stdin, 2, run).await?;
+    let thread_id = started
+        .pointer("/result/thread/id")
+        .or_else(|| started.pointer("/result/threadId"))
+        .and_then(|item| item.as_str())
+        .unwrap_or("thread")
+        .to_owned();
+    let mut turn = json!({
+        "threadId": thread_id,
+        "input": [{"type": "text", "text": run.prompt}],
+    });
+    if let Some(model_id) = run.model_id.as_deref() {
+        turn["model"] = json!(model_id);
+    }
+    write_rpc(&mut stdin, 3, "turn/start", turn).await?;
+    let _ = read_until_response(&mut reader, &mut stdin, 3, run).await?;
+    let mut line = String::new();
+    let notified = run.cancel_notify.notified();
+    tokio::pin!(notified);
+    let mut watch_open = true;
+    loop {
+        if *run.cancel.borrow() {
+            return Ok(());
+        }
+        line.clear();
+        tokio::select! {
+            biased;
+            _ = &mut notified => return Ok(()),
+            changed = run.cancel.changed(), if watch_open => {
+                match changed {
+                    Ok(()) if *run.cancel.borrow() => return Ok(()),
+                    Ok(()) => {}
+                    Err(_) => {
+                        watch_open = false;
+                        if *run.cancel.borrow() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            read = reader.read_line(&mut line) => {
+                match read {
+                    Ok(0) => return Ok(()),
+                    Ok(_) => {
+                        if handle_codex_line(line.trim_end(), &mut stdin, run).await? {
+                            return Ok(());
+                        }
+                    }
+                    Err(_) => return Err(CoreError::ProcessError),
+                }
+            }
+        }
+    }
+}
+
+async fn read_until_response(
+    reader: &mut BufReader<ChildStdout>,
+    stdin: &mut ChildStdin,
+    id: u64,
+    run: &CliRun,
+) -> Result<Value, CoreError> {
+    let mut line = String::new();
+    let notified = run.cancel_notify.notified();
+    tokio::pin!(notified);
+    loop {
+        if *run.cancel.borrow() {
+            return Err(CoreError::ProcessError);
+        }
+        line.clear();
+        tokio::select! {
+            biased;
+            _ = &mut notified => return Err(CoreError::ProcessError),
+            read = reader.read_line(&mut line) => {
+                let n = read.map_err(|_| CoreError::ProcessError)?;
+                if n == 0 {
+                    return Err(CoreError::ProcessError);
+                }
+                let value: Value = match serde_json::from_str(line.trim_end()) {
+                    Ok(value) => value,
+                    Err(_) => continue,
+                };
+                if value.get("method").is_some() && value.get("id").is_some() {
+                    handle_codex_request(&value, stdin, run).await?;
+                    continue;
+                }
+                if json_id(&value) == Some(id) {
+                    if value.get("error").is_some() {
+                        return Err(CoreError::ProcessError);
+                    }
+                    return Ok(value);
+                }
+            }
+        }
+    }
+}
+
+async fn handle_codex_line(
+    line: &str,
+    stdin: &mut ChildStdin,
+    run: &CliRun,
+) -> Result<bool, CoreError> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return Ok(false);
+    };
+    if value.get("method").is_some() && value.get("id").is_some() {
+        handle_codex_request(&value, stdin, run).await?;
+        return Ok(false);
+    }
+    let method = value
+        .get("method")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let params = value.get("params").cloned().unwrap_or(Value::Null);
+    if method.to_ascii_lowercase().contains("reasoning") {
+        if let Some(text) = text_field(&params) {
+            let _ = run.events.send(StreamEvent::ReasoningDelta { text }).await;
+        }
+    } else if method.to_ascii_lowercase().contains("delta") {
+        if let Some(text) = text_field(&params) {
+            let _ = run.events.send(StreamEvent::TextDelta { text }).await;
+        }
+    }
+    if method.to_ascii_lowercase().contains("completed") || method == "turn/complete" {
+        let finish = params
+            .get("finishReason")
+            .or_else(|| params.get("finish_reason"))
+            .and_then(|item| item.as_str())
+            .map(str::to_owned);
+        let _ = run
+            .events
+            .send(StreamEvent::Done {
+                finish_reason: finish,
+            })
+            .await;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn handle_codex_request(
+    value: &Value,
+    stdin: &mut ChildStdin,
+    run: &CliRun,
+) -> Result<(), CoreError> {
+    let method = value
+        .get("method")
+        .and_then(|item| item.as_str())
+        .unwrap_or("");
+    let id = value.get("id").cloned().unwrap_or(Value::Null);
+    if method.to_ascii_lowercase().contains("approval") {
+        let params = value.get("params").cloned().unwrap_or(Value::Null);
+        let tool_name = params
+            .get("toolName")
+            .or_else(|| params.get("tool_name"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("exec");
+        let server_id = params
+            .get("serverId")
+            .or_else(|| params.get("server_id"))
+            .and_then(|item| item.as_str())
+            .unwrap_or("codex");
+        let input = params.get("input").cloned().unwrap_or(params.clone());
+        let (request, receiver) = run.approvals.request_approval(
+            &run.turn_id,
+            server_id,
+            tool_name,
+            input,
+            run.node_id.clone(),
+            run.board_id.clone(),
+        );
+        let _ = run
+            .events
+            .send(StreamEvent::ApprovalRequest {
+                approval: request.clone(),
+            })
+            .await;
+        let decision = receiver.await.unwrap_or(ApprovalDecision::Cancel);
+        let word = decision_word(decision);
+        let payload = json!({"jsonrpc": "2.0", "id": id, "result": {"decision": word}});
+        return write_value(stdin, &payload).await;
+    }
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32601, "message": "method not found"}
+    });
+    write_value(stdin, &payload).await
+}
+
+fn decision_word(decision: ApprovalDecision) -> &'static str {
+    match decision {
+        ApprovalDecision::Accept => "accept",
+        ApprovalDecision::AcceptForSession => "acceptForSession",
+        ApprovalDecision::Decline => "decline",
+        ApprovalDecision::Cancel => "cancel",
+    }
+}
+
+fn text_field(params: &Value) -> Option<String> {
+    params
+        .get("delta")
+        .or_else(|| params.get("text"))
+        .and_then(|item| item.as_str())
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn json_id(value: &Value) -> Option<u64> {
+    value.get("id").and_then(|item| item.as_u64())
+}
+
+async fn write_rpc(
+    stdin: &mut ChildStdin,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<(), CoreError> {
+    write_value(
+        stdin,
+        &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    )
+    .await
+}
+
+async fn write_value(stdin: &mut ChildStdin, value: &Value) -> Result<(), CoreError> {
+    let mut line = serde_json::to_vec(value).map_err(|_| CoreError::SerializationError)?;
+    line.push(b'\n');
+    stdin
+        .write_all(&line)
+        .await
+        .map_err(|_| CoreError::ProcessError)?;
+    stdin.flush().await.map_err(|_| CoreError::ProcessError)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn current_comm(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    let comm = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if comm.is_empty() {
+        None
+    } else {
+        Some(comm)
+    }
+}
+
+#[cfg(windows)]
+fn current_comm(pid: u32) -> Option<String> {
+    tasklist_image(pid)
+}
+
+fn comm_matches(pid: u32, recorded: &str) -> bool {
+    if recorded.is_empty() {
+        return false;
+    }
+    current_comm(pid).is_some_and(|current| current == recorded)
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    !matches!(
+        kill(Pid::from_raw(raw), None),
+        Err(nix::errno::Errno::ESRCH)
+    )
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    tasklist_image(pid).is_some()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn process_alive(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn current_comm(_pid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn process_start_time(pid: u32) -> Option<String> {
+    windows_process_start_time(pid)
+}
+
+#[cfg(not(windows))]
+fn process_start_time(_pid: u32) -> Option<String> {
+    None
+}
+
+fn identity_confirmed(entry: &TrackedProcess) -> bool {
+    if !process_alive(entry.pid) || !comm_matches(entry.pid, &entry.comm) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        match (&entry.started_at, process_start_time(entry.pid)) {
+            (Some(recorded), Some(current)) => recorded == &current,
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+fn probe_agent(kind: CliAgentKind, name: &str) -> CliAgentStatus {
+    let Some(path) = resolve_cli_binary(name) else {
+        return CliAgentStatus {
+            agent: kind,
+            installed: false,
+            version: None,
+        };
+    };
+    match probe_version(&path) {
+        Some(version) => CliAgentStatus {
+            agent: kind,
+            installed: true,
+            version: Some(version),
+        },
+        None => CliAgentStatus {
+            agent: kind,
+            installed: false,
+            version: None,
+        },
+    }
+}
+
+fn probe_version(path: &Path) -> Option<String> {
+    let mut command = std::process::Command::new(path);
+    command.arg("--version");
+    configure_child_command(&mut command);
+    command.env_clear();
+    for (key, value) in build_sanitized_env(&[]) {
+        command.env(key, value);
+    }
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::null());
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    let (sender, receiver) = std_mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait_with_output());
+    });
+    match receiver.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(output)) if output.status.success() => {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let line = text.lines().next().unwrap_or("").trim();
+            if line.is_empty() {
+                Some("unknown".to_owned())
+            } else {
+                Some(line.to_owned())
+            }
+        }
+        _ => {
+            let _ = kill_process_group(pid);
+            None
+        }
+    }
+}
+
+fn configure_child_command(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = command;
+    }
+}
+
+fn open_private_new(path: &Path) -> Result<std::fs::File, CoreError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|_| CoreError::IoError)
+}
+
+#[cfg(unix)]
+fn restrict_private_file(file: &std::fs::File) -> Result<(), CoreError> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| CoreError::IoError)
+}
+
+#[cfg(windows)]
+fn hidden_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+fn tasklist_image(pid: u32) -> Option<String> {
+    if pid <= 1 {
+        return None;
+    }
+    let output = hidden_command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let fields = csv_fields(line.trim());
+        if fields.len() < 2 {
+            continue;
+        }
+        if fields[1] == pid.to_string() && !fields[0].is_empty() {
+            return Some(fields[0].clone());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn windows_process_start_time(pid: u32) -> Option<String> {
+    if tasklist_image(pid).is_none() {
+        return None;
+    }
+    let script = format!(
+        "(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CreationDate.ToFileTime()"
+    );
+    let output = hidden_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let token = text.trim();
+    if token.is_empty() || !token.chars().all(|ch| ch.is_ascii_digit()) {
+        None
+    } else {
+        Some(token.to_owned())
+    }
+}
+
+#[cfg(windows)]
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' if in_quotes && chars.peek() == Some(&'"') => {
+                current.push('"');
+                let _ = chars.next();
+            }
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => fields.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.contains("SECRET")
+        || upper.contains("TOKEN")
+        || upper.contains("PASSWORD")
+        || upper.contains("API_KEY")
+        || upper.contains("CREDENTIAL")
+        || upper.contains("KEYCHAIN")
+        || upper.ends_with("_KEY")
+}
+
+fn model_regex() -> Result<&'static Regex, CoreError> {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    if let Some(regex) = REGEX.get() {
+        return Ok(regex);
+    }
+    let regex = Regex::new(MODEL_PATTERN).map_err(|_| CoreError::InvalidId)?;
+    let _ = REGEX.set(regex);
+    REGEX.get().ok_or(CoreError::InvalidId)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    use serde_json::json;
+
+    #[cfg(unix)]
+    use nix::sys::signal::{kill, killpg};
+    #[cfg(unix)]
+    use nix::unistd::Pid;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
+
+    #[cfg(unix)]
+    fn control() -> (watch::Sender<bool>, watch::Receiver<bool>, Arc<Notify>) {
+        let (sender, receiver) = watch::channel(false);
+        (sender, receiver, Arc::new(Notify::new()))
+    }
+
+    #[cfg(unix)]
+    fn script(contents: &str) -> PathBuf {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("branchspace-fake-{}", uuid::Uuid::new_v4()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&path)
+            .expect("script");
+        file.write_all(contents.as_bytes()).expect("write script");
+        path
+    }
+
+    #[test]
+    fn model_ids_and_sanitized_env() {
+        assert!(validate_model_id("gpt-4o").is_ok());
+        assert!(validate_model_id("claude-sonnet-4-5").is_ok());
+        assert!(validate_model_id("vendor/model:latest").is_ok());
+        assert!(validate_model_id("-gpt").is_err());
+        assert!(validate_model_id("").is_err());
+        assert!(validate_model_id("has space").is_err());
+        assert!(validate_model_id("semi;colon").is_err());
+        let env = build_sanitized_env(&[
+            ("NODE_OPTIONS", "--inspect"),
+            ("DYLD_INSERT_LIBRARIES", "evil"),
+            ("ELECTRON_RUN_AS_NODE", "1"),
+            ("CLAUDECODE", "1"),
+            ("MCP_TOOL_TIMEOUT", "900000"),
+            ("API_KEY", "secret"),
+            ("TERM", "xterm-256color"),
+        ]);
+        assert!(env.iter().all(|(key, _)| key != "NODE_OPTIONS"));
+        assert!(env.iter().all(|(key, _)| !key.starts_with("DYLD_")));
+        assert!(env.iter().all(|(key, _)| key != "ELECTRON_RUN_AS_NODE"));
+        assert!(env.iter().all(|(key, _)| !key.starts_with("CLAUDECODE")));
+        assert!(env.iter().all(|(key, _)| key != "API_KEY"));
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "TERM" && value == "dumb"));
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "MCP_TOOL_TIMEOUT" && value == "900000"));
+        let map: HashMap<_, _> = env.iter().cloned().collect();
+        assert_eq!(map.get("TERM").map(String::as_str), Some("dumb"));
+    }
+
+    #[test]
+    fn command_lines_never_skip_permissions() {
+        let path = Path::new("/tmp/mcp.json");
+        let args = claude_command_args(path, Some("gpt-4o")).expect("args");
+        let joined = args.join(" ");
+        assert!(joined.contains("--permission-prompt-tool mcp__branchspace_board__approval_prompt"));
+        assert!(joined.contains("--permission-mode default"));
+        assert!(joined.contains("--strict-mcp-config"));
+        assert!(joined.contains("stream-json"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--setting-sources" && pair[1].is_empty()));
+        assert!(!joined.contains("dangerously-skip-permissions"));
+        assert!(claude_command_args(path, Some("-bad")).is_err());
+        let codex = codex_command_args("http://127.0.0.1:9/mcp/board");
+        let joined = codex.join(" ");
+        assert!(joined.contains("app-server"));
+        assert!(joined.contains("approval_policy=\"on-request\""));
+        assert!(joined.contains("sandbox_mode=\"workspace-write\""));
+        assert!(joined.contains("mcp_servers.branchspace_board.tool_timeout_sec=900"));
+        assert!(joined.contains("mcp_servers.branchspace_board.url=http://127.0.0.1:9/mcp/board"));
+        assert!(joined.contains("bearer_token_env_var=BRANCHSPACE_BOARD_TOKEN"));
+        assert!(!joined.contains("bearer_token="));
+        assert!(!joined.contains("dangerously-skip-permissions"));
+        let workspace = Path::new("/tmp/branchspace-work");
+        let params = codex_thread_start_params(Some(workspace));
+        assert_eq!(params["approvalPolicy"], json!("on-request"));
+        assert_eq!(params["sandbox"], json!("workspace-write"));
+        assert_eq!(params["approvalsReviewer"], json!("user"));
+        assert_eq!(params["cwd"], json!("/tmp/branchspace-work"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_config_is_created_mode_0600_and_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("branchspace-mcp-dir-{}", uuid::Uuid::new_v4()));
+        let path =
+            write_mcp_config(&dir, "http://127.0.0.1:9/mcp/board", "token", &[]).expect("config");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _cleanup = RemoveFile(path.clone());
+        drop(_cleanup);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_group_and_pidfile_reaper() {
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        command.process_group(0);
+        let mut child = command.spawn().expect("sleep");
+        let pid = child.id();
+        kill_process_group(pid).expect("kill");
+        let _ = child.wait();
+        assert!(!process_alive(pid));
+
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        command.process_group(0);
+        let mut child = command.spawn().expect("sleep");
+        let pid = child.id();
+        let root = std::env::temp_dir().join(format!("branchspace-pids-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let comm = current_comm(pid).expect("comm");
+        let planted = root.join("pids.json");
+        std::fs::write(
+            &planted,
+            serde_json::to_vec(&json!({"processes":[{"pid": pid, "comm": comm}]})).expect("json"),
+        )
+        .expect("plant");
+        let reaper = PidfileReaper::open(&root).expect("reaper");
+        let _ = child.wait();
+        assert!(!process_alive(pid));
+        assert!(reaper.tracked_pids().expect("pids").is_empty());
+
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        command.process_group(0);
+        let mut reused = command.spawn().expect("sleep");
+        let reused_pid = reused.id();
+        reaper.track(reused_pid).expect("track");
+        std::fs::write(
+            reaper.path.clone(),
+            serde_json::to_vec(
+                &json!({"processes":[{"pid": reused_pid, "comm": "not-the-process"}]}),
+            )
+            .expect("json"),
+        )
+        .expect("rewrite");
+        reaper.reap_stale().expect("reap");
+        assert!(process_alive(reused_pid));
+        kill_process_group(reused_pid).expect("cleanup");
+        let _ = reused.wait();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detects_cli_agents_without_panicking() {
+        let statuses = detect_cli_agents();
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].agent, CliAgentKind::ClaudeCode);
+        assert_eq!(statuses[1].agent, CliAgentKind::Codex);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_claude_streams_events_and_cleans_config() {
+        let binary = script(
+            "#!/bin/bash\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}}'\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Why\"}}}'\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"Hello\"}'\n",
+        );
+        let dir = std::env::temp_dir().join(format!("branchspace-claude-{}", uuid::Uuid::new_v4()));
+        let (keep, cancel, notify) = control();
+        let (tx, mut rx) = mpsc::channel(8);
+        run_claude_code(CliRun {
+            prompt: "Hi".into(),
+            model_id: Some("claude-sonnet-4-5".into()),
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn".into(),
+            events: tx,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary.clone()),
+            approvals: Arc::new(ApprovalRegistry::new()),
+            mcp_config_dir: Some(dir.clone()),
+            workspace_dir: None,
+            reaper: None,
+            board_id: None,
+            node_id: None,
+            extra_mcp: Vec::new(),
+        })
+        .await
+        .expect("claude");
+        drop(keep);
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::TextDelta { text } if text == "Hello")));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::ReasoningDelta { text } if text == "Why")));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::Done { .. })));
+        let leftover = std::fs::read_dir(&dir).expect("dir").count();
+        assert_eq!(leftover, 0);
+        let _ = std::fs::remove_file(binary);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_codex_routes_approvals_and_deltas() {
+        let binary = script(
+            r#"#!/bin/bash
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+      ;;
+    thread/start)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"threadId\":\"thr_1\"}}"
+      ;;
+    turn/start)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"status\":\"started\"}}"
+      printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"item/commandExecution/requestApproval","params":{"toolName":"board_list_notes","serverId":"codex","input":{"q":1}}}'
+      IFS= read -r _decision
+      printf '%s\n' '{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{"delta":"Hi"}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"turn/completed","params":{"finishReason":"stop"}}'
+      ;;
+  esac
+done
+"#,
+        );
+        let approvals = Arc::new(ApprovalRegistry::new());
+        approvals
+            .resolve(
+                "missing",
+                ApprovalDecision::Accept,
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            )
+            .ok();
+        let (request, mut receiver) = approvals.request_approval(
+            "turn-codex",
+            "codex",
+            "board_list_notes",
+            json!({"seed": true}),
+            None,
+            None,
+        );
+        approvals
+            .resolve(
+                &request.approval_id,
+                ApprovalDecision::AcceptForSession,
+                &request.input_sha256,
+            )
+            .expect("grant");
+        assert_eq!(
+            receiver.try_recv().expect("grant"),
+            ApprovalDecision::AcceptForSession
+        );
+        let (keep, cancel, notify) = control();
+        let (tx, mut rx) = mpsc::channel(8);
+        run_codex_app_server(CliRun {
+            prompt: "Hi".into(),
+            model_id: None,
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn-codex".into(),
+            events: tx,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary.clone()),
+            approvals,
+            mcp_config_dir: None,
+            workspace_dir: None,
+            reaper: None,
+            board_id: Some("board-1".into()),
+            node_id: Some("node-1".into()),
+            extra_mcp: Vec::new(),
+        })
+        .await
+        .expect("codex");
+        drop(keep);
+        let mut saw_text = false;
+        let mut saw_done = false;
+        let mut saw_approval = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                StreamEvent::TextDelta { text } if text == "Hi" => saw_text = true,
+                StreamEvent::Done {
+                    finish_reason: Some(reason),
+                } if reason == "stop" => saw_done = true,
+                StreamEvent::ApprovalRequest { .. } => saw_approval = true,
+                _ => {}
+            }
+        }
+        assert!(saw_text);
+        assert!(saw_done);
+        assert!(saw_approval);
+        let _ = std::fs::remove_file(binary);
+    }
+
+    #[cfg(unix)]
+    fn cli_run(
+        binary: PathBuf,
+        cancel: watch::Receiver<bool>,
+        notify: Arc<Notify>,
+        events: mpsc::Sender<StreamEvent>,
+        reaper: Option<PidfileReaper>,
+    ) -> CliRun {
+        CliRun {
+            prompt: "Hi".into(),
+            model_id: None,
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn-cancel".into(),
+            events,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary),
+            approvals: Arc::new(ApprovalRegistry::new()),
+            mcp_config_dir: Some(std::env::temp_dir()),
+            workspace_dir: None,
+            reaper,
+            board_id: Some("board-1".into()),
+            node_id: Some("node-1".into()),
+            extra_mcp: Vec::new(),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_kills_shell_grandchild_within_grace() {
+        let marker =
+            std::env::temp_dir().join(format!("branchspace-grand-{}", uuid::Uuid::new_v4()));
+        let binary = script(&format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nexec sleep 30\n",
+            marker.display()
+        ));
+        let root =
+            std::env::temp_dir().join(format!("branchspace-cancel-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let reaper = PidfileReaper::open(&root).expect("reaper");
+        let (cancel_tx, cancel_rx, notify) = control();
+        let notify_task = Arc::clone(&notify);
+        let (tx, _rx) = mpsc::channel(4);
+        let reaper_for_run = reaper.clone();
+        let binary_cleanup = binary.clone();
+        let started = Instant::now();
+        let task = tokio::spawn(async move {
+            run_claude_code(cli_run(
+                binary,
+                cancel_rx,
+                notify_task,
+                tx,
+                Some(reaper_for_run),
+            ))
+            .await
+        });
+        let pgid = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(pids) = reaper.tracked_pids() {
+                    if let Some(pid) = pids.first().copied() {
+                        return pid;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("tracked pgid");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if marker.is_file() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("grandchild marker");
+        let _ = cancel_tx.send(true);
+        notify.notify_waiters();
+        let joined = tokio::time::timeout(Duration::from_millis(4500), task)
+            .await
+            .expect("cancel finished under 4.5s");
+        assert!(started.elapsed() < Duration::from_millis(4500));
+        let _ = joined.expect("join");
+        let target = Pid::from_raw(i32::try_from(pgid).expect("pid"));
+        assert!(matches!(
+            killpg(target, None),
+            Err(nix::errno::Errno::ESRCH)
+        ));
+        let grandchild = std::fs::read_to_string(&marker).expect("grandchild pid");
+        let child_pid = grandchild.trim().parse::<i32>().expect("parse grandchild");
+        assert!(matches!(
+            kill(Pid::from_raw(child_pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(binary_cleanup);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn normal_exit_kills_surviving_grandchild() {
+        let marker =
+            std::env::temp_dir().join(format!("branchspace-exit-grand-{}", uuid::Uuid::new_v4()));
+        let binary = script(&format!(
+            "#!/bin/sh\ncat >/dev/null\npid=$(perl -e 'my $p = fork(); if ($p == 0) {{ open STDIN, \"<\", \"/dev/null\"; open STDOUT, \">\", \"/dev/null\"; open STDERR, \">\", \"/dev/null\"; exec \"sleep\", \"60\"; }} print $p;')\necho \"$pid\" > '{}'\nexit 0\n",
+            marker.display()
+        ));
+        let root = std::env::temp_dir().join(format!("branchspace-exit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let reaper = PidfileReaper::open(&root).expect("reaper");
+        let (_keep, cancel, notify) = control();
+        let (tx, _rx) = mpsc::channel(4);
+        run_claude_code(cli_run(binary.clone(), cancel, notify, tx, Some(reaper)))
+            .await
+            .expect("claude exit");
+        let grandchild = std::fs::read_to_string(&marker).expect("grandchild pid");
+        let child_pid = grandchild.trim().parse::<i32>().expect("parse grandchild");
+        assert!(
+            matches!(
+                kill(Pid::from_raw(child_pid), None),
+                Err(nix::errno::Errno::ESRCH)
+            ),
+            "grandchild survived a normal CLI exit"
+        );
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_file(binary);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quit_reaper_kills_session_group_after_leader_exits() {
+        let marker =
+            std::env::temp_dir().join(format!("branchspace-reap-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("branchspace-reap-root-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let reaper = PidfileReaper::open(&root).expect("reaper");
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c");
+        command.arg(format!(
+            "trap '' HUP; sleep 60 & echo $! > '{}'; exit 0",
+            marker.display()
+        ));
+        command.process_group(0);
+        let mut child = command.spawn().expect("shell");
+        let pgid = child.id();
+        reaper.track(pgid).expect("track");
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !marker.is_file() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let grandchild = std::fs::read_to_string(&marker).expect("marker");
+        let child_pid = grandchild.trim().parse::<i32>().expect("parse");
+        assert!(matches!(kill(Pid::from_raw(child_pid), None), Ok(())));
+        std::fs::write(
+            root.join("pids.json"),
+            serde_json::to_vec(&json!({"processes":[{"pid": pgid, "comm": "not-the-process"}]}))
+                .expect("json"),
+        )
+        .expect("rewrite");
+        reaper.reap_stale().expect("stale leaves reused comm");
+        assert!(matches!(kill(Pid::from_raw(child_pid), None), Ok(())));
+        reaper.track(pgid).expect("track again");
+        reaper.reap_all_tracked().expect("quit reap");
+        assert!(matches!(
+            kill(Pid::from_raw(child_pid), None),
+            Err(nix::errno::Errno::ESRCH)
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untrack_drops_session_pgid_so_quit_reap_spares_the_child() {
+        let root =
+            std::env::temp_dir().join(format!("branchspace-untrack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let reaper = PidfileReaper::open(&root).expect("reaper");
+        let mut command = std::process::Command::new("sleep");
+        command.arg("30");
+        command.process_group(0);
+        let mut child = command.spawn().expect("sleep");
+        let pgid = child.id();
+        reaper.track(pgid).expect("track");
+        reaper.untrack(pgid).expect("untrack");
+        reaper.reap_all_tracked().expect("quit reap");
+        assert!(
+            process_alive(pgid),
+            "untracked live child was signaled on quit"
+        );
+        kill_process_group(pgid).expect("cleanup");
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn codex_http_headers_stay_in_env_not_argv() {
+        let secret = "super-secret-header-value";
+        let server = PreparedMcpServer {
+            id: "docs".into(),
+            transport: McpTransport::Http,
+            command: None,
+            args: Vec::new(),
+            url: Some("https://mcp.example/rpc".into()),
+            env: Vec::new(),
+            headers: vec![
+                ("Authorization".into(), format!("Bearer {secret}")),
+                ("X-Api-Key".into(), secret.to_owned()),
+            ],
+        };
+        let args = codex_command_args_with(
+            "http://127.0.0.1:9/mcp/board",
+            std::slice::from_ref(&server),
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains(
+            "mcp_servers.docs.env_http_headers.X-Api-Key=BRANCHSPACE_MCP_HEADER_DOCS_X_API_KEY"
+        ));
+        assert!(
+            joined.contains("mcp_servers.docs.bearer_token_env_var=BRANCHSPACE_MCP_DOCS_BEARER")
+        );
+        assert!(!joined.contains(secret));
+        let env = mcp_process_env(std::slice::from_ref(&server));
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "BRANCHSPACE_MCP_HEADER_DOCS_X_API_KEY" && value == secret));
+        assert!(env
+            .iter()
+            .any(|(key, value)| key == "BRANCHSPACE_MCP_DOCS_BEARER" && value == secret));
+    }
+}

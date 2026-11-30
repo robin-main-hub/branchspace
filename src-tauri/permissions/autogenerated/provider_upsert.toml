@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-provider-upsert"
+description = "Enables the provider_upsert command without any pre-configured scope."
+commands.allow = ["provider_upsert"]
+
+[[permission]]
+identifier = "deny-provider-upsert"
+description = "Denies the provider_upsert command without any pre-configured scope."
+commands.deny = ["provider_upsert"]

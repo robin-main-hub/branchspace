@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-backlinks-compute"
+description = "Enables the vellote_backlinks_compute command without any pre-configured scope."
+commands.allow = ["vellote_backlinks_compute"]
+
+[[permission]]
+identifier = "deny-vellote-backlinks-compute"
+description = "Denies the vellote_backlinks_compute command without any pre-configured scope."
+commands.deny = ["vellote_backlinks_compute"]

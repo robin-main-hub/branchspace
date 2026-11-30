@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-unpublish"
+description = "Enables the share_unpublish command without any pre-configured scope."
+commands.allow = ["share_unpublish"]
+
+[[permission]]
+identifier = "deny-share-unpublish"
+description = "Denies the share_unpublish command without any pre-configured scope."
+commands.deny = ["share_unpublish"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cli-refresh"
+description = "Enables the cli_refresh command without any pre-configured scope."
+commands.allow = ["cli_refresh"]
+
+[[permission]]
+identifier = "deny-cli-refresh"
+description = "Denies the cli_refresh command without any pre-configured scope."
+commands.deny = ["cli_refresh"]

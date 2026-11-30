@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-open-board"
+description = "Enables the quick_open_board command without any pre-configured scope."
+commands.allow = ["quick_open_board"]
+
+[[permission]]
+identifier = "deny-quick-open-board"
+description = "Denies the quick_open_board command without any pre-configured scope."
+commands.deny = ["quick_open_board"]

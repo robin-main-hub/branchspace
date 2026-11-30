@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-table-delete-row"
+description = "Enables the vellote_table_delete_row command without any pre-configured scope."
+commands.allow = ["vellote_table_delete_row"]
+
+[[permission]]
+identifier = "deny-vellote-table-delete-row"
+description = "Denies the vellote_table_delete_row command without any pre-configured scope."
+commands.deny = ["vellote_table_delete_row"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-page-promote-note"
+description = "Enables the vellote_page_promote_note command without any pre-configured scope."
+commands.allow = ["vellote_page_promote_note"]
+
+[[permission]]
+identifier = "deny-vellote-page-promote-note"
+description = "Denies the vellote_page_promote_note command without any pre-configured scope."
+commands.deny = ["vellote_page_promote_note"]

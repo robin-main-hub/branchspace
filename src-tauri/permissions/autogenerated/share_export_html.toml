@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-export-html"
+description = "Enables the share_export_html command without any pre-configured scope."
+commands.allow = ["share_export_html"]
+
+[[permission]]
+identifier = "deny-share-export-html"
+description = "Denies the share_export_html command without any pre-configured scope."
+commands.deny = ["share_export_html"]

@@ -1,0 +1,3616 @@
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::time::Instant;
+
+use branchspace_core::board_mcp::BoardSession;
+use branchspace_core::cli_agents::{
+    run_claude_code, run_codex_app_server, CliRun, PreparedMcpServer,
+};
+use branchspace_core::context::render_board_context_md;
+use branchspace_core::error::CoreError;
+use branchspace_core::mcp_client::{self, RemoteMcp, StdioMcpPool};
+use branchspace_core::models::{
+    AppConfig, ApprovalDecision, ChatMessage, ChatMode, ChatNodeData, ChatStreamRequest,
+    ChatToolHints, CliAgentKind, ContextMode, EditPreset, EditTextAiRequest, GenerateImageRequest,
+    ImageGenState, McpServerConfig, McpTransport, MessagePart, MessageRole, ModelConfig, NodeData,
+    ProviderConfig, ProviderKind, StreamEvent, ToolInvocationView, ToolStatus,
+};
+use branchspace_core::providers::{
+    self, ChatAttachment, ProviderChatItem, ProviderMessage, ProviderToolCall, ProviderToolDef,
+    StreamControl,
+};
+use branchspace_core::secrets::{
+    mcp_env_account, mcp_headers_account, provider_account, SecretExpose,
+};
+use branchspace_core::storage::{streaming_checkpoint_due, NodeMessagePatch, StorageManager};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+use tauri::ipc::Channel;
+use tauri::AppHandle;
+use tokio::sync::{mpsc, oneshot, watch, Notify};
+
+use crate::state::{new_id, now_ms, AppState};
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateTitleRequest {
+    pub board_id: String,
+    pub node_id: String,
+    pub text: String,
+    pub base_revision: u32,
+    #[serde(default)]
+    pub model: Option<ModelConfig>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscribeAudioRequest {
+    pub board_id: String,
+    pub node_id: String,
+    pub base_revision: u32,
+    #[serde(default)]
+    pub grant: Option<branchspace_core::models::FileGrantId>,
+    #[serde(default)]
+    pub audio_base64: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+pub fn resolve_chat_model(
+    node: &ChatNodeData,
+    request: &ChatStreamRequest,
+    config: &AppConfig,
+) -> ModelConfig {
+    if let (Some(provider_id), Some(model_id)) = (&node.provider_id, &node.model_id) {
+        if !provider_id.is_empty() && !model_id.is_empty() {
+            return ModelConfig {
+                provider_id: provider_id.clone(),
+                model_id: model_id.clone(),
+                display_name: None,
+            };
+        }
+    }
+    if !request.model.provider_id.is_empty() && !request.model.model_id.is_empty() {
+        return request.model.clone();
+    }
+    let fallback = match request.chat_mode {
+        ChatMode::Orchestrator => config.default_orchestrator_model.clone(),
+        _ => config.default_chat_model.clone(),
+    };
+    fallback.unwrap_or_else(|| request.model.clone())
+}
+
+const CHAT_ATTACHMENT_TOTAL_MAX_BYTES: usize = 12 * 1024 * 1024;
+const CHAT_ATTACHMENT_MAX_COUNT: usize = 4;
+
+enum AssetRead {
+    Ok(Vec<u8>),
+    TooLarge,
+    IoError,
+}
+
+async fn read_board_asset_bounded(
+    state: &AppState,
+    board_id: &str,
+    folder: &str,
+    storage_name: &str,
+    max_bytes: usize,
+) -> AssetRead {
+    let path = match state
+        .storage
+        .resolve_board_asset_path(board_id, folder, storage_name)
+    {
+        Ok(path) => path,
+        Err(_) => return AssetRead::IoError,
+    };
+    let Ok(metadata) = tokio::fs::metadata(&path).await else {
+        return AssetRead::IoError;
+    };
+    if metadata.len() > max_bytes as u64 {
+        return AssetRead::TooLarge;
+    }
+    tokio::fs::read(path)
+        .await
+        .map_or(AssetRead::IoError, AssetRead::Ok)
+}
+
+fn data_url_bytes(value: &str) -> Option<(String, Vec<u8>)> {
+    let rest = value.strip_prefix("data:")?;
+    let (metadata, encoded) = rest.split_once(";base64,")?;
+    if !matches!(
+        metadata.to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return None;
+    }
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded).ok()?;
+    Some((metadata.to_ascii_lowercase(), bytes))
+}
+
+fn stored_image_mime(storage_name: &str) -> Option<String> {
+    let ext = storage_name.rsplit('.').next()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png".to_owned()),
+        "jpg" | "jpeg" => Some("image/jpeg".to_owned()),
+        "gif" => Some("image/gif".to_owned()),
+        "webp" => Some("image/webp".to_owned()),
+        _ => None,
+    }
+}
+
+fn push_attachment(
+    attachments: &mut Vec<ChatAttachment>,
+    skipped: &mut Vec<(String, String)>,
+    label: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+    max_bytes: usize,
+) -> bool {
+    if attachments.len() >= CHAT_ATTACHMENT_MAX_COUNT
+        || bytes.len() > max_bytes
+        || attachments
+            .iter()
+            .map(|attachment| attachment.bytes.len())
+            .sum::<usize>()
+            .saturating_add(bytes.len())
+            > CHAT_ATTACHMENT_TOTAL_MAX_BYTES
+    {
+        skipped.push((
+            label,
+            "Attachment skipped: exceeds size or per-turn attachment budget.".to_owned(),
+        ));
+        return false;
+    }
+    attachments.push(ChatAttachment {
+        label,
+        mime_type,
+        bytes,
+    });
+    true
+}
+
+async fn process_image_attachment(
+    state: &impl ChatAssetReader,
+    board_id: &str,
+    storage_name: &str,
+    label: String,
+    max_bytes: usize,
+    attachments: &mut Vec<ChatAttachment>,
+    skipped: &mut Vec<(String, String)>,
+) {
+    if let Some((mime_type, bytes)) = data_url_bytes(storage_name) {
+        push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes);
+        return;
+    }
+    let Some(mime_type) = stored_image_mime(storage_name) else {
+        skipped.push((label, "unsupported image format".to_owned()));
+        return;
+    };
+    match state
+        .read_chat_asset(board_id, "images", storage_name, max_bytes)
+        .await
+    {
+        AssetRead::Ok(bytes) => {
+            push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes);
+        }
+        AssetRead::TooLarge => {
+            skipped.push((
+                label,
+                "Attachment skipped: exceeds size or per-turn attachment budget.".to_owned(),
+            ));
+        }
+        AssetRead::IoError => {
+            skipped.push((label, "attachment file could not be read".to_owned()));
+        }
+    }
+}
+
+struct CollectedAttachments {
+    attachments: Vec<ChatAttachment>,
+    skipped: Vec<(String, String)>,
+}
+
+trait ChatAssetReader {
+    fn read_chat_asset(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+        max_bytes: usize,
+    ) -> impl Future<Output = AssetRead> + Send;
+}
+
+impl ChatAssetReader for &AppState {
+    fn read_chat_asset(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+        max_bytes: usize,
+    ) -> impl Future<Output = AssetRead> + Send {
+        read_board_asset_bounded(self, board_id, folder, storage_name, max_bytes)
+    }
+}
+
+fn cli_attachment_skips(
+    board: &branchspace_core::models::BoardDocument,
+    source_ids: &[String],
+) -> CollectedAttachments {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut skipped = Vec::new();
+    for source_id in source_ids {
+        let Some(node) = nodes_by_id.get(source_id.as_str()) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Image(image) => {
+                if image
+                    .storage_name
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty())
+                {
+                    skipped.push((
+                        image.alt.clone().unwrap_or_else(|| "image".to_owned()),
+                        "CLI agent providers do not support direct binary attachments".to_owned(),
+                    ));
+                }
+            }
+            NodeData::Sketch(sketch) => {
+                if sketch
+                    .storage_name
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty())
+                {
+                    skipped.push((
+                        format!("[sketch: {} strokes]", sketch.strokes.len()),
+                        "CLI agent providers do not support direct binary attachments".to_owned(),
+                    ));
+                }
+            }
+            NodeData::Document(document) => {
+                let is_pdf = document
+                    .meta
+                    .extension
+                    .as_deref()
+                    .map(|extension| extension.trim_start_matches('.'))
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                    || document
+                        .meta
+                        .mime
+                        .as_deref()
+                        .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"));
+                if is_pdf
+                    && document
+                        .meta
+                        .storage_name
+                        .as_deref()
+                        .is_some_and(|name| !name.is_empty())
+                {
+                    skipped.push((
+                        document.meta.display_name.clone(),
+                        "CLI agent providers do not support direct binary attachments".to_owned(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    CollectedAttachments {
+        attachments: Vec::new(),
+        skipped,
+    }
+}
+
+async fn collect_chat_attachments(
+    state: impl ChatAssetReader,
+    board: &branchspace_core::models::BoardDocument,
+    provider_kind: ProviderKind,
+    model_id: &str,
+    source_ids: &[String],
+) -> CollectedAttachments {
+    let mut attachments = Vec::new();
+    let mut skipped = Vec::new();
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    for source_id in source_ids {
+        let Some(node) = nodes_by_id.get(source_id.as_str()) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Image(image) => {
+                let storage_name = image.storage_name.as_deref().unwrap_or_default();
+                let label = image.alt.clone().unwrap_or_else(|| "image".to_owned());
+                if storage_name.is_empty() {
+                    continue;
+                }
+                if !providers::provider_supports_vision(provider_kind, model_id) {
+                    skipped.push((
+                        label,
+                        format!("Image not sent: {model_id} does not support image input."),
+                    ));
+                    continue;
+                }
+                let max_bytes = providers::provider_max_image_bytes(provider_kind);
+                process_image_attachment(
+                    &state,
+                    &board.id,
+                    storage_name,
+                    label,
+                    max_bytes,
+                    &mut attachments,
+                    &mut skipped,
+                )
+                .await;
+            }
+            NodeData::Sketch(sketch) => {
+                let Some(storage_name) = sketch.storage_name.as_deref() else {
+                    continue;
+                };
+                let label = format!("[sketch: {} strokes]", sketch.strokes.len());
+                if !providers::provider_supports_vision(provider_kind, model_id) {
+                    skipped.push((
+                        label,
+                        format!("Image not sent: {model_id} does not support image input."),
+                    ));
+                    continue;
+                }
+                let max_bytes = providers::provider_max_image_bytes(provider_kind);
+                process_image_attachment(
+                    &state,
+                    &board.id,
+                    storage_name,
+                    label,
+                    max_bytes,
+                    &mut attachments,
+                    &mut skipped,
+                )
+                .await;
+            }
+            NodeData::Document(document) => {
+                let supports_pdf = providers::provider_supports_pdf(provider_kind, model_id);
+                let label = document.meta.display_name.clone();
+                let is_pdf = document
+                    .meta
+                    .extension
+                    .as_deref()
+                    .map(|extension| extension.trim_start_matches('.'))
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                    || document
+                        .meta
+                        .mime
+                        .as_deref()
+                        .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"));
+                if !supports_pdf || !is_pdf {
+                    if is_pdf
+                        && document
+                            .meta
+                            .storage_name
+                            .as_deref()
+                            .is_some_and(|name| !name.is_empty())
+                    {
+                        skipped.push((
+                            label,
+                            format!(
+                                "PDF binary not sent: {model_id} does not support native PDF attachments (extracted text context used if available)."
+                            ),
+                        ));
+                    }
+                    continue;
+                }
+                let Some(storage_name) = document.meta.storage_name.as_deref() else {
+                    continue;
+                };
+                let max_bytes = providers::provider_max_image_bytes(provider_kind);
+                match state
+                    .read_chat_asset(&board.id, "files", storage_name, max_bytes)
+                    .await
+                {
+                    AssetRead::Ok(bytes) => {
+                        push_attachment(
+                            &mut attachments,
+                            &mut skipped,
+                            label,
+                            "application/pdf".to_owned(),
+                            bytes,
+                            max_bytes,
+                        );
+                    }
+                    AssetRead::TooLarge => {
+                        skipped.push((
+                            label,
+                            "Attachment skipped: exceeds size or per-turn attachment budget."
+                                .to_owned(),
+                        ));
+                    }
+                    AssetRead::IoError => {
+                        skipped.push((label, "attachment file could not be read".to_owned()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    CollectedAttachments {
+        attachments,
+        skipped,
+    }
+}
+
+pub fn cli_kind(provider_id: &str) -> Option<CliAgentKind> {
+    match provider_id {
+        "claude-code" => Some(CliAgentKind::ClaudeCode),
+        "codex" => Some(CliAgentKind::Codex),
+        _ => None,
+    }
+}
+
+pub fn mention_node_ids(text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = text;
+    while let Some(index) = rest.find("](node://") {
+        let start = index + "](node://".len();
+        let tail = &rest[start..];
+        let end = tail.find(')').unwrap_or(tail.len());
+        let id = &tail[..end];
+        if !id.is_empty()
+            && !id.chars().any(char::is_whitespace)
+            && !ids.iter().any(|seen| seen == id)
+        {
+            ids.push(id.to_owned());
+        }
+        rest = &tail[end..];
+    }
+    ids
+}
+
+pub fn ancestor_ids(board: &branchspace_core::models::BoardDocument, target: &str) -> Vec<String> {
+    let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &board.edges {
+        incoming
+            .entry(edge.target.as_str())
+            .or_default()
+            .push(edge.source.as_str());
+    }
+    for sources in incoming.values_mut() {
+        sources.sort_unstable();
+    }
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    walk_ancestors(&incoming, target, target, &mut seen, &mut ordered);
+    ordered
+}
+
+fn walk_ancestors(
+    incoming: &HashMap<&str, Vec<&str>>,
+    target: &str,
+    current: &str,
+    seen: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) {
+    if !seen.insert(current.to_owned()) {
+        return;
+    }
+    if let Some(sources) = incoming.get(current) {
+        for source in sources {
+            walk_ancestors(incoming, target, source, seen, ordered);
+        }
+    }
+    if current != target {
+        ordered.push(current.to_owned());
+    }
+}
+
+pub fn build_provider_messages(
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+    prompt: &str,
+    mode: ContextMode,
+    persona: Option<&str>,
+    files: &HashMap<String, String>,
+    tool_hints: Option<&ChatToolHints>,
+) -> Vec<ProviderMessage> {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut selected_ids = Vec::new();
+    if mode == ContextMode::Smart {
+        for id in ancestor_ids(board, node_id) {
+            if nodes_by_id.contains_key(id.as_str()) {
+                selected_ids.push(id);
+            }
+        }
+    }
+    for id in mention_node_ids(prompt) {
+        if id != node_id
+            && nodes_by_id.contains_key(id.as_str())
+            && !selected_ids.iter().any(|seen| seen == &id)
+        {
+            selected_ids.push(id);
+        }
+    }
+    let selected: Vec<_> = selected_ids
+        .iter()
+        .filter_map(|id| nodes_by_id.get(id.as_str()).copied())
+        .cloned()
+        .collect();
+    let mut context_board = board.clone();
+    context_board.nodes = selected;
+    let rendered = render_board_context_md(&context_board, files);
+    let mut system = String::new();
+    if let Some(persona) = persona.filter(|text| !text.trim().is_empty()) {
+        system.push_str(persona);
+        system.push_str("\n\n");
+    }
+    system.push_str(&rendered);
+    if let Some(hints) = tool_hints {
+        // The same system directive is used for every provider, including Google
+        // when web search is requested and no custom MCP tools are attached.
+        // A google_search grounding field is not added to the JSON body, so
+        // custom, OpenAI, and Ollama endpoints cannot fail with HTTP 400.
+        if let Some(directive) = branchspace_core::providers::tool_preference_directive(
+            hints.web_search,
+            hints.image_gen,
+            hints.code_exec,
+        ) {
+            if !system.trim().is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(&directive);
+        }
+    }
+    let mut messages = Vec::new();
+    if !system.trim().is_empty() {
+        messages.push(ProviderMessage {
+            role: "system".to_owned(),
+            content: system,
+            attachments: Vec::new(),
+        });
+    }
+    if let Some(node) = nodes_by_id.get(node_id) {
+        if let NodeData::Chat(chat) = &node.data {
+            for message in &chat.messages {
+                if message.is_streaming {
+                    continue;
+                }
+                let content = message_text(message);
+                if content.is_empty() {
+                    continue;
+                }
+                let role = match message.role {
+                    MessageRole::Assistant => "assistant",
+                    MessageRole::System => "system",
+                    MessageRole::Tool => "tool",
+                    MessageRole::User => "user",
+                };
+                messages.push(ProviderMessage {
+                    role: role.to_owned(),
+                    content,
+                    attachments: Vec::new(),
+                });
+            }
+        }
+    }
+    let already_ends_with_prompt = messages
+        .last()
+        .is_some_and(|last| last.role == "user" && last.content.trim() == prompt.trim());
+    if !already_ends_with_prompt {
+        messages.push(ProviderMessage {
+            role: "user".to_owned(),
+            content: prompt.to_owned(),
+            attachments: Vec::new(),
+        });
+    }
+    messages
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_provider_messages_with_attachments(
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+    prompt: &str,
+    mode: ContextMode,
+    persona: Option<&str>,
+    files: &HashMap<String, String>,
+    tool_hints: Option<&ChatToolHints>,
+    attachments: &[ChatAttachment],
+) -> Vec<ProviderMessage> {
+    let mut messages =
+        build_provider_messages(board, node_id, prompt, mode, persona, files, tool_hints);
+    let Some(last) = messages.last_mut().filter(|message| message.role == "user") else {
+        return messages;
+    };
+    last.attachments.extend(attachments.iter().cloned());
+    messages
+}
+
+fn selected_attachment_node_ids(
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+    prompt: &str,
+    mode: ContextMode,
+) -> Vec<String> {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut selected_ids = Vec::new();
+    if mode != ContextMode::Isolated {
+        for id in ancestor_ids(board, node_id) {
+            if nodes_by_id.contains_key(id.as_str()) {
+                selected_ids.push(id);
+            }
+        }
+    }
+    for id in mention_node_ids(prompt) {
+        if id != node_id
+            && nodes_by_id.contains_key(id.as_str())
+            && !selected_ids.iter().any(|seen| seen == &id)
+        {
+            selected_ids.push(id);
+        }
+    }
+    let mut expanded = selected_ids.clone();
+    for id in &selected_ids {
+        let Some(node) = nodes_by_id.get(id.as_str()) else {
+            continue;
+        };
+        if matches!(node.data, NodeData::Group(_) | NodeData::Deck(_)) {
+            for child in &board.nodes {
+                if child.parent_id.as_deref() == Some(id.as_str())
+                    && !expanded.iter().any(|seen| seen == &child.id)
+                {
+                    expanded.push(child.id.clone());
+                }
+            }
+        }
+    }
+    expanded
+}
+
+fn reference_image_prompt(
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+) -> String {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let references: Vec<_> = board
+        .edges
+        .iter()
+        .filter(|edge| edge.target == node_id)
+        .filter_map(|edge| nodes_by_id.get(edge.source.as_str()))
+        .filter_map(|node| match &node.data {
+            NodeData::Image(image) => {
+                let storage_name = image.storage_name.as_deref().unwrap_or_default();
+                let description = image
+                    .alt
+                    .clone()
+                    .filter(|alt| !alt.trim().is_empty())
+                    .or_else(|| {
+                        (!storage_name.is_empty() && !storage_name.starts_with("data:"))
+                            .then(|| storage_name.to_owned())
+                    })
+                    .unwrap_or_else(|| "connected image".to_owned());
+                Some(format!("- image reference: {description}"))
+            }
+            NodeData::Sketch(sketch) => Some(format!(
+                "- sketch reference: {} strokes",
+                sketch.strokes.len()
+            )),
+            _ => None,
+        })
+        .collect();
+    if references.is_empty() {
+        return String::new();
+    }
+    format!(
+        "[Reference visuals]\n{}\nConnected reference context:",
+        references.join("\n")
+    )
+}
+
+fn message_text(message: &ChatMessage) -> String {
+    let mut text = String::new();
+    for part in &message.parts {
+        match part {
+            MessagePart::Text { text: part } | MessagePart::Reasoning { text: part } => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(part);
+            }
+            MessagePart::Tool { invocation } => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&invocation.tool_name);
+            }
+            MessagePart::Image { alt, .. } => {
+                if let Some(alt) = alt {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(alt);
+                }
+            }
+        }
+    }
+    text
+}
+
+pub fn persona_text(
+    config: &AppConfig,
+    node: &ChatNodeData,
+    request_persona_id: Option<&str>,
+) -> Option<String> {
+    let id = request_persona_id
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            node.extra
+                .get("personaId")
+                .and_then(|value| value.as_str())
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        })?;
+    config
+        .personas
+        .iter()
+        .find(|persona| persona.id == id)
+        .map(|persona| persona.prompt.clone())
+}
+
+struct TurnCleanupGuard<'a> {
+    state: &'a AppState,
+    turn_id: String,
+    armed: bool,
+}
+
+impl TurnCleanupGuard<'_> {
+    fn arm<'a>(state: &'a AppState, turn_id: &str) -> TurnCleanupGuard<'a> {
+        TurnCleanupGuard {
+            state,
+            turn_id: turn_id.to_owned(),
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TurnCleanupGuard<'_> {
+    fn drop(&mut self) {
+        self.state.approvals.cancel_turn(&self.turn_id);
+        if self.armed {
+            self.state.turns.remove(&self.turn_id);
+            self.state.board_mcp.revoke_session(&self.turn_id);
+        }
+    }
+}
+
+pub async fn chat_stream(
+    app: &AppHandle,
+    state: &AppState,
+    request: ChatStreamRequest,
+    channel: Channel<StreamEvent>,
+) -> Result<u32, CoreError> {
+    branchspace_core::security::validate_entity_id(&request.board_id)?;
+    branchspace_core::security::validate_entity_id(&request.node_id)?;
+    let board = state.storage.load_board(&request.board_id).await?;
+    state.forwarder.track(&request.board_id);
+    let node = board
+        .nodes
+        .iter()
+        .find(|node| node.id == request.node_id)
+        .ok_or(CoreError::InvalidId)?;
+    let NodeData::Chat(chat) = &node.data else {
+        return Err(CoreError::InvalidId);
+    };
+    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let model = resolve_chat_model(chat, &request, &config);
+    let mut files = HashMap::new();
+    for context_node in &board.nodes {
+        if let Ok(text) = state
+            .storage
+            .read_node_document_text(&board.id, &context_node.id)
+        {
+            files.insert(context_node.id.clone(), text);
+        }
+    }
+    let provider = config
+        .providers
+        .iter()
+        .find(|provider| provider.id == model.provider_id)
+        .cloned()
+        .ok_or(CoreError::ProviderError)?;
+    let collected_attachments = if cli_kind(&model.provider_id).is_some() {
+        cli_attachment_skips(
+            &board,
+            &selected_attachment_node_ids(
+                &board,
+                &request.node_id,
+                &request.text,
+                request.context_mode,
+            ),
+        )
+    } else {
+        collect_chat_attachments(
+            state,
+            &board,
+            provider.kind,
+            &model.model_id,
+            &selected_attachment_node_ids(
+                &board,
+                &request.node_id,
+                &request.text,
+                request.context_mode,
+            ),
+        )
+        .await
+    };
+    for (label, reason) in &collected_attachments.skipped {
+        let _ = channel.send(StreamEvent::AttachmentSkipped {
+            label: label.clone(),
+            reason: reason.clone(),
+        });
+    }
+    let attachments = collected_attachments.attachments;
+    let messages = build_provider_messages_with_attachments(
+        &board,
+        &request.node_id,
+        &request.text,
+        request.context_mode,
+        persona_text(&config, chat, request.persona_id.as_deref()).as_deref(),
+        &files,
+        request.tool_hints.as_ref(),
+        &attachments,
+    );
+    let turn_id = new_id();
+    let existing_assistant_id = chat
+        .messages
+        .last()
+        .filter(|msg| msg.role == MessageRole::Assistant && msg.is_streaming)
+        .map(|msg| msg.id.clone());
+    let existing_user = chat
+        .messages
+        .iter()
+        .rev()
+        .find(|msg| msg.role == MessageRole::User && !msg.is_streaming);
+    let user_already_staged =
+        existing_user.is_some_and(|msg| message_text(msg).trim() == request.text.trim());
+    let mut revision = request.base_revision;
+    let parent_user_id = if user_already_staged {
+        existing_user.map(|msg| msg.id.clone())
+    } else {
+        let user_message = ChatMessage {
+            id: new_id(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                text: request.text.clone(),
+            }],
+            created_at: now_ms(),
+            is_streaming: false,
+            parent_message_id: None,
+        };
+        let uid = user_message.id.clone();
+        revision = state
+            .storage
+            .patch_node_message_latest(
+                &request.board_id,
+                NodeMessagePatch {
+                    node_id: request.node_id.clone(),
+                    message: user_message,
+                },
+            )
+            .await?;
+        Some(uid)
+    };
+    let mut assistant = ChatMessage {
+        id: existing_assistant_id.unwrap_or_else(new_id),
+        role: MessageRole::Assistant,
+        parts: Vec::new(),
+        created_at: now_ms(),
+        is_streaming: true,
+        parent_message_id: parent_user_id,
+    };
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let notify = std::sync::Arc::new(Notify::new());
+    state.turns.insert(
+        turn_id.clone(),
+        crate::state::TurnSlot {
+            board_id: request.board_id.clone(),
+            node_id: request.node_id.clone(),
+            cancel: cancel_tx,
+            notify: std::sync::Arc::clone(&notify),
+        },
+    );
+    let mut cleanup = TurnCleanupGuard::arm(state, &turn_id);
+    let mut watcher = cancel_rx.clone();
+    let mut provider_finish = None;
+    let result = if let Some(kind) = cli_kind(&model.provider_id) {
+        run_cli_turn(
+            state,
+            &request,
+            &model,
+            &messages,
+            kind,
+            &turn_id,
+            cancel_rx,
+            notify,
+            chat.workspace_grant.as_ref(),
+            &channel,
+            &mut assistant,
+            &mut revision,
+            &mut watcher,
+            &mut provider_finish,
+        )
+        .await
+    } else {
+        let secret = provider_secret(state, &provider.id)?;
+        run_provider_turn(
+            state,
+            &request,
+            &provider,
+            &secret,
+            &model.model_id,
+            &messages,
+            &turn_id,
+            cancel_rx,
+            notify,
+            &channel,
+            &mut assistant,
+            &mut revision,
+            &mut watcher,
+            &mut provider_finish,
+        )
+        .await
+    };
+    assistant.is_streaming = false;
+    state.approvals.cancel_turn(&turn_id);
+    let committed = state
+        .storage
+        .commit_message_final_latest(&request.board_id, &request.node_id, assistant)
+        .await;
+    cleanup.disarm();
+    state.turns.remove(&turn_id);
+    state.board_mcp.revoke_session(&turn_id);
+    if committed.is_ok() {
+        state.sync.trigger_auto_push(
+            app.clone(),
+            Arc::clone(&state.storage),
+            Arc::clone(&state.secrets),
+            request.board_id.clone(),
+        );
+    }
+    let committed_revision = match committed {
+        Ok(revision) => revision,
+        Err(error) => {
+            let _ = channel.send(StreamEvent::Error {
+                message: error.to_string(),
+            });
+            let _ = channel.send(StreamEvent::Done {
+                finish_reason: Some("error".to_owned()),
+            });
+            return Err(error);
+        }
+    };
+    let cancelled = watcher.borrow().to_owned();
+    let finish = terminal_finish_reason(cancelled, provider_finish.as_deref(), result.is_err());
+    let _ = channel.send(StreamEvent::Done {
+        finish_reason: Some(finish),
+    });
+    result?;
+    Ok(committed_revision)
+}
+
+enum PumpEnd {
+    Drained,
+    ChannelClosed,
+}
+
+async fn await_cancelled_producer<T>(
+    pump_res: Result<PumpEnd, CoreError>,
+    cancel: impl FnOnce(),
+    producer: tokio::task::JoinHandle<Result<T, CoreError>>,
+) -> Result<Result<T, CoreError>, CoreError> {
+    let cancel_first = match &pump_res {
+        Err(_) | Ok(PumpEnd::ChannelClosed) => true,
+        Ok(PumpEnd::Drained) => false,
+    };
+    if cancel_first {
+        cancel();
+    }
+    let producer_res = producer.await;
+    pump_res?;
+    match producer_res {
+        Ok(result) => Ok(result),
+        Err(_) => Err(CoreError::ProcessError),
+    }
+}
+
+const MAX_TOOL_ROUNDS: usize = 8;
+const MAX_TOOL_CALLS_PER_TURN: usize = 24;
+const MAX_TOOL_OUTPUT_BYTES: usize = 32 * 1024;
+const TOOL_DENIED: &str = "Tool call denied by user";
+
+struct McpSecretMaterial {
+    env_json: String,
+    header_json: String,
+    secret_values: Vec<String>,
+}
+
+struct McpToolBinding {
+    safe_name: String,
+    server: McpServerConfig,
+    original_name: String,
+    env_json: String,
+    def: ProviderToolDef,
+}
+
+struct McpTurnBindings {
+    tools: Vec<McpToolBinding>,
+    remotes: HashMap<String, RemoteMcp>,
+    secret_values: Vec<String>,
+}
+
+struct ProviderToolTurn<'a> {
+    provider: &'a ProviderConfig,
+    secret: &'a str,
+    model_id: &'a str,
+    messages: &'a [ProviderMessage],
+    bindings: &'a McpTurnBindings,
+    approvals: &'a branchspace_core::approvals::ApprovalRegistry,
+    pool: &'a StdioMcpPool,
+    turn_id: &'a str,
+    node_id: &'a str,
+    board_id: &'a str,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_provider_turn(
+    state: &AppState,
+    request: &ChatStreamRequest,
+    provider: &ProviderConfig,
+    secret: &str,
+    model_id: &str,
+    messages: &[ProviderMessage],
+    turn_id: &str,
+    cancel_rx: watch::Receiver<bool>,
+    notify: std::sync::Arc<Notify>,
+    channel: &Channel<StreamEvent>,
+    assistant: &mut ChatMessage,
+    revision: &mut u32,
+    watcher: &mut watch::Receiver<bool>,
+    provider_finish: &mut Option<String>,
+) -> Result<(), CoreError> {
+    let bindings = discover_from_state(state).await;
+    let (tx, rx) = mpsc::channel(64);
+    let control = StreamControl {
+        cancel: cancel_rx,
+        notify,
+        reasoning_effort: request.reasoning_effort,
+    };
+    let provider = provider.clone();
+    let secret = secret.to_owned();
+    let model_id = model_id.to_owned();
+    let messages = messages.to_vec();
+    let approvals = std::sync::Arc::clone(&state.approvals);
+    let pool = std::sync::Arc::clone(&state.mcp_pool);
+    let node_id = request.node_id.clone();
+    let board_id = request.board_id.clone();
+    let turn = turn_id.to_owned();
+    let producer = tokio::spawn(async move {
+        let turn_ctx = ProviderToolTurn {
+            provider: &provider,
+            secret: &secret,
+            model_id: &model_id,
+            messages: &messages,
+            bindings: &bindings,
+            approvals: approvals.as_ref(),
+            pool: pool.as_ref(),
+            turn_id: &turn,
+            node_id: &node_id,
+            board_id: &board_id,
+        };
+        drive_mcp_provider_turn(turn_ctx, tx, control).await
+    });
+    let pump_res = pump_events(
+        state,
+        request,
+        rx,
+        channel,
+        assistant,
+        revision,
+        watcher,
+        provider_finish,
+    )
+    .await;
+    let produced =
+        await_cancelled_producer(pump_res, || state.cancel_turn(turn_id), producer).await?;
+    match produced {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = channel.send(StreamEvent::Error {
+                message: error.to_string(),
+            });
+            Err(error)
+        }
+    }
+}
+
+async fn discover_from_state(state: &AppState) -> McpTurnBindings {
+    let servers = match state.storage.load_config() {
+        Ok(config) => config.mcp_servers,
+        Err(_) => return empty_bindings(),
+    };
+    discover_mcp_tools(&servers, state.mcp_pool.as_ref(), |server| {
+        let env = secret_pairs(state, &mcp_env_account(&server.id));
+        let headers = secret_pairs(state, &mcp_headers_account(&server.id));
+        let mut secret_values = Vec::new();
+        secret_values.extend(env.iter().map(|(_, value)| value.clone()));
+        secret_values.extend(headers.iter().map(|(_, value)| value.clone()));
+        McpSecretMaterial {
+            env_json: pairs_json(&env),
+            header_json: pairs_json(&headers),
+            secret_values,
+        }
+    })
+    .await
+}
+
+fn empty_bindings() -> McpTurnBindings {
+    McpTurnBindings {
+        tools: Vec::new(),
+        remotes: HashMap::new(),
+        secret_values: Vec::new(),
+    }
+}
+
+async fn discover_mcp_tools(
+    servers: &[McpServerConfig],
+    pool: &StdioMcpPool,
+    material: impl Fn(&McpServerConfig) -> McpSecretMaterial,
+) -> McpTurnBindings {
+    let mut prepared = Vec::new();
+    for server in servers {
+        if !server.enabled || mcp_client::validate_mcp_config(server).is_err() {
+            continue;
+        }
+        let secrets = material(server);
+        match server.transport {
+            McpTransport::Stdio => {
+                let listed = tokio::time::timeout(
+                    mcp_client::MCP_CONNECT_TIMEOUT,
+                    pool.list_tools(server, &secrets.env_json),
+                )
+                .await;
+                let Ok(Ok(tools)) = listed else {
+                    continue;
+                };
+                prepared.push((server.clone(), secrets, None, tools));
+            }
+            McpTransport::Http | McpTransport::Sse => {
+                let connected = tokio::time::timeout(mcp_client::MCP_CONNECT_TIMEOUT, async {
+                    let remote = mcp_client::connect_remote(server, &secrets.header_json).await?;
+                    let tools =
+                        tokio::time::timeout(mcp_client::MCP_CONNECT_TIMEOUT, remote.list_tools())
+                            .await
+                            .map_err(|_| CoreError::ProviderError)??;
+                    Ok::<_, CoreError>((remote, tools))
+                })
+                .await;
+                let Ok(Ok((remote, tools))) = connected else {
+                    continue;
+                };
+                prepared.push((server.clone(), secrets, Some(remote), tools));
+            }
+        }
+    }
+    let pairs: Vec<(String, String)> = prepared
+        .iter()
+        .flat_map(|(server, _, _, tools)| {
+            tools
+                .iter()
+                .map(|tool| (server.id.clone(), tool.name.clone()))
+        })
+        .collect();
+    let names = providers::assign_mcp_tool_names(&pairs);
+    let mut bindings = empty_bindings();
+    let mut name_index = 0usize;
+    for (server, secrets, remote, tools) in prepared {
+        bindings
+            .secret_values
+            .extend(secrets.secret_values.iter().cloned());
+        if let Some(remote) = remote {
+            bindings.remotes.insert(server.id.clone(), remote);
+        }
+        for tool in tools {
+            let Some(safe_name) = names.get(name_index).cloned() else {
+                break;
+            };
+            name_index += 1;
+            bindings.tools.push(McpToolBinding {
+                safe_name: safe_name.clone(),
+                server: server.clone(),
+                original_name: tool.name,
+                env_json: secrets.env_json.clone(),
+                def: ProviderToolDef {
+                    name: safe_name,
+                    description: tool.description,
+                    input_schema: tool.input_schema,
+                },
+            });
+        }
+    }
+    bindings
+}
+
+async fn drive_mcp_provider_turn(
+    turn: ProviderToolTurn<'_>,
+    events: mpsc::Sender<StreamEvent>,
+    control: StreamControl,
+) -> Result<(), CoreError> {
+    if turn.bindings.tools.is_empty() {
+        return providers::stream_chat(
+            turn.provider,
+            turn.secret,
+            turn.model_id,
+            turn.messages,
+            events,
+            control,
+        )
+        .await;
+    }
+    let defs: Vec<ProviderToolDef> = turn
+        .bindings
+        .tools
+        .iter()
+        .map(|tool| tool.def.clone())
+        .collect();
+    let mut items: Vec<ProviderChatItem> = turn
+        .messages
+        .iter()
+        .map(|message| ProviderChatItem::Message {
+            role: message.role.clone(),
+            content: message.content.clone(),
+            attachments: message.attachments.clone(),
+        })
+        .collect();
+    let mut calls_used = 0usize;
+    for round in 0..MAX_TOOL_ROUNDS {
+        if cancelled(&control) {
+            return Ok(());
+        }
+        let output = providers::stream_chat_with_tools(
+            turn.provider,
+            turn.secret,
+            turn.model_id,
+            &items,
+            &defs,
+            events.clone(),
+            control.clone(),
+            true,
+            round,
+        )
+        .await?;
+        if cancelled(&control) {
+            return Ok(());
+        }
+        if output.tool_calls.is_empty() {
+            return Ok(());
+        }
+        let mut results = Vec::new();
+        for call in &output.tool_calls {
+            if cancelled(&control) {
+                return Ok(());
+            }
+            let executed = if calls_used >= MAX_TOOL_CALLS_PER_TURN {
+                limit_result(call, &events).await
+            } else {
+                calls_used += 1;
+                execute_tool_call(&turn, call, &events, &control).await
+            };
+            if executed.stop {
+                return Ok(());
+            }
+            results.push(executed.item);
+        }
+        items.push(ProviderChatItem::AssistantCall {
+            text: output.assistant_text,
+            calls: output.tool_calls,
+            thinking: output.thinking,
+        });
+        items.extend(results);
+    }
+    if !cancelled(&control) {
+        let _ = events
+            .send(StreamEvent::Done {
+                finish_reason: Some("max_tool_rounds".to_owned()),
+            })
+            .await;
+    }
+    Ok(())
+}
+
+fn cancelled(control: &StreamControl) -> bool {
+    *control.cancel.borrow()
+}
+
+async fn until_cancelled(control: &StreamControl) {
+    if cancelled(control) {
+        return;
+    }
+    let notified = control.notify.notified();
+    tokio::pin!(notified);
+    let mut cancel = control.cancel.clone();
+    let mut watch_open = true;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut notified => return,
+            changed = cancel.changed(), if watch_open => {
+                match changed {
+                    Ok(()) if *cancel.borrow() => return,
+                    Ok(()) => {}
+                    Err(_) => {
+                        watch_open = false;
+                        if *cancel.borrow() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ToolFollowUp {
+    item: ProviderChatItem,
+    stop: bool,
+}
+
+async fn execute_tool_call(
+    turn: &ProviderToolTurn<'_>,
+    call: &ProviderToolCall,
+    events: &mpsc::Sender<StreamEvent>,
+    control: &StreamControl,
+) -> ToolFollowUp {
+    let secrets = redact_list(turn);
+    let binding = turn
+        .bindings
+        .tools
+        .iter()
+        .find(|tool| tool.safe_name == call.name);
+    let Some(binding) = binding else {
+        if !send_tool_start(events, call, &call.name).await {
+            return stopped_follow_up(call);
+        }
+        return finish_follow_up(
+            call,
+            &json!({"error": "Unknown tool"}),
+            true,
+            false,
+            events,
+            &secrets,
+        )
+        .await;
+    };
+    let display = format!("{}/{}", binding.server.id, binding.original_name);
+    if !send_tool_start(events, call, &display).await {
+        return stopped_follow_up(call);
+    }
+    if cancelled(control) {
+        return finish_follow_up(call, &denied_value(), true, true, events, &secrets).await;
+    }
+    let (approval, receiver) = turn.approvals.request_approval(
+        turn.turn_id,
+        &binding.server.id,
+        &binding.original_name,
+        call.arguments.clone(),
+        Some(turn.node_id.to_owned()),
+        Some(turn.board_id.to_owned()),
+    );
+    if events
+        .send(StreamEvent::ApprovalRequest { approval })
+        .await
+        .is_err()
+    {
+        turn.approvals.cancel_turn(turn.turn_id);
+        return stopped_follow_up(call);
+    }
+    let closed = events.closed();
+    tokio::pin!(closed);
+    let decision = tokio::select! {
+        biased;
+        _ = &mut closed => {
+            turn.approvals.cancel_turn(turn.turn_id);
+            return stopped_follow_up(call);
+        }
+        decision = wait_for_decision(receiver, control) => decision,
+    };
+    let accepted = matches!(
+        decision,
+        Some(ApprovalDecision::Accept | ApprovalDecision::AcceptForSession)
+    );
+    if cancelled(control) || !accepted {
+        let stop = cancelled(control) || matches!(decision, None | Some(ApprovalDecision::Cancel));
+        return finish_follow_up(call, &denied_value(), true, stop, events, &secrets).await;
+    }
+    if cancelled(control) {
+        return finish_follow_up(call, &denied_value(), true, true, events, &secrets).await;
+    }
+    let invocation = async {
+        match binding.server.transport {
+            McpTransport::Stdio => {
+                turn.pool
+                    .call_tool(
+                        &binding.server,
+                        &binding.env_json,
+                        &binding.original_name,
+                        call.arguments.clone(),
+                    )
+                    .await
+            }
+            McpTransport::Http | McpTransport::Sse => {
+                if let Some(remote) = turn.bindings.remotes.get(&binding.server.id) {
+                    remote
+                        .call_tool(&binding.original_name, call.arguments.clone())
+                        .await
+                } else {
+                    Err(CoreError::ProviderError)
+                }
+            }
+        }
+    };
+    tokio::pin!(invocation);
+    let ran = tokio::select! {
+        biased;
+        _ = until_cancelled(control) => {
+            return finish_follow_up(call, &denied_value(), true, true, events, &secrets).await;
+        }
+        result = &mut invocation => result,
+    };
+    match ran {
+        Ok(value) => {
+            let failed = value
+                .get("isError")
+                .and_then(|item| item.as_bool())
+                .unwrap_or(false);
+            finish_follow_up(call, &value, failed, false, events, &secrets).await
+        }
+        Err(_) => {
+            finish_follow_up(
+                call,
+                &json!({"error": redact_text("Tool execution failed", &secrets)}),
+                true,
+                false,
+                events,
+                &secrets,
+            )
+            .await
+        }
+    }
+}
+
+async fn send_tool_start(
+    events: &mpsc::Sender<StreamEvent>,
+    call: &ProviderToolCall,
+    display: &str,
+) -> bool {
+    events
+        .send(StreamEvent::ToolCallStart {
+            tool_call_id: call.id.clone(),
+            tool_name: display.to_owned(),
+            input: call.arguments.clone(),
+        })
+        .await
+        .is_ok()
+}
+
+fn redact_list(turn: &ProviderToolTurn<'_>) -> Vec<String> {
+    let mut secrets = turn.bindings.secret_values.clone();
+    if !turn.secret.is_empty() {
+        secrets.push(turn.secret.to_owned());
+    }
+    secrets
+}
+
+fn denied_value() -> Value {
+    json!({"error": TOOL_DENIED})
+}
+
+async fn limit_result(call: &ProviderToolCall, events: &mpsc::Sender<StreamEvent>) -> ToolFollowUp {
+    if !send_tool_start(events, call, &call.name).await {
+        return stopped_follow_up(call);
+    }
+    finish_follow_up(
+        call,
+        &json!({"error": "Tool call limit reached"}),
+        true,
+        false,
+        events,
+        &[],
+    )
+    .await
+}
+
+fn stopped_follow_up(call: &ProviderToolCall) -> ToolFollowUp {
+    ToolFollowUp {
+        item: ProviderChatItem::ToolResult {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content: serde_json::to_string(&denied_value()).unwrap_or_else(|_| "{}".to_owned()),
+            is_error: true,
+        },
+        stop: true,
+    }
+}
+
+async fn finish_follow_up(
+    call: &ProviderToolCall,
+    value: &Value,
+    is_error: bool,
+    stop: bool,
+    events: &mpsc::Sender<StreamEvent>,
+    secrets: &[String],
+) -> ToolFollowUp {
+    let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    let (output, content) = bounded_tool_output(value, &refs);
+    if events
+        .send(StreamEvent::ToolCallResult {
+            tool_call_id: call.id.clone(),
+            output,
+        })
+        .await
+        .is_err()
+    {
+        return stopped_follow_up(call);
+    }
+    ToolFollowUp {
+        item: ProviderChatItem::ToolResult {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            content,
+            is_error,
+        },
+        stop,
+    }
+}
+
+async fn wait_for_decision(
+    receiver: oneshot::Receiver<ApprovalDecision>,
+    control: &StreamControl,
+) -> Option<ApprovalDecision> {
+    let notified = control.notify.notified();
+    tokio::pin!(notified);
+    tokio::pin!(receiver);
+    let mut cancel = control.cancel.clone();
+    let mut watch_open = true;
+    loop {
+        if *cancel.borrow() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut notified => return None,
+            changed = cancel.changed(), if watch_open => {
+                match changed {
+                    Ok(()) if *cancel.borrow() => return None,
+                    Ok(()) => {}
+                    Err(_) => {
+                        watch_open = false;
+                        if *cancel.borrow() {
+                            return None;
+                        }
+                    }
+                }
+            }
+            decision = &mut receiver => return decision.ok(),
+        }
+    }
+}
+
+fn bounded_tool_output(value: &Value, secrets: &[&str]) -> (Value, String) {
+    let redacted = redact_json(value, secrets);
+    let raw = serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".to_owned());
+    let bounded = truncate_tool_output(&raw);
+    if bounded == raw {
+        (redacted, raw)
+    } else {
+        (Value::String(bounded.clone()), bounded)
+    }
+}
+
+fn redact_text(text: &str, secrets: &[String]) -> String {
+    let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    let kept = kept_secrets(&refs);
+    branchspace_core::security::redact_secret(text, &kept)
+}
+
+fn kept_secrets<'a>(secrets: &[&'a str]) -> Vec<&'a str> {
+    secrets
+        .iter()
+        .copied()
+        .filter(|secret| secret.chars().count() >= 4)
+        .collect()
+}
+
+fn redact_json(value: &Value, secrets: &[&str]) -> Value {
+    let secrets = kept_secrets(secrets);
+    match value {
+        Value::String(text) => {
+            Value::String(branchspace_core::security::redact_secret(text, &secrets))
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| redact_json(item, &secrets))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut next = serde_json::Map::new();
+            for (key, item) in map {
+                next.insert(key.clone(), redact_json(item, &secrets));
+            }
+            Value::Object(next)
+        }
+        other => other.clone(),
+    }
+}
+
+fn truncate_tool_output(text: &str) -> String {
+    const SUFFIX: &str = "\n...[truncated]";
+    if text.len() <= MAX_TOOL_OUTPUT_BYTES {
+        return text.to_owned();
+    }
+    let budget = MAX_TOOL_OUTPUT_BYTES.saturating_sub(SUFFIX.len());
+    let mut end = budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text[..end].to_owned();
+    out.push_str(SUFFIX);
+    out
+}
+
+fn pairs_json(pairs: &[(String, String)]) -> String {
+    let map: serde_json::Map<String, Value> = pairs
+        .iter()
+        .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+        .collect();
+    Value::Object(map).to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cli_turn(
+    state: &AppState,
+    request: &ChatStreamRequest,
+    model: &ModelConfig,
+    messages: &[ProviderMessage],
+    kind: CliAgentKind,
+    turn_id: &str,
+    cancel_rx: watch::Receiver<bool>,
+    notify: std::sync::Arc<Notify>,
+    workspace_grant: Option<&branchspace_core::models::FileGrantId>,
+    channel: &Channel<StreamEvent>,
+    assistant: &mut ChatMessage,
+    revision: &mut u32,
+    watcher: &mut watch::Receiver<bool>,
+    provider_finish: &mut Option<String>,
+) -> Result<(), CoreError> {
+    let token = state.board_mcp.register_session(BoardSession {
+        board_id: request.board_id.clone(),
+        chat_node_id: request.node_id.clone(),
+        turn_id: turn_id.to_owned(),
+        chat_mode: request.chat_mode,
+        allowed_tools: Vec::new(),
+        subagent_depth: request.subagent_depth.unwrap_or(0).min(2),
+        allow_permission_prompt: kind == CliAgentKind::ClaudeCode,
+    });
+    let board_mcp_url = format!("http://{}/mcp/board", state.board_mcp.addr());
+    let workspace = resolve_workspace(
+        &state.storage,
+        &request.board_id,
+        &request.node_id,
+        workspace_grant,
+    )?;
+    let extra_mcp = prepared_mcp_servers(state);
+    let prompt = messages
+        .iter()
+        .map(|message| format!("{}: {}", message.role, message.content))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (tx, rx) = mpsc::channel(64);
+    let run = CliRun {
+        prompt,
+        model_id: Some(model.model_id.clone()),
+        board_mcp_url,
+        board_mcp_token: token,
+        turn_id: turn_id.to_owned(),
+        events: tx,
+        cancel: cancel_rx,
+        cancel_notify: notify,
+        binary: None,
+        approvals: std::sync::Arc::clone(&state.approvals),
+        mcp_config_dir: Some(state.storage.config_root().to_path_buf()),
+        workspace_dir: Some(workspace),
+        reaper: Some(state.reaper.clone()),
+        board_id: Some(request.board_id.clone()),
+        node_id: Some(request.node_id.clone()),
+        extra_mcp,
+    };
+    let producer = tokio::spawn(async move {
+        match kind {
+            CliAgentKind::ClaudeCode => run_claude_code(run).await,
+            CliAgentKind::Codex => run_codex_app_server(run).await,
+        }
+    });
+    let pump_res = pump_events(
+        state,
+        request,
+        rx,
+        channel,
+        assistant,
+        revision,
+        watcher,
+        provider_finish,
+    )
+    .await;
+    let produced =
+        await_cancelled_producer(pump_res, || state.cancel_turn(turn_id), producer).await?;
+    match produced {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = channel.send(StreamEvent::Error {
+                message: error.to_string(),
+            });
+            Err(error)
+        }
+    }
+}
+
+fn resolve_workspace(
+    storage: &StorageManager,
+    board_id: &str,
+    node_id: &str,
+    grant: Option<&branchspace_core::models::FileGrantId>,
+) -> Result<std::path::PathBuf, CoreError> {
+    storage.resolve_node_workspace(board_id, node_id, grant)
+}
+
+fn prepared_mcp_servers(state: &AppState) -> Vec<PreparedMcpServer> {
+    let Ok(config) = state.storage.load_config() else {
+        return Vec::new();
+    };
+    let mut prepared = Vec::new();
+    for server in config
+        .mcp_servers
+        .into_iter()
+        .filter(|server| server.enabled)
+    {
+        if branchspace_core::mcp_client::validate_mcp_config(&server).is_err() {
+            continue;
+        }
+        prepared.push(PreparedMcpServer {
+            id: server.id.clone(),
+            transport: server.transport,
+            command: server.command.clone(),
+            args: server.args.clone(),
+            url: server.url.clone(),
+            env: secret_pairs(state, &mcp_env_account(&server.id)),
+            headers: secret_pairs(state, &mcp_headers_account(&server.id)),
+        });
+    }
+    prepared
+}
+
+fn secret_pairs(state: &AppState, account: &str) -> Vec<(String, String)> {
+    let Ok(Some(secret)) = state.secrets.get(account) else {
+        return Vec::new();
+    };
+    branchspace_core::mcp_client::parse_secret_map(secret.expose_secret()).unwrap_or_default()
+}
+
+pub async fn shutdown_mcp_pool(state: &AppState) {
+    state.mcp_pool.shutdown_all().await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pump_events(
+    state: &AppState,
+    request: &ChatStreamRequest,
+    mut events: mpsc::Receiver<StreamEvent>,
+    channel: &Channel<StreamEvent>,
+    assistant: &mut ChatMessage,
+    revision: &mut u32,
+    watcher: &mut watch::Receiver<bool>,
+    provider_finish: &mut Option<String>,
+) -> Result<PumpEnd, CoreError> {
+    let mut last_checkpoint = None;
+    loop {
+        tokio::select! {
+            biased;
+            changed = watcher.changed() => {
+                if changed.is_err() || *watcher.borrow() {
+                    break;
+                }
+            }
+            event = events.recv() => {
+                let Some(event) = event else { break; };
+                if capture_provider_finish(provider_finish, &event) {
+                    absorb(assistant, &event);
+                    continue;
+                }
+                absorb(assistant, &event);
+                if channel.send(event).is_err() {
+                    return Ok(PumpEnd::ChannelClosed);
+                }
+                if checkpoint_due(last_checkpoint, Instant::now()) {
+                    assistant.is_streaming = true;
+                    let next = state.storage.patch_node_message_latest(
+                        &request.board_id,
+                        NodeMessagePatch {
+                            node_id: request.node_id.clone(),
+                            message: assistant.clone(),
+                        },
+                    ).await?;
+                    *revision = next;
+                    last_checkpoint = Some(Instant::now());
+                }
+            }
+        }
+    }
+    Ok(PumpEnd::Drained)
+}
+
+fn capture_provider_finish(provider_finish: &mut Option<String>, event: &StreamEvent) -> bool {
+    let StreamEvent::Done { finish_reason } = event else {
+        return false;
+    };
+    if let Some(reason) = finish_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    {
+        *provider_finish = Some(reason.to_owned());
+    }
+    true
+}
+
+fn terminal_finish_reason(cancelled: bool, provider_finish: Option<&str>, failed: bool) -> String {
+    if cancelled {
+        return "cancelled".to_owned();
+    }
+    if let Some(reason) = provider_finish
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    {
+        return reason.to_owned();
+    }
+    if failed {
+        "error".to_owned()
+    } else {
+        "stop".to_owned()
+    }
+}
+
+fn absorb(message: &mut ChatMessage, event: &StreamEvent) {
+    match event {
+        StreamEvent::TextDelta { text } => append_part(message, true, text),
+        StreamEvent::ReasoningDelta { text } => append_part(message, false, text),
+        StreamEvent::ToolCallStart {
+            tool_call_id,
+            tool_name,
+            input,
+        } => message.parts.push(MessagePart::Tool {
+            invocation: ToolInvocationView {
+                tool_call_id: tool_call_id.clone(),
+                tool_name: tool_name.clone(),
+                server_id: server_id_from_display(tool_name),
+                input: input.clone(),
+                output: None,
+                status: ToolStatus::Running,
+                input_sha256: None,
+            },
+        }),
+        StreamEvent::ToolCallResult {
+            tool_call_id,
+            output,
+        } => {
+            for part in &mut message.parts {
+                if let MessagePart::Tool { invocation } = part {
+                    if invocation.tool_call_id == *tool_call_id {
+                        invocation.status = if tool_output_failed(output) {
+                            ToolStatus::Failed
+                        } else {
+                            ToolStatus::Succeeded
+                        };
+                        invocation.output = Some(output.clone());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn server_id_from_display(tool_name: &str) -> Option<String> {
+    let (server, tool) = tool_name.split_once('/')?;
+    if server.is_empty()
+        || tool.is_empty()
+        || !server
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    {
+        None
+    } else {
+        Some(server.to_owned())
+    }
+}
+
+fn tool_output_failed(output: &Value) -> bool {
+    output.get("error").is_some()
+        || output.get("isError").and_then(|item| item.as_bool()) == Some(true)
+}
+
+fn append_part(message: &mut ChatMessage, text_part: bool, extra: &str) {
+    let last_matches = match message.parts.last_mut() {
+        Some(MessagePart::Text { text }) if text_part => Some(text),
+        Some(MessagePart::Reasoning { text }) if !text_part => Some(text),
+        _ => None,
+    };
+    if let Some(text) = last_matches {
+        text.push_str(extra);
+    } else if text_part {
+        message.parts.push(MessagePart::Text {
+            text: extra.to_owned(),
+        });
+    } else {
+        message.parts.push(MessagePart::Reasoning {
+            text: extra.to_owned(),
+        });
+    }
+}
+
+fn provider_secret(state: &AppState, provider_id: &str) -> Result<String, CoreError> {
+    Ok(state
+        .secrets
+        .get(&provider_account(provider_id))?
+        .map(|secret| secret.expose_secret().to_owned())
+        .unwrap_or_default())
+}
+
+pub async fn edit_text_ai(
+    state: &AppState,
+    request: EditTextAiRequest,
+    channel: Channel<StreamEvent>,
+) -> Result<(), CoreError> {
+    branchspace_core::security::validate_entity_id(&request.board_id)?;
+    branchspace_core::security::validate_entity_id(&request.node_id)?;
+    let board = state.storage.load_board(&request.board_id).await?;
+    let node = board
+        .nodes
+        .iter()
+        .find(|node| node.id == request.node_id)
+        .ok_or(CoreError::InvalidId)?;
+    let node_excerpt = node_excerpt(node);
+    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let model = config
+        .default_chat_model
+        .clone()
+        .ok_or(CoreError::ProviderError)?;
+    let provider = find_provider(&config, &model.provider_id)?;
+    let secret = provider_secret(state, &provider.id)?;
+    let instruction = match request.preset {
+        Some(EditPreset::Shorten) => "Shorten the selection.",
+        Some(EditPreset::Polish) => "Polish the selection.",
+        Some(EditPreset::Refine) | None => "Revise the selection.",
+    };
+    let messages = vec![
+        ProviderMessage {
+            role: "system".to_owned(),
+            content: format!(
+                "{instruction}\nBoard {} node {}.\n{}\n{}",
+                request.board_id, request.node_id, node_excerpt, request.instruction
+            ),
+            attachments: Vec::new(),
+        },
+        ProviderMessage {
+            role: "user".to_owned(),
+            content: request.selection,
+            attachments: Vec::new(),
+        },
+    ];
+    stream_to_channel(provider, &secret, &model.model_id, &messages, &channel).await?;
+    let _ = channel.send(StreamEvent::Done {
+        finish_reason: Some("stop".to_owned()),
+    });
+    Ok(())
+}
+
+pub async fn generate_title(
+    state: &AppState,
+    request: GenerateTitleRequest,
+    channel: Channel<StreamEvent>,
+) -> Result<(), CoreError> {
+    branchspace_core::security::validate_entity_id(&request.board_id)?;
+    branchspace_core::security::validate_entity_id(&request.node_id)?;
+    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let model = request
+        .model
+        .clone()
+        .or_else(|| config.default_title_model.clone())
+        .ok_or(CoreError::ProviderError)?;
+    let provider = find_provider(&config, &model.provider_id)?;
+    let secret = provider_secret(state, &provider.id)?;
+    let messages = vec![ProviderMessage {
+        role: "user".to_owned(),
+        content: format!(
+            "Write a short title with no punctuation for:\n{}",
+            request.text
+        ),
+        attachments: Vec::new(),
+    }];
+    let (text, _) =
+        stream_to_channel(provider, &secret, &model.model_id, &messages, &channel).await?;
+    let mut document = state.storage.load_board(&request.board_id).await?;
+    if let Some(node) = document
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == request.node_id)
+    {
+        if let NodeData::Chat(chat) = &mut node.data {
+            chat.title = Some(text.trim().to_owned());
+        }
+    }
+    state.forwarder.track(&request.board_id);
+    let _ = state
+        .storage
+        .save_board(request.base_revision, document)
+        .await?;
+    let _ = channel.send(StreamEvent::Done {
+        finish_reason: Some("stop".to_owned()),
+    });
+    Ok(())
+}
+
+pub async fn generate_image(
+    state: &AppState,
+    request: GenerateImageRequest,
+    channel: Channel<StreamEvent>,
+) -> Result<(), CoreError> {
+    branchspace_core::security::validate_entity_id(&request.board_id)?;
+    branchspace_core::security::validate_entity_id(&request.node_id)?;
+    let reference_prompt = match state.storage.load_board(&request.board_id).await {
+        Ok(document) => reference_image_prompt(&document, &request.node_id),
+        Err(_) => String::new(),
+    };
+    let effective_prompt = if reference_prompt.is_empty() {
+        request.prompt.clone()
+    } else {
+        format!("{}\n\n{}", request.prompt, reference_prompt)
+    };
+    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let provider = find_provider(&config, &request.model.provider_id)?;
+    let secret = provider_secret(state, &provider.id)?;
+    let bytes = providers::generate_image(
+        &provider,
+        &secret,
+        &request.model.model_id,
+        &effective_prompt,
+        &request.aspect_ratio,
+    )
+    .await?;
+    let asset = state
+        .storage
+        .save_board_image_bytes(&request.board_id, &bytes, Some("png"))?;
+    let mut document = state.storage.load_board(&request.board_id).await?;
+    if let Some(node) = document
+        .nodes
+        .iter_mut()
+        .find(|node| node.id == request.node_id)
+    {
+        if let NodeData::Image(image) = &mut node.data {
+            image.storage_name = Some(asset.storage_name.clone());
+            image.generation = Some(ImageGenState {
+                prompt: request.prompt.clone(),
+                aspect_ratio: request.aspect_ratio.clone(),
+                status: ToolStatus::Succeeded,
+                provider_id: Some(provider.id.clone()),
+                model_id: Some(request.model.model_id.clone()),
+                storage_name: Some(asset.storage_name.clone()),
+            });
+        }
+    }
+    state.forwarder.track(&request.board_id);
+    let _ = state
+        .storage
+        .save_board(request.base_revision, document)
+        .await?;
+    let _ = channel.send(StreamEvent::ImageGenerated {
+        node_id: request.node_id,
+        storage_name: asset.storage_name,
+    });
+    let _ = channel.send(StreamEvent::Done {
+        finish_reason: Some("stop".to_owned()),
+    });
+    Ok(())
+}
+
+pub async fn transcribe_audio(
+    state: &AppState,
+    request: TranscribeAudioRequest,
+    channel: Channel<StreamEvent>,
+) -> Result<(), CoreError> {
+    branchspace_core::security::validate_entity_id(&request.board_id)?;
+    branchspace_core::security::validate_entity_id(&request.node_id)?;
+    let config = crate::state::load_public_config(&state.storage, state.secrets.as_ref())?;
+    let provider = config
+        .providers
+        .iter()
+        .find(|provider| {
+            matches!(
+                provider.kind,
+                branchspace_core::models::ProviderKind::Groq
+                    | branchspace_core::models::ProviderKind::OpenAi
+            ) && provider.enabled
+        })
+        .cloned()
+        .ok_or(CoreError::ProviderError)?;
+    let secret = provider_secret(state, &provider.id)?;
+    let (bytes, filename) = if let Some(grant) = &request.grant {
+        let (bytes, name) = state.storage.read_file_grant_bytes(grant)?;
+        (bytes, name)
+    } else if let Some(encoded) = request.audio_base64.as_deref() {
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .map_err(|_| CoreError::SerializationError)?;
+        let filename = match request.mime_type.as_deref() {
+            Some(mime) if mime.contains("wav") => "audio.wav",
+            Some(mime) if mime.contains("mpeg") => "audio.mp3",
+            _ => "audio.webm",
+        };
+        (bytes, filename.to_owned())
+    } else {
+        return Err(CoreError::InvalidId);
+    };
+    let text = providers::transcribe_audio(&provider, &secret, &bytes, &filename).await?;
+    let _ = channel.send(StreamEvent::TextDelta { text });
+    let _ = channel.send(StreamEvent::Done {
+        finish_reason: Some("stop".to_owned()),
+    });
+    let _ = request.base_revision;
+    Ok(())
+}
+
+fn node_excerpt(node: &branchspace_core::models::BoardNode) -> String {
+    match &node.data {
+        NodeData::Chat(chat) => chat
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| {
+                let text = message_text(message);
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
+            })
+            .unwrap_or_default(),
+        NodeData::Note(note) => note.markdown.clone(),
+        NodeData::Document(document) => document.text.clone().unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn find_provider(config: &AppConfig, provider_id: &str) -> Result<ProviderConfig, CoreError> {
+    config
+        .providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .cloned()
+        .ok_or(CoreError::ProviderError)
+}
+
+async fn stream_to_channel(
+    provider: ProviderConfig,
+    secret: &str,
+    model_id: &str,
+    messages: &[ProviderMessage],
+    channel: &Channel<StreamEvent>,
+) -> Result<(String, ()), CoreError> {
+    let (tx, mut rx) = mpsc::channel(32);
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let control = StreamControl {
+        cancel: cancel_rx,
+        notify: std::sync::Arc::new(Notify::new()),
+        reasoning_effort: None,
+    };
+    let secret_owned = secret.to_owned();
+    let model_id = model_id.to_owned();
+    let messages = messages.to_vec();
+    let producer = tokio::spawn(async move {
+        providers::stream_chat(&provider, &secret_owned, &model_id, &messages, tx, control).await
+    });
+    let mut text = String::new();
+    while let Some(event) = rx.recv().await {
+        if let StreamEvent::TextDelta { text: delta } = &event {
+            text.push_str(delta);
+        }
+        if channel.send(event).is_err() {
+            break;
+        }
+    }
+    producer.await.map_err(|_| CoreError::ProcessError)??;
+    Ok((text, ()))
+}
+
+pub fn checkpoint_due(last: Option<Instant>, now: Instant) -> bool {
+    streaming_checkpoint_due(last, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use branchspace_core::approvals::ApprovalRegistry;
+    use branchspace_core::mcp_client::StdioMcpPool;
+    use branchspace_core::models::{
+        ApprovalDecision, BoardDocument, BoardEdge, BoardNode, ChatMessage, ContextMode,
+        DocumentMeta, DocumentNodeData, ImageNodeData, McpServerConfig, McpTransport, MessagePart,
+        MessageRole, NodePosition, NodeType, NoteNodeData, NoteSize, ProviderConfig, ProviderKind,
+        ReasoningEffort, StreamEvent, ToolStatus, ViewMode, Viewport,
+    };
+    use branchspace_core::providers::{ProviderMessage, StreamControl};
+    use serde_json::{json, Value};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tokio::sync::{mpsc, watch, Notify};
+
+    fn node(id: &str, data: NodeData) -> BoardNode {
+        BoardNode {
+            id: id.to_owned(),
+            node_type: match &data {
+                NodeData::Chat(_) => NodeType::Chat,
+                NodeData::Note(_) => NodeType::Note,
+                _ => NodeType::Note,
+            },
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data,
+        }
+    }
+
+    fn chat_node(id: &str) -> BoardNode {
+        node(
+            id,
+            NodeData::Chat(ChatNodeData {
+                chat_mode: ChatMode::Chat,
+                context_mode: ContextMode::Smart,
+                messages: Vec::new(),
+                is_streaming: false,
+                title: None,
+                provider_id: Some("anthropic".to_owned()),
+                model_id: Some("claude-sonnet-4-5".to_owned()),
+                reasoning_effort: None,
+                branch_from_message_id: None,
+                prior_mode: None,
+                mode_switched: None,
+                workspace_grant: None,
+                extra: serde_json::Map::new(),
+            }),
+        )
+    }
+
+    fn note_node(id: &str, markdown: &str) -> BoardNode {
+        node(
+            id,
+            NodeData::Note(NoteNodeData {
+                markdown: markdown.to_owned(),
+                size: NoteSize::Portrait,
+                version: 1,
+                extra: serde_json::Map::new(),
+            }),
+        )
+    }
+
+    fn board() -> BoardDocument {
+        BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                note_node("note-a", "ancestor note"),
+                note_node("note-c", "mentioned note"),
+                chat_node("chat"),
+            ],
+            edges: vec![BoardEdge {
+                id: "edge".to_owned(),
+                source: "note-a".to_owned(),
+                target: "chat".to_owned(),
+                source_handle: None,
+                target_handle: None,
+            }],
+        }
+    }
+
+    fn request() -> ChatStreamRequest {
+        ChatStreamRequest {
+            board_id: "board".to_owned(),
+            node_id: "chat".to_owned(),
+            text: "Hello [@Mention](node://note-c)".to_owned(),
+            model: ModelConfig {
+                provider_id: "openai".to_owned(),
+                model_id: "gpt-5.1".to_owned(),
+                display_name: None,
+            },
+            chat_mode: ChatMode::Chat,
+            context_mode: ContextMode::Smart,
+            base_revision: 1,
+            reasoning_effort: Some(ReasoningEffort::Medium),
+            persona_id: None,
+            subagent_depth: None,
+            tool_hints: None,
+        }
+    }
+
+    struct InlineAssetReader;
+
+    impl ChatAssetReader for &InlineAssetReader {
+        async fn read_chat_asset(
+            &self,
+            _board_id: &str,
+            _folder: &str,
+            _storage_name: &str,
+            _max_bytes: usize,
+        ) -> AssetRead {
+            AssetRead::Ok(b"asset".to_vec())
+        }
+    }
+
+    #[test]
+    fn cli_attachment_skips_reports_connected_image_and_pdf_nodes() {
+        let mut document = board();
+        document.nodes.push(node(
+            "image",
+            NodeData::Image(ImageNodeData {
+                alt: Some("Diagram".to_owned()),
+                storage_name: Some("diagram.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.nodes.push(node(
+            "pdf",
+            NodeData::Document(DocumentNodeData {
+                meta: DocumentMeta {
+                    display_name: "Brief.pdf".to_owned(),
+                    mime: Some("application/pdf".to_owned()),
+                    extension: Some("pdf".to_owned()),
+                    storage_name: Some("brief.pdf".to_owned()),
+                    byte_len: Some(5),
+                },
+                spreadsheet: None,
+                text: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        let expected = "CLI agent providers do not support direct binary attachments".to_owned();
+        for provider_id in ["claude-code", "codex"] {
+            assert!(cli_kind(provider_id).is_some());
+            let skipped = cli_attachment_skips(&document, &["image".to_owned(), "pdf".to_owned()]);
+            assert_eq!(
+                skipped.skipped,
+                vec![
+                    ("Diagram".to_owned(), expected.clone()),
+                    ("Brief.pdf".to_owned(), expected.clone())
+                ]
+            );
+            assert!(skipped
+                .skipped
+                .iter()
+                .all(|(_, reason)| reason == &expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn collect_chat_attachments_reports_text_model_skips() {
+        let reader = InlineAssetReader;
+        let mut document = board();
+        document.nodes.push(node(
+            "image",
+            NodeData::Image(ImageNodeData {
+                alt: Some("Diagram".to_owned()),
+                storage_name: Some("diagram.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.nodes.push(node(
+            "pdf",
+            NodeData::Document(DocumentNodeData {
+                meta: DocumentMeta {
+                    display_name: "Brief.pdf".to_owned(),
+                    mime: Some("application/pdf".to_owned()),
+                    extension: Some("pdf".to_owned()),
+                    storage_name: Some("brief.pdf".to_owned()),
+                    byte_len: Some(5),
+                },
+                spreadsheet: None,
+                text: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        let collected = collect_chat_attachments(
+            &reader,
+            &document,
+            ProviderKind::Groq,
+            "llama-3.3-70b-versatile",
+            &["image".to_owned(), "pdf".to_owned()],
+        )
+        .await;
+        assert!(collected.attachments.is_empty());
+        assert_eq!(
+            collected.skipped,
+            vec![
+                (
+                    "Diagram".to_owned(),
+                    "Image not sent: llama-3.3-70b-versatile does not support image input."
+                        .to_owned()
+                ),
+                (
+                    "Brief.pdf".to_owned(),
+                    "PDF binary not sent: llama-3.3-70b-versatile does not support native PDF attachments (extracted text context used if available).".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_chat_attachments_records_vision_skips_for_text_only_models() {
+        let reader = InlineAssetReader;
+        let cases = [
+            (ProviderKind::OpenAi, "o1-preview", false),
+            (ProviderKind::Custom, "gemma3-1b", false),
+            (
+                ProviderKind::Groq,
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                true,
+            ),
+            (ProviderKind::Custom, "grok-4.7", true),
+        ];
+        for (kind, model_id, allow_image) in cases {
+            let mut document = board();
+            document.nodes.push(node(
+                "image",
+                NodeData::Image(ImageNodeData {
+                    alt: Some("Diagram".to_owned()),
+                    storage_name: Some("diagram.png".to_owned()),
+                    generation: None,
+                    extra: serde_json::Map::new(),
+                }),
+            ));
+            let collected =
+                collect_chat_attachments(&reader, &document, kind, model_id, &["image".to_owned()])
+                    .await;
+            let recorded: Vec<StreamEvent> = collected
+                .skipped
+                .iter()
+                .map(|(label, reason)| StreamEvent::AttachmentSkipped {
+                    label: label.clone(),
+                    reason: reason.clone(),
+                })
+                .collect();
+            if allow_image {
+                assert!(
+                    collected.attachments.len() == 1 && recorded.is_empty(),
+                    "{model_id} should keep the image attachment"
+                );
+                continue;
+            }
+            assert!(collected.attachments.is_empty(), "{model_id}");
+            assert_eq!(
+                recorded,
+                vec![StreamEvent::AttachmentSkipped {
+                    label: "Diagram".to_owned(),
+                    reason: format!("Image not sent: {model_id} does not support image input."),
+                }]
+            );
+        }
+    }
+
+    struct FailingAssetReader;
+
+    impl ChatAssetReader for &FailingAssetReader {
+        async fn read_chat_asset(
+            &self,
+            _board_id: &str,
+            _folder: &str,
+            _storage_name: &str,
+            _max_bytes: usize,
+        ) -> AssetRead {
+            AssetRead::IoError
+        }
+    }
+
+    #[tokio::test]
+    async fn collect_chat_attachments_reports_unsupported_and_unreadable_images() {
+        let reader = FailingAssetReader;
+        let mut document = board();
+        document.nodes.push(node(
+            "unknown-image",
+            NodeData::Image(ImageNodeData {
+                alt: Some("Unknown".to_owned()),
+                storage_name: Some("diagram.heic".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.nodes.push(node(
+            "unreadable-image",
+            NodeData::Image(ImageNodeData {
+                alt: Some("Unreadable".to_owned()),
+                storage_name: Some("diagram.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        let collected = collect_chat_attachments(
+            &reader,
+            &document,
+            ProviderKind::OpenAi,
+            "gpt-4o",
+            &["unknown-image".to_owned(), "unreadable-image".to_owned()],
+        )
+        .await;
+        assert!(collected.attachments.is_empty());
+        assert_eq!(
+            collected.skipped,
+            vec![
+                ("Unknown".to_owned(), "unsupported image format".to_owned()),
+                (
+                    "Unreadable".to_owned(),
+                    "attachment file could not be read".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn pump_preserves_length_and_max_tool_rounds_in_terminal_done() {
+        for reason in ["length", "max_tokens", "max_tool_rounds"] {
+            let mut captured = None;
+            let incoming = StreamEvent::Done {
+                finish_reason: Some(reason.to_owned()),
+            };
+            assert!(super::capture_provider_finish(&mut captured, &incoming));
+            let emitted = StreamEvent::Done {
+                finish_reason: Some(super::terminal_finish_reason(
+                    false,
+                    captured.as_deref(),
+                    false,
+                )),
+            };
+            assert!(matches!(
+                emitted,
+                StreamEvent::Done { finish_reason: Some(ref actual) } if actual == reason
+            ));
+            assert!(!matches!(
+                emitted,
+                StreamEvent::Done { finish_reason: Some(ref actual) } if actual == "stop"
+            ));
+        }
+        let cancelled = StreamEvent::Done {
+            finish_reason: Some(super::terminal_finish_reason(true, Some("length"), false)),
+        };
+        assert!(matches!(
+            cancelled,
+            StreamEvent::Done { finish_reason: Some(reason) } if reason == "cancelled"
+        ));
+    }
+
+    #[test]
+    fn reference_prompt_excludes_inline_image_data() {
+        let data_url = "data:image/png;base64,AAECAw==";
+        let mut document = board();
+        document.edges.clear();
+        document.nodes.push(node(
+            "image",
+            NodeData::Image(ImageNodeData {
+                alt: None,
+                storage_name: Some(data_url.to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.edges.push(BoardEdge {
+            id: "edge".to_owned(),
+            source: "image".to_owned(),
+            target: "chat".to_owned(),
+            source_handle: None,
+            target_handle: None,
+        });
+        let prompt = reference_image_prompt(&document, "chat");
+        assert!(prompt.contains("connected image"));
+        assert!(!prompt.contains("data:image/"));
+        assert!(!prompt.contains("base64"));
+    }
+
+    #[test]
+    fn dag_context_includes_ancestors_mentions_and_persona() {
+        let document = board();
+        let smart = build_provider_messages(
+            &document,
+            "chat",
+            "Hello [@Mention](node://note-c)",
+            ContextMode::Smart,
+            Some("Be concise."),
+            &HashMap::new(),
+            None,
+        );
+        let system = &smart[0].content;
+        assert!(system.contains("Be concise."));
+        assert!(system.contains("note-a"));
+        assert!(system.contains("note-c"));
+        assert!(system.contains("ancestor note"));
+        let isolated = build_provider_messages(
+            &document,
+            "chat",
+            "Hello [@Mention](node://note-c)",
+            ContextMode::Isolated,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let isolated_system = &isolated[0].content;
+        assert!(!isolated_system.contains("note-a"));
+        assert!(isolated_system.contains("note-c"));
+    }
+
+    #[test]
+    fn tool_hints_inject_preferences_into_the_system_prompt() {
+        let document = board();
+        let hints = ChatToolHints {
+            web_search: true,
+            image_gen: true,
+            code_exec: true,
+        };
+        let messages = build_provider_messages(
+            &document,
+            "chat",
+            "What changed today?",
+            ContextMode::Isolated,
+            None,
+            &HashMap::new(),
+            Some(&hints),
+        );
+        let system = &messages[0].content;
+        assert!(system.contains("[Active Tool Preferences]"));
+        assert!(system.contains("web_search"));
+        assert!(system.contains("image_gen"));
+        assert!(system.contains("code_exec"));
+        let prompt = messages
+            .iter()
+            .map(|message| format!("{}: {}", message.role, message.content))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert!(prompt.contains("[Active Tool Preferences]"));
+        assert!(prompt.contains("time-sensitive"));
+        let quiet = build_provider_messages(
+            &document,
+            "chat",
+            "What changed today?",
+            ContextMode::Isolated,
+            None,
+            &HashMap::new(),
+            Some(&ChatToolHints::default()),
+        );
+        assert!(!quiet[0].content.contains("[Active Tool Preferences]"));
+    }
+
+    #[test]
+    fn resolve_model_prefers_node_then_request() {
+        let document = board();
+        let NodeData::Chat(chat) = &document.nodes[2].data else {
+            panic!("chat");
+        };
+        let config = AppConfig {
+            theme: branchspace_core::models::ThemeMode::System,
+            navigation: branchspace_core::models::NavigationSettings {
+                gesture_preset: branchspace_core::models::GesturePreset::Trackpad,
+                pinch_zoom_sensitivity: 8,
+            },
+            edge_style: branchspace_core::models::EdgeStyle::Default,
+            ui_sounds: false,
+            record_history: true,
+            global_shortcut: "Alt+/".to_owned(),
+            providers: Vec::new(),
+            provider_summaries: Vec::new(),
+            personas: Vec::new(),
+            mcp_servers: Vec::new(),
+            skills: Vec::new(),
+            cli_agents: Vec::new(),
+            default_chat_model: Some(ModelConfig {
+                provider_id: "google".to_owned(),
+                model_id: "gemini-2.5-flash".to_owned(),
+                display_name: None,
+            }),
+            default_title_model: None,
+            default_orchestrator_model: None,
+        };
+        let resolved = resolve_chat_model(chat, &request(), &config);
+        assert_eq!(resolved.provider_id, "anthropic");
+        assert_eq!(resolved.model_id, "claude-sonnet-4-5");
+        let mut unpinned = chat.clone();
+        unpinned.provider_id = None;
+        unpinned.model_id = None;
+        let resolved = resolve_chat_model(&unpinned, &request(), &config);
+        assert_eq!(resolved.provider_id, "openai");
+    }
+
+    #[test]
+    fn checkpoints_are_due_every_two_seconds() {
+        let now = Instant::now();
+        assert!(checkpoint_due(None, now));
+        assert!(!checkpoint_due(Some(now), now));
+        let earlier = now.checked_sub(Duration::from_secs(2)).unwrap_or(now);
+        assert!(checkpoint_due(Some(earlier), Instant::now()));
+    }
+
+    #[test]
+    fn active_turn_cancel_orders_approvals_before_signal_and_revoke() {
+        let approvals = ApprovalRegistry::new();
+        let (_request, _receiver) = approvals.request_approval(
+            "turn-1",
+            "branchspace_board",
+            "board_patch_note",
+            json!({ "markdown": "x" }),
+            Some("node".to_owned()),
+            Some("board".to_owned()),
+        );
+        assert_eq!(approvals.list_pending().len(), 1);
+        let order = std::cell::RefCell::new(Vec::new());
+        crate::state::ordered_cancel(
+            &approvals,
+            "turn-1",
+            || {
+                assert!(approvals.list_pending().is_empty());
+                order.borrow_mut().push("signal");
+            },
+            || order.borrow_mut().push("revoke"),
+        );
+        assert_eq!(order.borrow().as_slice(), ["signal", "revoke"]);
+    }
+
+    #[tokio::test]
+    async fn pump_error_cancels_turn_and_awaits_producer() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+        let producer = tokio::spawn(async move {
+            gate_rx.await.map_err(|_| CoreError::ProcessError)?;
+            Ok::<(), CoreError>(())
+        });
+        let flag = std::sync::Arc::clone(&cancelled);
+        let task = tokio::spawn(async move {
+            super::await_cancelled_producer(
+                Err(CoreError::IoError),
+                move || {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = gate_tx.send(());
+                },
+                producer,
+            )
+            .await
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("producer was awaited")
+            .expect("join");
+        assert!(matches!(result, Err(CoreError::IoError)));
+        assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn channel_close_cancels_before_the_producer_is_awaited() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (gate_tx, gate_rx) = tokio::sync::oneshot::channel::<()>();
+        let producer = tokio::spawn(async move {
+            gate_rx.await.map_err(|_| CoreError::ProcessError)?;
+            Ok::<(), CoreError>(())
+        });
+        let flag = std::sync::Arc::clone(&cancelled);
+        let task = tokio::spawn(async move {
+            super::await_cancelled_producer(
+                Ok(super::PumpEnd::ChannelClosed),
+                move || {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = gate_tx.send(());
+                },
+                producer,
+            )
+            .await
+        });
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("channel close did not hang")
+            .expect("join");
+        assert!(result.is_ok());
+        assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn answer_text_after_a_tool_stays_below_distinct_round_chips() {
+        let mut message = ChatMessage {
+            id: "m".into(),
+            role: MessageRole::Assistant,
+            parts: Vec::new(),
+            created_at: 1,
+            is_streaming: true,
+            parent_message_id: None,
+        };
+        absorb(
+            &mut message,
+            &StreamEvent::TextDelta {
+                text: "Before".into(),
+            },
+        );
+        for (id, output) in [("gemini_call_r1_0", "one"), ("gemini_call_r2_0", "two")] {
+            absorb(
+                &mut message,
+                &StreamEvent::ToolCallStart {
+                    tool_call_id: id.into(),
+                    tool_name: "echo/ping".into(),
+                    input: json!({}),
+                },
+            );
+            absorb(
+                &mut message,
+                &StreamEvent::ToolCallResult {
+                    tool_call_id: id.into(),
+                    output: json!({"text": output}),
+                },
+            );
+        }
+        absorb(
+            &mut message,
+            &StreamEvent::TextDelta {
+                text: "After".into(),
+            },
+        );
+        assert!(matches!(&message.parts[0], MessagePart::Text { text } if text == "Before"));
+        let MessagePart::Tool { invocation } = &message.parts[1] else {
+            panic!("round 1 chip");
+        };
+        assert_eq!(invocation.tool_call_id, "gemini_call_r1_0");
+        assert_eq!(
+            invocation
+                .output
+                .as_ref()
+                .and_then(|value| value.get("text")),
+            Some(&json!("one"))
+        );
+        let MessagePart::Tool { invocation } = &message.parts[2] else {
+            panic!("round 2 chip");
+        };
+        assert_eq!(invocation.tool_call_id, "gemini_call_r2_0");
+        assert_eq!(
+            invocation
+                .output
+                .as_ref()
+                .and_then(|value| value.get("text")),
+            Some(&json!("two"))
+        );
+        assert!(matches!(&message.parts[3], MessagePart::Text { text } if text == "After"));
+        let redacted = super::redact_json(
+            &json!({"DEBUG": "1", "note": "token secret-value"}),
+            &["1", "secret-value"],
+        );
+        assert_eq!(redacted["DEBUG"], json!("1"));
+        assert_eq!(
+            redacted.get("DEBUG").and_then(|value| value.as_str()),
+            Some("1")
+        );
+        assert_eq!(redacted["note"], json!("token [REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_event_receiver_cancels_a_pending_approval() {
+        let dir = std::env::temp_dir().join(format!("branchspace-drop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let server = McpServerConfig {
+            id: "echo".into(),
+            name: "echo".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            args: vec!["-e".into(), mcp_rpc_node_script()],
+            command: Some("node".into()),
+            url: None,
+        };
+        let pool = StdioMcpPool::new();
+        let bindings = super::discover_mcp_tools(std::slice::from_ref(&server), &pool, |_| {
+            super::McpSecretMaterial {
+                env_json: "{}".into(),
+                header_json: "{}".into(),
+                secret_values: Vec::new(),
+            }
+        })
+        .await;
+        assert_eq!(bindings.tools.len(), 1);
+        let safe = bindings.tools[0].safe_name.clone();
+        let queue = Arc::new(Mutex::new(VecDeque::from([tool_sse(
+            ProviderKind::OpenAi,
+            &safe,
+        )])));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let port = serve_sse(queue, bodies).await;
+        let provider =
+            provider_config(ProviderKind::OpenAi, &format!("http://127.0.0.1:{port}/v1"));
+        let messages = vec![ProviderMessage {
+            role: "user".into(),
+            content: "Hi".into(),
+            attachments: Vec::new(),
+        }];
+        let approvals = ApprovalRegistry::new();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let control = StreamControl {
+            cancel: cancel_rx,
+            notify: Arc::new(Notify::new()),
+            reasoning_effort: None,
+        };
+        let (tx, rx) = mpsc::channel(8);
+        let turn = super::ProviderToolTurn {
+            provider: &provider,
+            secret: "sk-test",
+            model_id: "gpt-4o",
+            messages: &messages,
+            bindings: &bindings,
+            approvals: &approvals,
+            pool: &pool,
+            turn_id: "turn",
+            node_id: "node",
+            board_id: "board",
+        };
+        let drive = super::drive_mcp_provider_turn(turn, tx, control);
+        tokio::pin!(drive);
+        let pending = async {
+            loop {
+                if !approvals.list_pending().is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut drive => result.expect("drive finished before approval"),
+            _ = pending => {
+                drop(rx);
+                tokio::time::timeout(Duration::from_secs(2), &mut drive)
+                    .await
+                    .expect("dropped receiver hung")
+                    .expect("drive");
+            }
+        }
+        assert!(approvals.list_pending().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tool_events_keep_server_id_and_failed_outputs_stay_safe() {
+        let mut message = ChatMessage {
+            id: "m".into(),
+            role: MessageRole::Assistant,
+            parts: Vec::new(),
+            created_at: 1,
+            is_streaming: true,
+            parent_message_id: None,
+        };
+        absorb(
+            &mut message,
+            &StreamEvent::ToolCallStart {
+                tool_call_id: "call_1".into(),
+                tool_name: "echo/ping".into(),
+                input: json!({"q": 1}),
+            },
+        );
+        let MessagePart::Tool { invocation } = &message.parts[0] else {
+            panic!("tool part");
+        };
+        assert_eq!(invocation.server_id.as_deref(), Some("echo"));
+        assert_eq!(invocation.status, ToolStatus::Running);
+        absorb(
+            &mut message,
+            &StreamEvent::ToolCallResult {
+                tool_call_id: "call_1".into(),
+                output: json!({"error": "Tool call denied by user"}),
+            },
+        );
+        let MessagePart::Tool { invocation } = &message.parts[0] else {
+            panic!("tool part");
+        };
+        assert_eq!(invocation.server_id.as_deref(), Some("echo"));
+        assert_eq!(invocation.status, ToolStatus::Failed);
+        absorb(
+            &mut message,
+            &StreamEvent::ToolCallResult {
+                tool_call_id: "missing".into(),
+                output: Value::Null,
+            },
+        );
+        assert_eq!(message.parts.len(), 1);
+        let huge = "é".repeat(20_000);
+        let truncated = super::truncate_tool_output(&huge);
+        assert!(truncated.len() <= super::MAX_TOOL_OUTPUT_BYTES);
+        assert!(truncated.ends_with("\n...[truncated]"));
+        assert!(truncated.is_char_boundary(truncated.len()));
+    }
+
+    #[tokio::test]
+    async fn provider_turn_runs_stdio_tool_after_approval() {
+        let outcome = run_scripted_turn(TurnCase::Accept, ProviderKind::OpenAi).await;
+        assert!(outcome.events.iter().any(|event| matches!(
+            event,
+            StreamEvent::ToolCallStart { tool_name, .. } if tool_name == "echo/ping"
+        )));
+        assert!(outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, StreamEvent::ApprovalRequest { .. })));
+        assert!(outcome.events.iter().any(|event| {
+            matches!(event, StreamEvent::ToolCallResult { output, .. } if !output.to_string().contains("mcp-env-secret-value"))
+        }));
+        assert!(outcome.events.iter().any(
+            |event| matches!(event, StreamEvent::TextDelta { text } if text == "Final answer")
+        ));
+        assert_eq!(
+            outcome
+                .events
+                .iter()
+                .filter(|event| matches!(event, StreamEvent::Done { .. }))
+                .count(),
+            1
+        );
+        assert!(outcome.bodies[1].contains("[REDACTED]"));
+        assert!(!outcome.bodies[1].contains("mcp-env-secret-value"));
+        assert!(outcome.log.contains("tools/call"));
+        assert!(outcome.bodies[0].contains("\"tools\""));
+    }
+
+    #[tokio::test]
+    async fn anthropic_and_google_turns_execute_approved_tools() {
+        let anthropic = run_scripted_turn(TurnCase::Accept, ProviderKind::Anthropic).await;
+        assert!(anthropic.bodies[1].contains("tool_result"));
+        assert!(anthropic.bodies[1].contains("[REDACTED]"));
+        assert!(anthropic.log.contains("tools/call"));
+        assert!(anthropic.events.iter().any(
+            |event| matches!(event, StreamEvent::TextDelta { text } if text == "Final answer")
+        ));
+        let google = run_scripted_turn(TurnCase::Accept, ProviderKind::Google).await;
+        assert!(google.bodies[1].contains("functionResponse"));
+        assert!(google.bodies[1].contains("[REDACTED]"));
+        assert_eq!(
+            google
+                .events
+                .iter()
+                .filter(|event| matches!(event, StreamEvent::Done { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_tool_is_not_executed_and_model_finishes() {
+        let outcome = run_scripted_turn(TurnCase::Deny, ProviderKind::OpenAi).await;
+        assert!(!outcome.log.contains("tools/call"));
+        assert!(outcome.bodies[1].contains("Tool call denied by user"));
+        assert!(outcome.events.iter().any(
+            |event| matches!(event, StreamEvent::TextDelta { text } if text == "Final answer")
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancel_during_approval_returns_without_tool_execution() {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_scripted_turn(TurnCase::CancelApproval, ProviderKind::OpenAi),
+        )
+        .await
+        .expect("cancel did not hang");
+        assert!(!outcome.log.contains("tools/call"));
+        assert!(outcome.bodies.len() <= 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_between_rounds_stops_before_the_next_request() {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_scripted_turn(TurnCase::CancelAfterTool, ProviderKind::OpenAi),
+        )
+        .await
+        .expect("between-round cancel did not hang");
+        assert_eq!(outcome.bodies.len(), 1);
+        assert!(outcome.log.contains("tools/call"));
+    }
+
+    #[tokio::test]
+    async fn tool_round_cap_stops_a_loop() {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(8),
+            run_scripted_turn(TurnCase::AlwaysTools, ProviderKind::OpenAi),
+        )
+        .await
+        .expect("round cap did not hang");
+        assert_eq!(outcome.bodies.len(), super::MAX_TOOL_ROUNDS);
+        assert_eq!(
+            outcome
+                .events
+                .iter()
+                .filter(|event| matches!(event, StreamEvent::Done { finish_reason: Some(reason) } if reason == "max_tool_rounds"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn unreachable_mcp_falls_back_to_plain_chat() {
+        let queue = Arc::new(Mutex::new(VecDeque::from([plain_sse(
+            ProviderKind::OpenAi,
+        )])));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let port = serve_sse(queue, bodies.clone()).await;
+        let pool = StdioMcpPool::new();
+        let broken = McpServerConfig {
+            id: "down".into(),
+            name: "down".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            args: Vec::new(),
+            command: Some("/bin/false".into()),
+            url: None,
+        };
+        let disabled = McpServerConfig {
+            id: "off".into(),
+            name: "off".into(),
+            transport: McpTransport::Stdio,
+            enabled: false,
+            args: vec!["-c".into(), "true".into()],
+            command: Some("/bin/bash".into()),
+            url: None,
+        };
+        let bindings =
+            super::discover_mcp_tools(&[broken, disabled], &pool, |_| super::McpSecretMaterial {
+                env_json: "{}".into(),
+                header_json: "{}".into(),
+                secret_values: Vec::new(),
+            })
+            .await;
+        assert!(bindings.tools.is_empty());
+        let (tx, rx) = mpsc::channel(16);
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let control = StreamControl {
+            cancel: cancel_rx,
+            notify: Arc::new(Notify::new()),
+            reasoning_effort: None,
+        };
+        let provider =
+            provider_config(ProviderKind::OpenAi, &format!("http://127.0.0.1:{port}/v1"));
+        let messages = vec![ProviderMessage {
+            role: "user".into(),
+            content: "Hi".into(),
+            attachments: Vec::new(),
+        }];
+        let approvals = ApprovalRegistry::new();
+        let turn = super::ProviderToolTurn {
+            provider: &provider,
+            secret: "sk-test",
+            model_id: "gpt-4o",
+            messages: &messages,
+            bindings: &bindings,
+            approvals: &approvals,
+            pool: &pool,
+            turn_id: "turn",
+            node_id: "node",
+            board_id: "board",
+        };
+        super::drive_mcp_provider_turn(turn, tx, control)
+            .await
+            .expect("plain turn");
+        let mut events = Vec::new();
+        let mut rx = rx;
+        while let Some(event) = rx.recv().await {
+            events.push(event);
+        }
+        assert!(events.iter().any(
+            |event| matches!(event, StreamEvent::TextDelta { text } if text == "Final answer")
+        ));
+        let saved = bodies.lock().expect("bodies");
+        assert!(!saved[0].contains("\"tools\""));
+    }
+
+    #[derive(Clone, Copy)]
+    enum TurnCase {
+        Accept,
+        Deny,
+        CancelApproval,
+        CancelAfterTool,
+        AlwaysTools,
+    }
+
+    struct TurnOutcome {
+        events: Vec<StreamEvent>,
+        bodies: Vec<String>,
+        log: String,
+    }
+
+    async fn run_scripted_turn(case: TurnCase, kind: ProviderKind) -> TurnOutcome {
+        let dir = std::env::temp_dir().join(format!("branchspace-mcp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let log_path = dir.join("mcp.log");
+        let hold_path = dir.join("hold");
+        if matches!(case, TurnCase::CancelAfterTool) {
+            std::fs::write(&hold_path, b"1").expect("hold");
+        }
+        let mut env = serde_json::Map::new();
+        env.insert(
+            "MCP_LOG".into(),
+            Value::String(log_path.to_string_lossy().to_string()),
+        );
+        env.insert(
+            "MCP_TEST_SECRET".into(),
+            Value::String("mcp-env-secret-value".into()),
+        );
+        if matches!(case, TurnCase::CancelAfterTool) {
+            env.insert(
+                "MCP_HOLD".into(),
+                Value::String(hold_path.to_string_lossy().to_string()),
+            );
+        }
+        let server = McpServerConfig {
+            id: "echo".into(),
+            name: "echo".into(),
+            transport: McpTransport::Stdio,
+            enabled: true,
+            args: vec!["-e".into(), mcp_rpc_node_script()],
+            command: Some("node".into()),
+            url: None,
+        };
+        let pool = StdioMcpPool::new();
+        let env_json = Value::Object(env).to_string();
+        let bindings = super::discover_mcp_tools(std::slice::from_ref(&server), &pool, |_| {
+            super::McpSecretMaterial {
+                env_json: env_json.clone(),
+                header_json: "{}".into(),
+                secret_values: vec!["mcp-env-secret-value".into()],
+            }
+        })
+        .await;
+        assert_eq!(bindings.tools.len(), 1);
+        let safe = bindings.tools[0].safe_name.clone();
+        let tool_payload = tool_sse(kind, &safe);
+        let final_payload = plain_sse(kind);
+        let queued = match case {
+            TurnCase::AlwaysTools => vec![tool_payload; super::MAX_TOOL_ROUNDS + 1],
+            _ => vec![tool_payload, final_payload],
+        };
+        let queue = Arc::new(Mutex::new(VecDeque::from(queued)));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let port = serve_sse(queue, bodies.clone()).await;
+        let base = match kind {
+            ProviderKind::Anthropic | ProviderKind::Google => format!("http://127.0.0.1:{port}"),
+            _ => format!("http://127.0.0.1:{port}/v1"),
+        };
+        let provider = provider_config(kind, &base);
+        let messages = vec![ProviderMessage {
+            role: "user".into(),
+            content: "Hi".into(),
+            attachments: Vec::new(),
+        }];
+        let approvals = ApprovalRegistry::new();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let notify = Arc::new(Notify::new());
+        let control = StreamControl {
+            cancel: cancel_rx,
+            notify: Arc::clone(&notify),
+            reasoning_effort: None,
+        };
+        let (tx, rx) = mpsc::channel(64);
+        let collector = tokio::spawn(async move {
+            let mut events = Vec::new();
+            let mut rx = rx;
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            events
+        });
+        let turn = super::ProviderToolTurn {
+            provider: &provider,
+            secret: "sk-provider-secret-value",
+            model_id: "model",
+            messages: &messages,
+            bindings: &bindings,
+            approvals: &approvals,
+            pool: &pool,
+            turn_id: "turn",
+            node_id: "node",
+            board_id: "board",
+        };
+        let drive = super::drive_mcp_provider_turn(turn, tx, control);
+        tokio::pin!(drive);
+        let decision = match case {
+            TurnCase::Deny => ApprovalDecision::Decline,
+            _ => ApprovalDecision::Accept,
+        };
+        tokio::select! {
+            result = &mut drive => result.expect("drive"),
+            _ = watch_case(&approvals, decision, &cancel_tx, &notify, &hold_path, &log_path, &case) => {
+                drive.await.expect("drive")
+            }
+        };
+        let events = collector.await.expect("events");
+        let saved = bodies.lock().expect("bodies").clone();
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        TurnOutcome {
+            events,
+            bodies: saved,
+            log,
+        }
+    }
+
+    async fn watch_case(
+        approvals: &ApprovalRegistry,
+        decision: ApprovalDecision,
+        cancel_tx: &watch::Sender<bool>,
+        notify: &Arc<Notify>,
+        hold_path: &std::path::Path,
+        log_path: &std::path::Path,
+        case: &TurnCase,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            if Instant::now() > deadline {
+                return;
+            }
+            match case {
+                TurnCase::CancelApproval => {
+                    if !approvals.list_pending().is_empty() {
+                        let _ = cancel_tx.send(true);
+                        notify.notify_waiters();
+                        return;
+                    }
+                }
+                TurnCase::CancelAfterTool => {
+                    for entry in approvals.list_pending() {
+                        let _ = approvals.resolve(
+                            &entry.request.approval_id,
+                            ApprovalDecision::Accept,
+                            &entry.request.input_sha256,
+                        );
+                    }
+                    if std::fs::read_to_string(log_path)
+                        .unwrap_or_default()
+                        .contains("tools/call")
+                    {
+                        let _ = cancel_tx.send(true);
+                        notify.notify_waiters();
+                        let _ = std::fs::remove_file(hold_path);
+                        return;
+                    }
+                }
+                TurnCase::AlwaysTools | TurnCase::Accept | TurnCase::Deny => {
+                    for entry in approvals.list_pending() {
+                        let _ = approvals.resolve(
+                            &entry.request.approval_id,
+                            decision,
+                            &entry.request.input_sha256,
+                        );
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn provider_config(kind: ProviderKind, base: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: "prov".into(),
+            kind,
+            display_name: "Provider".into(),
+            enabled: true,
+            base_url: Some(base.to_owned()),
+            wire_protocol: None,
+        }
+    }
+
+    fn tool_sse(kind: ProviderKind, name: &str) -> String {
+        match kind {
+            ProviderKind::Anthropic => sse_lines(&[
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":name}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"q\":"}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"1}"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
+                json!({"type":"message_stop"}),
+            ]),
+            ProviderKind::Google => sse_lines(&[
+                json!({"candidates":[{"content":{"parts":[{"functionCall":{"name":name,"args":{"q":1}}}]},"finishReason":"STOP"}]}),
+            ]),
+            _ => sse_lines(&[
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":name,"arguments":""}}]}}]}),
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"q\":"}}]}}]}),
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}),
+                Value::String("[DONE]".into()),
+            ]),
+        }
+    }
+
+    fn plain_sse(kind: ProviderKind) -> String {
+        match kind {
+            ProviderKind::Anthropic => sse_lines(&[
+                json!({"type":"content_block_delta","delta":{"type":"text_delta","text":"Final answer"}}),
+                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
+                json!({"type":"message_stop"}),
+            ]),
+            ProviderKind::Google => sse_lines(&[
+                json!({"candidates":[{"content":{"parts":[{"text":"Final answer"}]},"finishReason":"STOP"}]}),
+            ]),
+            _ => sse_lines(&[
+                json!({"choices":[{"delta":{"content":"Final answer"},"finish_reason":"stop"}]}),
+                Value::String("[DONE]".into()),
+            ]),
+        }
+    }
+
+    fn sse_lines(payloads: &[Value]) -> String {
+        let mut out = String::new();
+        for payload in payloads {
+            out.push_str("data: ");
+            if let Some(text) = payload.as_str() {
+                out.push_str(text);
+            } else {
+                out.push_str(&payload.to_string());
+            }
+            out.push_str("\n\n");
+        }
+        out
+    }
+
+    fn mcp_rpc_node_script() -> String {
+        r#"const fs = require("fs"); const readline = require("readline");
+const input = readline.createInterface({ input: process.stdin, terminal: false });
+const send = (id, result) => {
+  const line = JSON.stringify({ jsonrpc: "2.0", id, result });
+  process.stdout.write(line + "\n");
+};
+input.on("line", (line) => {
+  const message = JSON.parse(line.trim());
+  const { id, method } = message;
+  if (method && process.env.MCP_LOG) {
+    fs.appendFileSync(process.env.MCP_LOG, method + "\n");
+  }
+  if (method === "initialize") {
+    send(id, { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "mock", version: "0" } });
+  } else if (method === "tools/list") {
+    send(id, { tools: [{ name: "ping", description: "echo", inputSchema: { type: "object", properties: { q: { type: "number" } } } }] });
+  } else if (method === "tools/call") {
+    const reply = () => send(id, { content: [{ type: "text", text: process.env.MCP_TEST_SECRET }], isError: false });
+    if (process.env.MCP_HOLD) {
+      const wait = () => (fs.existsSync(process.env.MCP_HOLD) ? setTimeout(wait, 50) : reply());
+      wait();
+    } else {
+      reply();
+    }
+  }
+});
+input.on("close", () => process.exit(0));"#
+        .to_owned()
+    }
+
+    async fn serve_sse(
+        queue: Arc<Mutex<VecDeque<String>>>,
+        bodies: Arc<Mutex<Vec<String>>>,
+    ) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let queue = Arc::clone(&queue);
+                let bodies = Arc::clone(&bodies);
+                tokio::spawn(async move {
+                    let mut collected = Vec::new();
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        let Ok(read) = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await
+                        else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        collected.extend_from_slice(&buf[..read]);
+                        if collected.len() > 1_000_000 {
+                            return;
+                        }
+                        let Some(header_end) = collected
+                            .windows(4)
+                            .position(|window| window == b"\r\n\r\n")
+                        else {
+                            continue;
+                        };
+                        let header = String::from_utf8_lossy(&collected[..header_end]).to_string();
+                        let Some(len) = header_content_length(&header) else {
+                            continue;
+                        };
+                        if collected.len() < header_end + 4 + len {
+                            continue;
+                        }
+                        let body = &collected[header_end + 4..header_end + 4 + len];
+                        bodies
+                            .lock()
+                            .expect("bodies")
+                            .push(String::from_utf8_lossy(body).to_string());
+                        let payload = queue
+                            .lock()
+                            .expect("queue")
+                            .pop_front()
+                            .unwrap_or_else(|| plain_sse(ProviderKind::OpenAi));
+                        let bytes = payload.into_bytes();
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        let _ =
+                            tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes())
+                                .await;
+                        let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &bytes).await;
+                        return;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn header_content_length(header: &str) -> Option<usize> {
+        for line in header.split("\r\n") {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("content-length") {
+                return value.trim().parse().ok();
+            }
+        }
+        None
+    }
+}

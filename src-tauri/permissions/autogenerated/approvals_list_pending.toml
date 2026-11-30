@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-approvals-list-pending"
+description = "Enables the approvals_list_pending command without any pre-configured scope."
+commands.allow = ["approvals_list_pending"]
+
+[[permission]]
+identifier = "deny-approvals-list-pending"
+description = "Denies the approvals_list_pending command without any pre-configured scope."
+commands.deny = ["approvals_list_pending"]

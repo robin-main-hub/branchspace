@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-save-note"
+description = "Enables the quick_save_note command without any pre-configured scope."
+commands.allow = ["quick_save_note"]
+
+[[permission]]
+identifier = "deny-quick-save-note"
+description = "Denies the quick_save_note command without any pre-configured scope."
+commands.deny = ["quick_save_note"]

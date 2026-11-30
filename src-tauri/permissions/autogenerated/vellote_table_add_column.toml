@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vellote-table-add-column"
+description = "Enables the vellote_table_add_column command without any pre-configured scope."
+commands.allow = ["vellote_table_add_column"]
+
+[[permission]]
+identifier = "deny-vellote-table-add-column"
+description = "Denies the vellote_table_add_column command without any pre-configured scope."
+commands.deny = ["vellote_table_add_column"]

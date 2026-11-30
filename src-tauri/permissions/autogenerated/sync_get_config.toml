@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-get-config"
+description = "Enables the sync_get_config command without any pre-configured scope."
+commands.allow = ["sync_get_config"]
+
+[[permission]]
+identifier = "deny-sync-get-config"
+description = "Denies the sync_get_config command without any pre-configured scope."
+commands.deny = ["sync_get_config"]
