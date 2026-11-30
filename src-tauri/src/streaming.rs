@@ -4303,4 +4303,150 @@ input.on("close", () => process.exit(0));"#
         }
         None
     }
+
+    async fn live_stream_text(
+        provider: &ProviderConfig,
+        secret: &str,
+        messages: &[ProviderMessage],
+    ) -> String {
+        let (tx, mut rx) = mpsc::channel(32);
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let control = StreamControl {
+            cancel: cancel_rx,
+            notify: Arc::new(Notify::new()),
+            reasoning_effort: None,
+        };
+        let provider = provider.clone();
+        let secret = secret.to_owned();
+        let messages = messages.to_vec();
+        let handle = tokio::spawn(async move {
+            providers::stream_chat(
+                &provider,
+                &secret,
+                "deepseek-v4.1-flash",
+                &messages,
+                tx,
+                control,
+            )
+            .await
+        });
+        let mut text = String::new();
+        while let Some(event) = rx.recv().await {
+            match &event {
+                StreamEvent::TextDelta { text: delta } => text.push_str(delta),
+                StreamEvent::Error { message } => panic!("live stream error: {message}"),
+                StreamEvent::Done { .. } => break,
+                _ => {}
+            }
+        }
+        let result = handle.await.expect("stream task join");
+        result.expect("live stream_chat result");
+        text
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BRANCHSPACE_OPENCODE_KEY_FILE"]
+    async fn live_opencode_keychain_and_edge_context_e2e() {
+        use branchspace_core::secrets::{
+            provider_account, KeychainSecretStore, SecretExpose, SecretStore, StoredSecret,
+        };
+
+        let Ok(key_path) = std::env::var("BRANCHSPACE_OPENCODE_KEY_FILE") else {
+            eprintln!("skipping: BRANCHSPACE_OPENCODE_KEY_FILE is unset");
+            return;
+        };
+        let key = std::fs::read_to_string(&key_path)
+            .expect("read opencode key file")
+            .trim()
+            .to_owned();
+        assert!(!key.is_empty(), "opencode key file is empty");
+        let key_len = key.len();
+
+        let store = KeychainSecretStore::new();
+        let account = provider_account("custom");
+        store
+            .set(&account, StoredSecret::from(key))
+            .expect("keychain set");
+        let stored = store
+            .get(&account)
+            .expect("keychain get")
+            .expect("keychain entry present");
+        assert_eq!(stored.expose_secret().len(), key_len);
+        println!("keychain write + read-back ok (length match: {key_len} bytes)");
+
+        let provider = ProviderConfig {
+            id: "custom".to_owned(),
+            kind: ProviderKind::Custom,
+            display_name: "OpenCode Go".to_owned(),
+            enabled: true,
+            base_url: Some("https://opencode.ai/inference/go/openai/v1".to_owned()),
+            wire_protocol: None,
+        };
+
+        let secret = stored.expose_secret().to_owned();
+        let models = providers::list_provider_models(&provider, &secret)
+            .await
+            .expect("live list_provider_models");
+        let ids: Vec<&str> = models.iter().map(|model| model.model_id.as_str()).collect();
+        println!("openCode model count: {}", models.len());
+        println!("openCode model ids: {ids:?}");
+        assert!(ids.contains(&"deepseek-v4.1-flash"));
+
+        let board = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                note_node(
+                    "note_secret",
+                    "# 프로젝트 비밀 메모\n검증 코드: BRANCH-EDGE-7749\n담당 프로젝트: 프로젝트 캔버스",
+                ),
+                chat_node("chat_1"),
+            ],
+            edges: vec![BoardEdge {
+                id: "edge".to_owned(),
+                source: "note_secret".to_owned(),
+                target: "chat_1".to_owned(),
+                source_handle: None,
+                target_handle: None,
+                label: None,
+            }],
+        };
+
+        let smart = build_provider_messages(
+            &board,
+            "chat_1",
+            "연결된 노트에 적힌 검증 코드만 정확히 그대로 답해.",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let smart_reply = live_stream_text(&provider, &secret, &smart).await;
+        println!("Case A (Smart/edge-connected) reply: {smart_reply}");
+        assert!(smart_reply.contains("BRANCH-EDGE-7749"));
+
+        let isolated = build_provider_messages(
+            &board,
+            "chat_1",
+            "노트에 적힌 검증 코드가 뭐야? 모르면 UNKNOWN 이라고만 답해.",
+            ContextMode::Isolated,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let isolated_reply = live_stream_text(&provider, &secret, &isolated).await;
+        println!("Case B (Isolated/edge-ignored) reply: {isolated_reply}");
+        assert!(!isolated_reply.contains("BRANCH-EDGE-7749"));
+    }
 }

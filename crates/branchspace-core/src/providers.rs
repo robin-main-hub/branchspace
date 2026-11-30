@@ -233,6 +233,7 @@ pub enum ProviderChatItem {
 pub fn build_provider_client() -> Result<reqwest::Client, CoreError> {
     crate::init_crypto();
     reqwest::Client::builder()
+        .user_agent("BranchSpace/0.1 (desktop)")
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(READ_TIMEOUT)
@@ -412,7 +413,7 @@ pub async fn transcribe_audio(
     let body = multipart_body(&boundary, &filename, audio_bytes, model);
     let client = build_provider_client()?;
     let content_type = format!("multipart/form-data; boundary={boundary}");
-    let response = authorized_request(client.post(url), provider.kind, secret)
+    let response = authorized_request(client.post(&url), &url, provider.kind, secret)
         .header(reqwest::header::CONTENT_TYPE, content_type)
         .body(body)
         .send()
@@ -785,7 +786,7 @@ async fn open_sse_detailed(
     body: Value,
 ) -> Result<reqwest::Response, OpenFailure> {
     let client = build_provider_client().map_err(|_| OpenFailure::Other)?;
-    let response = authorized_request(client.post(url), kind, secret)
+    let response = authorized_request(client.post(url), url, kind, secret)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(reqwest::header::ACCEPT, "text/event-stream")
         .json(&body)
@@ -1184,12 +1185,24 @@ async fn read_provider_body_lossy(response: reqwest::Response) -> String {
     read_provider_body(response).await.unwrap_or_default()
 }
 
+fn is_opencode_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host_str() {
+        Some("opencode.ai") => true,
+        Some(host) => host.ends_with(".opencode.ai"),
+        None => false,
+    }
+}
+
 fn authorized_request(
     builder: reqwest::RequestBuilder,
+    url: &str,
     kind: ProviderKind,
     secret: &str,
 ) -> reqwest::RequestBuilder {
-    match kind {
+    let builder = match kind {
         ProviderKind::Anthropic => builder
             .header("x-api-key", secret)
             .header("anthropic-version", "2023-06-01"),
@@ -1199,6 +1212,11 @@ fn authorized_request(
         }
         ProviderKind::Ollama | ProviderKind::Custom if secret.is_empty() => builder,
         _ => builder.header(reqwest::header::AUTHORIZATION, format!("Bearer {secret}")),
+    };
+    if is_opencode_url(url) {
+        builder.header("x-opencode-session", "branchspace-desktop")
+    } else {
+        builder
     }
 }
 
@@ -1212,7 +1230,7 @@ async fn post_json_value(
     if url.contains("key=") || (!secret.is_empty() && url.contains(secret)) {
         return Err(CoreError::ProviderError);
     }
-    let response = authorized_request(client.post(url), kind, secret)
+    let response = authorized_request(client.post(url), url, kind, secret)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .json(&body)
         .send()
@@ -1239,7 +1257,7 @@ async fn fetch_json(
     if !secret.is_empty() && url.contains(secret) {
         return Err(CoreError::ProviderError);
     }
-    let response = authorized_request(client.get(url), kind, secret)
+    let response = authorized_request(client.get(url), url, kind, secret)
         .send()
         .await
         .map_err(|err| {
@@ -3625,6 +3643,42 @@ mod tests {
             }
         }
         events
+    }
+
+    #[test]
+    fn is_opencode_url_matches_only_opencode_hosts() {
+        assert!(is_opencode_url(
+            "https://opencode.ai/inference/go/openai/v1/chat/completions"
+        ));
+        assert!(is_opencode_url("https://api.opencode.ai/v1/models"));
+        assert!(!is_opencode_url(
+            "https://api.openai.com/v1/chat/completions"
+        ));
+        assert!(!is_opencode_url("https://evil-opencode.ai/v1"));
+        assert!(!is_opencode_url("not a url"));
+    }
+
+    #[tokio::test]
+    async fn provider_client_sends_branchspace_user_agent() {
+        let app = Router::new().route(
+            "/ua",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
+                headers
+                    .get(reqwest::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
+        );
+        let addr = serve(app).await;
+        let client = build_provider_client().expect("client");
+        let response = client
+            .get(format!("http://127.0.0.1:{}/ua", addr.port()))
+            .send()
+            .await
+            .expect("response");
+        let body = response.text().await.expect("body");
+        assert_eq!(body, "BranchSpace/0.1 (desktop)");
     }
 
     #[test]
