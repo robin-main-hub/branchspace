@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Cloud, History, PanelLeft, PanelRight, Redo2, Settings, Share2, Undo2 } from 'lucide-react';
+import { Cloud, History, KeyRound, PanelLeft, PanelRight, Redo2, Settings, Share2, Undo2 } from 'lucide-react';
 import type { SyncConnectionState } from '../../lib/bindings';
 import { useBoardStore } from '../../store/board-store';
 import { useSyncStore } from '../../store/sync-store';
@@ -30,6 +30,7 @@ export function TopBar() {
   const syncState = useSyncStore((state) => state.status.state);
   const settingsOpen = useBoardStore((state) => state.settingsOpen);
   const setSettingsOpen = useBoardStore((state) => state.setSettingsOpen);
+  const activeSettingsTab = useBoardStore((state) => state.activeSettingsTab);
   const activeNoteId = useBoardStore((state) => state.activeNoteId);
   const setActiveNoteId = useBoardStore((state) => state.setActiveNoteId);
   const renameBoard = useBoardStore((state) => state.renameBoard);
@@ -253,6 +254,17 @@ export function TopBar() {
           onClick={() => setSettingsOpen(!settingsOpen)}
         >
           <Settings {...icon} />
+        </button>
+        <button
+          type="button"
+          className="bs-btn-subtle inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs whitespace-nowrap"
+          aria-label="API 키 (BYOK)"
+          title="API 키 직접 연결 (BYOK)"
+          style={{ color: settingsOpen && activeSettingsTab === 'apiProviders' ? 'var(--bs-accent-hex)' : 'var(--bs-secondary)' }}
+          onClick={() => setSettingsOpen(true, 'apiProviders')}
+        >
+          <KeyRound {...icon} />
+          <span>API 키</span>
         </button>
         <button
           type="button"

@@ -578,7 +578,7 @@ function ApiProvidersPane() {
     <div>
       <PaneTitle title="API 키" />
       <p className="mb-3" style={{ color: 'var(--bs-muted)' }}>
-        키는 시스템 키체인에 저장됩니다.
+        본인의 AI API 키(BYOK)를 직접 입력해 연결합니다. 키는 이 Mac의 시스템 키체인에만 안전하게 저장됩니다.
       </p>
       <ul className="flex flex-col gap-2">
         {API_SPECS.map((spec) => (
@@ -751,6 +751,9 @@ function CustomPane() {
   return (
     <div>
       <PaneTitle title="커스텀 모델" />
+      <p className="mb-3" style={{ color: 'var(--bs-muted)' }}>
+        OpenAI 호환 커스텀 엔드포인트(Base URL + API 키)를 직접 등록해 사용할 수 있습니다.
+      </p>
       <ErrorLine message={error} />
       <div className="mb-4 flex flex-col gap-2">
         <input aria-label="공급자 이름" className={fieldClass} style={fieldStyle} placeholder="표시 이름" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} onKeyDown={(event) => commitCustomDraft(event, () => void save())} />
