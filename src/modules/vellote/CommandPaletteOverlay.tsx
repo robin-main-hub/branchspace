@@ -19,7 +19,7 @@ function categoryLabel(category: CommandCategory): string {
     case "canvas":
       return "캔버스";
     case "vellote":
-      return "벨로트";
+      return "문서 · 표";
     case "ai":
       return "AI";
     case "sync":

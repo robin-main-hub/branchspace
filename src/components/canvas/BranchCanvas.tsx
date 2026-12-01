@@ -30,6 +30,7 @@ import { reportModuleError, useModulesStore } from '../../store/modules-store';
 import { CanvasFilterBar } from '../../modules/vellote/canvas/CanvasFilterBar';
 import { RelevanceEdge } from '../../modules/vellote/canvas/RelevanceEdge';
 import { useCanvasFilterStore } from '../../modules/vellote/canvas/filter-store';
+import { useCanvasPanGesture } from '../../modules/canvas/useCanvasPanGesture';
 import { getNodeFacets, isFilterActive, matchesFilter, type CanvasFilter } from '../../modules/vellote/canvas/facets';
 import { buildRelevanceOverlayEdges } from '../../modules/vellote/canvas/relevance-overlay';
 import type { PageView } from '../../modules/vellote/types';
@@ -872,6 +873,8 @@ function CanvasSurface() {
     setLiveViewport(viewport, bounds ? { width: bounds.width, height: bounds.height } : undefined);
   }, [setLiveViewport]);
 
+  const panGesture = useCanvasPanGesture({ containerRef: canvasRef, flow, onPanEnd: trackViewport });
+
   useEffect(() => {
     const element = canvasRef.current;
     if (!element) return;
@@ -946,7 +949,7 @@ function CanvasSurface() {
   return (
     <div
       ref={canvasRef}
-      className="relative h-full w-full"
+      className={`bs-canvas-surface relative h-full w-full${panGesture.panning ? ' bs-canvas-panning' : ''}${panGesture.spaceHeld ? ' bs-canvas-space-pan' : ''}`}
       aria-label="무한 캔버스"
       onDragOverCapture={(event) => {
         event.preventDefault();
@@ -998,8 +1001,9 @@ function CanvasSurface() {
         panOnScrollSpeed={Math.max(0.2, navigation.pinchZoomSensitivity / 10)}
         zoomOnPinch
         zoomOnScroll={!trackpad}
-        panOnDrag={!trackpad}
-        selectionOnDrag={trackpad}
+        panOnDrag={[0]}
+        selectionOnDrag={false}
+        selectionKeyCode="Shift"
         multiSelectionKeyCode="Shift"
         minZoom={0.15}
         maxZoom={2}

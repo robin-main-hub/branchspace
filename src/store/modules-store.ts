@@ -168,16 +168,18 @@ export function reportModuleError(error: unknown): void {
 async function appendPlan(plan: ModulePlan, boardId: string): Promise<void> {
   const current = useBoardStore.getState().document;
   if (!current || current.id !== boardId) throw new Error('보드가 변경되었습니다. 원래 보드에서 다시 실행해주세요.');
-  const maxX = Math.max(0, ...current.nodes.map((node) => node.position.x + (node.width ?? 400)));
-  // Preset coordinates already include the parent offset (parent.x + width + gap),
-  // so normalize to the preset origin before shifting past the board edge.
-  const minPresetX = plan.nodes.length > 0 ? Math.min(...plan.nodes.map((node) => node.position.x)) : 0;
-  const nodes = plan.nodes.map((node) => ({ ...node, position: { x: node.position.x - minPresetX + maxX + 64, y: node.position.y } }));
-  const saved = await api.boardSave({ ...current, nodes: [...current.nodes, ...nodes], edges: [...current.edges, ...plan.edges] }, current.revision);
-  if (useBoardStore.getState().document?.id === boardId) {
-    useBoardStore.getState().adoptReloadedBoard(saved);
-    const first = nodes[0];
-    if (first) { useBoardStore.getState().setSelectedNodeIds([first.id]); useBoardStore.getState().focusNode(first.id); }
+  const first = plan.nodes[0];
+  const saved = await useBoardStore.getState().appendNodesAndEdges(boardId, (latest) => {
+    const maxX = Math.max(0, ...latest.nodes.map((node) => node.position.x + (node.width ?? 400)));
+    // Preset coordinates already include the parent offset (parent.x + width + gap),
+    // so normalize to the preset origin before shifting past the board edge.
+    const minPresetX = plan.nodes.length > 0 ? Math.min(...plan.nodes.map((node) => node.position.x)) : 0;
+    const nodes = plan.nodes.map((node) => ({ ...node, position: { x: node.position.x - minPresetX + maxX + 64, y: node.position.y } }));
+    return { nodes, edges: plan.edges };
+  });
+  if (saved && first && useBoardStore.getState().document?.id === boardId) {
+    useBoardStore.getState().setSelectedNodeIds([first.id]);
+    useBoardStore.getState().focusNode(first.id);
   }
 }
 

@@ -194,6 +194,10 @@ type BoardState = {
   focusNode: (nodeId: string, options?: { keepSearchOpen?: boolean }) => void;
   setNodeStreaming: (nodeId: string, streaming: boolean) => void;
   placePage: (pageId: string, position?: NodePosition) => Promise<string>;
+  appendNodesAndEdges: (
+    boardId: string,
+    append: (current: BoardDocument) => { nodes: BoardNode[]; edges: BoardEdge[] } | null,
+  ) => Promise<BoardDocument | null>;
   createAndPlacePage: (title?: string, markdown?: string, position?: NodePosition) => Promise<string>;
   expandRelatedPages: (sourceNodeId: string) => Promise<{ added: number; alreadyPlaced: number; remaining: number }>;
   setEdgeLabel: (edgeId: string, label: string | null) => Promise<void>;
@@ -654,7 +658,7 @@ async function applyBoardChange(
   } catch (saveError) {
     if (!(saveError instanceof ApiError) || saveError.code !== 'revisionConflict' || useBoardStore.getState().document?.id !== current.id) throw saveError;
     useBoardStore.setState({ undoStack: [], redoStack: [] });
-    useBoardStore.getState().pushToast('The board changed elsewhere. Your change is being applied to the latest version.', 'warning');
+    useBoardStore.getState().pushToast('다른 곳에서 보드가 변경되었습니다. 최신 버전에 변경 사항을 적용하는 중입니다.', 'warning');
     try {
       const latest = await api.boardLoad(current.id);
       snapshot = clone(latest);
@@ -666,7 +670,7 @@ async function applyBoardChange(
       }
       saved = await api.boardSave(rebase, latest.revision);
     } catch {
-      useBoardStore.getState().pushToast('Your change could not be saved because another update conflicts with it. Reload the board and retry.', 'error');
+      useBoardStore.getState().pushToast('다른 업데이트와 충돌해 변경 사항을 저장하지 못했습니다. 보드를 새로고침한 뒤 다시 시도해 주세요.', 'error');
       throw new Error('Board save conflict');
     }
   }
@@ -740,15 +744,15 @@ function seedDocument(blank: BoardDocument): BoardDocument {
   note.data = {
     kind: 'note',
     markdown:
-      '## Research Brief\n\n- Compare studio workflows across canvas-first tools.\n- Capture visual hierarchy, motion, and interaction density.\n- Identify the systems that make AI results feel editable.\n- Keep references adjacent to the working conversation.',
+      '## 리서치 브리프\n\n- 캔버스 중심 도구의 스튜디오 워크플로를 비교합니다.\n- 시각적 위계, 모션, 인터랙션 밀도를 정리합니다.\n- AI 결과를 바로 편집할 수 있는 시스템을 찾습니다.\n- 참고 자료는 작업 대화 옆에 둡니다.',
     size: 'portrait',
     version: 1,
   };
   const document = makeNode('document', { x: center.x - 760, y: center.y + 230 });
   document.data = {
     kind: 'document',
-    meta: { displayName: 'Channel_Guide.pdf', extension: 'pdf', mime: 'application/pdf' },
-    text: 'A concise channel guide covering tone, typography, spacing, and the studio’s preferred presentation rhythm.',
+    meta: { displayName: '채널_가이드.pdf', extension: 'pdf', mime: 'application/pdf' },
+    text: '톤, 타이포그래피, 여백, 스튜디오가 선호하는 프레젠테이션 리듬을 다룬 간결한 채널 가이드입니다.',
   };
   const chat = makeNode('chat', { x: center.x - 270, y: center.y - 250 }, { width: 540, height: 500 });
   chat.data = {
@@ -756,12 +760,12 @@ function seedDocument(blank: BoardDocument): BoardDocument {
     chatMode: 'agent',
     contextMode: 'smart',
     isStreaming: false,
-    title: 'Competitor & Studio Research',
+    title: '경쟁사 · 스튜디오 리서치',
     messages: [
-      message('user', 'Compare the reference studios and summarize what makes their research canvas feel polished.'),
+      message('user', '참고 스튜디오를 비교하고, 그들의 리서치 캔버스가 세련되게 느껴지는 이유를 정리해 주세요.'),
       message(
         'assistant',
-        '1. **Clarity first** — source cards stay readable while active work dominates the canvas.\n2. **Calm connections** — generous spacing keeps relationships easy to follow.\n3. **Editable outcomes** — research, documents, and conversation feed one shared workspace.',
+        '1. **명확성 우선** — 원본 카드는 읽기 좋게 유지하고 진행 중인 작업이 캔버스를 주도합니다.\n2. **차분한 연결** — 넉넉한 간격 덕분에 관계를 따라가기 쉽습니다.\n3. **편집 가능한 결과** — 리서치, 문서, 대화가 하나의 작업 공간으로 이어집니다.',
       ),
     ],
   };
@@ -770,8 +774,8 @@ function seedDocument(blank: BoardDocument): BoardDocument {
     kind: 'webpage',
     url: 'https://example.com/design-reference',
   };
-  if (webpage.data.kind === 'webpage') webpage.data.title = 'Design Reference';
-  if (webpage.data.kind === 'webpage') webpage.data.markdown = 'Minimalist spatial canvas patterns: quiet paper surface, generous edge clearance, and focused side-by-side editing.';
+  if (webpage.data.kind === 'webpage') webpage.data.title = '디자인 레퍼런스';
+  if (webpage.data.kind === 'webpage') webpage.data.markdown = '절제된 종이 표면, 넉넉한 가장자리 여백, 나란히 집중할 수 있는 편집 구조를 보여 주는 미니멀 공간 캔버스 패턴입니다.';
   return {
     ...blank,
     nodes: [note, document, chat, webpage],
@@ -1619,7 +1623,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
         : [toSummary(nextDocument), ...state.boards],
     });
     if (rebaseConflict) {
-      get().pushToast('The board changed elsewhere, so undo history was reset for this board.', 'warning');
+      get().pushToast('다른 곳에서 보드가 변경되어 이 보드의 실행 취소 기록을 초기화했습니다.', 'warning');
     }
   },
   syncFromBackendChanged: async (change) => {
@@ -1681,6 +1685,12 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
   focusNode: (nodeId, options) => set({ focusNodeId: nodeId, focusNodeRequestId: get().focusNodeRequestId + 1, searchOpen: options?.keepSearchOpen === true && get().searchOpen }),
+  appendNodesAndEdges: (boardId, append) => publish((draft) => {
+    const addition = append(draft);
+    if (!addition) return;
+    draft.nodes.push(...addition.nodes);
+    draft.edges.push(...addition.edges);
+  }, undefined, undefined, boardId),
   placePage: (pageId, position) => {
     const boardId = get().document?.id;
     if (!boardId) return Promise.reject(new Error('Board switched'));

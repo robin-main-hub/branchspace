@@ -1462,6 +1462,9 @@ function SystemPane() {
           </button>
         ))}
       </div>
+      <p className="mb-4 text-xs leading-5" style={{ color: 'var(--bs-muted)' }}>
+        두 방식 모두 빈 캔버스에서 왼쪽 드래그, 캔버스 어디서나 가운데(휠) 버튼 드래그로 이동합니다. 트랙패드는 두 손가락 스크롤로 이동하고, 마우스는 휠로 확대·축소합니다.
+      </p>
       <label className="mb-4 block" htmlFor="pinch-zoom">
         <span className="mb-1 flex justify-between" style={{ color: 'var(--bs-secondary)' }}>
           확대/축소 감도

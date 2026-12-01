@@ -765,3 +765,17 @@ button:focus-visible,
 .bs-page-row:hover .bs-page-place, .bs-page-row:focus-within .bs-page-place { opacity: 1; }
 @media (hover: none) { .bs-page-place { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .bs-node-dimmed { transition: none; } }
+
+.bs-canvas-surface .react-flow__pane {
+  cursor: grab;
+}
+
+.bs-canvas-surface.bs-canvas-space-pan,
+.bs-canvas-surface.bs-canvas-space-pan * {
+  cursor: grab !important;
+}
+
+.bs-canvas-surface.bs-canvas-panning,
+.bs-canvas-surface.bs-canvas-panning * {
+  cursor: grabbing !important;
+}
