@@ -77,6 +77,7 @@ export function MessageItem({
   const [draft, setDraft] = useState('');
   const [pill, setPill] = useState<PillState | null>(null);
   const [copied, setCopied] = useState(false);
+  const [spawningPreset, setSpawningPreset] = useState(false);
   const copiedTimer = useRef<number | null>(null);
   const aliveRef = useRef(true);
   const user = message.role === 'user';
@@ -183,6 +184,16 @@ export function MessageItem({
     setEditing(true);
   }
 
+  function spawnPreset(kind: 'advisor' | 'committee') {
+    if (spawningPreset) return;
+    setSpawningPreset(true);
+    void useModulesStore.getState().spawnPreset(nodeId, message.id, kind)
+      .catch(reportModuleError)
+      .finally(() => {
+        if (aliveRef.current) setSpawningPreset(false);
+      });
+  }
+
   function saveEdit() {
     onEditSave(message.id, draft);
     setEditing(false);
@@ -236,8 +247,8 @@ export function MessageItem({
         </IconButton>
       </div>
       {message.role === 'assistant' && !message.isStreaming ? <div className="nodrag nopan mt-1 flex flex-wrap gap-1" style={{ color: 'var(--bs-secondary)', fontSize: 11 }}>
-        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'advisor').catch(reportModuleError)}>어드바이저 반박</button>
-        <button type="button" className="rounded-lg px-2 py-1" style={{ background: 'var(--bs-well)' }} onClick={() => void useModulesStore.getState().spawnPreset(nodeId, message.id, 'committee').catch(reportModuleError)}>위원회 2인 검토</button>
+        <button type="button" className="rounded-lg px-2 py-1" disabled={spawningPreset} style={{ background: 'var(--bs-well)', opacity: spawningPreset ? 0.55 : 1 }} onClick={() => spawnPreset('advisor')}>어드바이저 반박</button>
+        <button type="button" className="rounded-lg px-2 py-1" disabled={spawningPreset} style={{ background: 'var(--bs-well)', opacity: spawningPreset ? 0.55 : 1 }} onClick={() => spawnPreset('committee')}>위원회 2인 검토</button>
       </div> : null}
       {editing
         ? createPortal(

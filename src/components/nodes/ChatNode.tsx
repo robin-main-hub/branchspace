@@ -20,6 +20,8 @@ import { NodeShell, readKind } from './NodeShell';
 import { pendingQueue, useModulesStore, reportModuleError } from '../../store/modules-store';
 import { PendingQueueBar } from '../../modules/chat/queue/PendingQueueBar';
 import { autoDrainHaltReason, queueScopeKey, type QueueItem, type LastTurnOutcome } from '../../modules/chat/queue/pending-queue';
+import { resolveChatModel } from '../../modules/chat/model-resolution';
+import { cancelPresetNode } from '../../modules/chat/preset-runner';
 import { isImeConfirm } from '../../lib/ime';
 import { editLockRegistry } from '../ui/useEditGuard';
 import { generateChatTitle } from '../../lib/generate-title';
@@ -150,7 +152,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
   if (!data) return null;
 
   const hasUserMessages = data.messages.some((message) => message.role === 'user');
-  const selectedModel = resolveModel(data, modelGroups, config);
+  const selectedModel = resolveChatModel(data, modelGroups, config);
   const toolsSupported = modelSupportsTools(modelGroups, selectedModel);
 
   async function send(text: string, toolHints?: ChatToolHints) {
@@ -278,7 +280,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
           boardId: board.id,
           nodeId: targetId,
           text: prompt,
-          model: resolveModel(fresh, settings.modelGroups, settings.config),
+          model: resolveChatModel(fresh, settings.modelGroups, settings.config),
           chatMode: fresh.chatMode,
           contextMode: fresh.contextMode,
           baseRevision: revision,
@@ -334,9 +336,9 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       if (api.isTauriRuntime()) {
         const reloaded = await api.boardLoad(board.id);
         if (!isActive()) return;
-        useBoardStore.getState().adoptReloadedBoard(reloaded);
+        useBoardStore.getState().adoptReloadedBoard(reloaded, targetId);
       } else {
-        await alignPreviewRevision(board.id, streamedRevision);
+        await alignPreviewRevision(board.id, streamedRevision, targetId);
         if (!isActive() || !readChat(nodeIdCaptured)) return;
         const latest = readChat(targetId) ?? fresh;
         await updateNodeData(targetId, finishedChat(latest, draft, history, assistantId));
@@ -346,7 +348,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       if (activeTurnRef.current?.turn !== turn) return;
       if (useBoardStore.getState().document?.id !== boardIdCaptured) return;
       terminal = cancelled.current ? 'cancelled' : 'error';
-      await reloadBeforePatch(board.id);
+      await reloadBeforePatch(board.id, targetId);
       if (!mountedRef.current || activeTurnRef.current?.turn !== turn) return;
       if (useBoardStore.getState().document?.id !== boardIdCaptured || !readChat(nodeIdCaptured)) return;
       const latest = readChat(targetId) ?? chat;
@@ -455,9 +457,9 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       if (api.isTauriRuntime()) {
         const reloaded = await api.boardLoad(board.id);
         if (!isActive()) return;
-        useBoardStore.getState().adoptReloadedBoard(reloaded);
+        useBoardStore.getState().adoptReloadedBoard(reloaded, targetId);
       } else {
-        await alignPreviewRevision(board.id, revision);
+        await alignPreviewRevision(board.id, revision, targetId);
       }
       if (!isActive() || !readChat(nodeIdCaptured)) return;
       const latest = readChat(targetId) ?? fresh;
@@ -467,7 +469,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       if (activeTurnRef.current?.turn !== turn) return;
       if (useBoardStore.getState().document?.id !== boardIdCaptured) return;
       terminal = cancelled.current ? 'cancelled' : 'error';
-      await reloadBeforePatch(board.id);
+      await reloadBeforePatch(board.id, targetId);
       if (!mountedRef.current || activeTurnRef.current?.turn !== turn) return;
       if (useBoardStore.getState().document?.id !== boardIdCaptured || !readChat(nodeIdCaptured)) return;
       const latest = readChat(targetId) ?? chat;
@@ -608,6 +610,14 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
 
   async function stop() {
     cancelled.current = true;
+    const activeBoardId = useBoardStore.getState().document?.id;
+    if (activeBoardId) {
+      const ownedByPreset = cancelPresetNode(activeBoardId, id);
+      if (ownedByPreset) {
+        useModulesStore.getState().setOutcome(scope, 'cancelled');
+        return;
+      }
+    }
     const active = activeTurnRef.current;
     if (active && useBoardStore.getState().document?.id === active.boardId) {
       const turn = active.turn;
@@ -979,23 +989,23 @@ function collectImageReferences(board: BoardDocument, targetId: string): ImageRe
   return refs;
 }
 
-async function alignPreviewRevision(boardId: string, streamedRevision: number): Promise<void> {
+async function alignPreviewRevision(boardId: string, streamedRevision: number, targetId: string): Promise<void> {
   if (useBoardStore.getState().document?.id !== boardId) return;
   const local = useBoardStore.getState().document?.revision;
   if (local === streamedRevision) return;
   const reloaded = await api.boardLoad(boardId);
   if (useBoardStore.getState().document?.id !== boardId) return;
-  useBoardStore.getState().adoptReloadedBoard(reloaded);
+  useBoardStore.getState().adoptReloadedBoard(reloaded, targetId);
 }
 
-async function reloadBeforePatch(boardId: string): Promise<void> {
+async function reloadBeforePatch(boardId: string, targetId: string): Promise<void> {
   try {
     if (useBoardStore.getState().document?.id !== boardId) return;
     const reloaded = await api.boardLoad(boardId);
     if (useBoardStore.getState().document?.id !== boardId) return;
     const local = useBoardStore.getState().document;
     if (api.isTauriRuntime() || !local || local.revision !== reloaded.revision) {
-      useBoardStore.getState().adoptReloadedBoard(reloaded);
+      useBoardStore.getState().adoptReloadedBoard(reloaded, targetId);
     }
   } catch {
     // Keep the open document when the reload itself fails.
@@ -1029,31 +1039,13 @@ function livePatch(nodeId: string, messages: ChatMessage[]): void {
   });
 }
 
-function resolveModel(chat: ChatData, groups: ModelGroup[], config: AppConfig): ModelConfig {
-  if (chat.providerId && chat.modelId) {
-    const displayName = groups
-      .find((group) => group.id === chat.providerId)
-      ?.models.find((model) => model.modelId === chat.modelId)?.displayName;
-    return {
-      providerId: chat.providerId,
-      modelId: chat.modelId,
-      ...(displayName ? { displayName } : {}),
-    };
-  }
-  return config.defaultChatModel ?? {
-    providerId: 'anthropic',
-    modelId: 'claude-sonnet-4-5',
-    displayName: 'Claude Sonnet 4.5',
-  };
-}
-
 function resolveImageModel(chat: ChatData, groups: ModelGroup[], config: AppConfig): ModelConfig {
   const options = imageModelOptions(groups, config);
   const selected = options.find((option) => option.providerId === chat.providerId && option.modelId === chat.modelId);
   if (selected) return { providerId: selected.providerId, modelId: selected.modelId, displayName: selected.displayName };
   const fallback = options[0];
   if (fallback) return { providerId: fallback.providerId, modelId: fallback.modelId, displayName: fallback.displayName };
-  return resolveModel(chat, groups, config);
+  return resolveChatModel(chat, groups, config);
 }
 
 export function modelSupportsTools(groups: ModelGroup[], model: ModelConfig): boolean {

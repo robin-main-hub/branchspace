@@ -6,8 +6,11 @@ import type { DrawerWidthMode, PageSummary, PageView, PageRestoreRequest, Releva
 import { useCanvasFilterStore } from '../modules/vellote/canvas/filter-store';
 import { applyRemotePageView, setPageStatus as queuePageStatus, setPageTags as queuePageTags, togglePageTask as queueTaskToggle } from '../modules/vellote/page-actions';
 import { PendingQueue, type QueueItem, type LastTurnOutcome } from '../modules/chat/queue/pending-queue';
-import { buildAdvisorPreset, buildCommitteePreset, type PresetKind } from '../modules/chat/presets';
+import { resolveChatModel } from '../modules/chat/model-resolution';
+import { runCanvasPreset } from '../modules/chat/preset-runner';
+import { buildAdvisorPreset, buildCommitteePreset, type PresetKind, type PresetParent } from '../modules/chat/presets';
 import { useBoardStore } from './board-store';
+import { useSettingsStore } from './settings-store';
 
 export type ModuleModal = 'commandPalette' | null;
 export const pendingQueue = new PendingQueue({ createId: moduleId });
@@ -405,11 +408,25 @@ export const useModulesStore = create<ModulesState>((set, get) => ({
     const board = useBoardStore.getState().document;
     const parent = board?.nodes.find((node) => node.id === parentId);
     if (!board || !parent) throw new Error('원본 노드를 찾을 수 없습니다.');
-    const input = { parent, locale: 'ko' as const, now: Date.now(), idFor: moduleId };
+    const parentChat = parent.data.kind === 'chat' ? parent.data : null;
+    const settings = useSettingsStore.getState();
+    const presetParent: PresetParent = {
+      id: parent.id,
+      position: { x: parent.position.x, y: parent.position.y },
+      ...(parent.width !== undefined ? { width: parent.width } : {}),
+      ...(parent.height !== undefined ? { height: parent.height } : {}),
+      ...(parentChat ? {
+        model: resolveChatModel(parentChat, settings.modelGroups, settings.config),
+        contextMode: parentChat.contextMode,
+        ...(parentChat.reasoningEffort ? { reasoningEffort: parentChat.reasoningEffort } : {}),
+      } : {}),
+    };
+    const input = { parent: presetParent, locale: 'ko' as const, now: Date.now(), idFor: moduleId };
     const preset = kind === 'advisor' ? buildAdvisorPreset(input) : buildCommitteePreset(input);
     preset.edges = preset.edges.map((edge) => ({ ...edge, id: moduleId() }));
     preset.nodes = preset.nodes.map((node) => node.data.kind === 'chat' ? { ...node, data: { ...node.data, messages: node.data.messages.map((message) => ({ ...message, id: moduleId() })), ...(preset.edges.some((edge) => edge.source === parentId && edge.target === node.id) ? { branchFromMessageId: messageId } : {}) } } : node);
     await appendPlan(preset, board.id);
+    void runCanvasPreset(board.id, preset).catch(reportModuleError);
   },
   refreshQueue: (nodeId) => set((state) => ({ pendingQueues: { ...state.pendingQueues, [nodeId]: pendingQueue.list(nodeId) } })),
   setOutcome: (nodeId, outcome) => set((state) => ({ turnOutcomes: { ...state.turnOutcomes, [nodeId]: outcome } })),

@@ -175,7 +175,7 @@ type BoardState = {
   pushPendingApproval: (approval: PendingApproval) => void;
   setPendingApprovals: (approvals: PendingApproval[]) => void;
   resolveApproval: (decision: ApprovalDecision) => Promise<void>;
-  adoptReloadedBoard: (document: BoardDocument) => void;
+  adoptReloadedBoard: (document: BoardDocument, preserveStreamingExceptNodeId?: string) => void;
   syncFromBackendChanged: (change: BoardChanged) => Promise<void>;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
@@ -399,6 +399,32 @@ function animatedFor(document: BoardDocument | null, streamingNodeIds: string[])
     for (const edgeId of collectAncestorEdgeIds(document.edges, nodeId)) ids.add(edgeId);
   }
   return [...ids];
+}
+
+function preserveActiveStreamingNodes(
+  state: { document: BoardDocument | null; streamingNodeIds: string[] },
+  incoming: BoardDocument,
+  preserveStreamingExceptNodeId?: string,
+): BoardDocument {
+  const live = state.document;
+  if (!live || live.id !== incoming.id) return incoming;
+  const preserveIds = new Set(
+    state.streamingNodeIds.filter((nodeId) => nodeId !== preserveStreamingExceptNodeId),
+  );
+  if (preserveIds.size === 0) return incoming;
+  const liveById = new Map(live.nodes.map((node) => [node.id, node] as const));
+  return {
+    ...incoming,
+    nodes: incoming.nodes.map((node) => {
+      if (!preserveIds.has(node.id) || node.data.kind !== 'chat') return node;
+      const liveNode = liveById.get(node.id);
+      if (!liveNode || liveNode.data.kind !== 'chat' || !liveNode.data.isStreaming) return node;
+      return {
+        ...node,
+        data: { ...node.data, messages: liveNode.data.messages, isStreaming: true },
+      };
+    }),
+  };
 }
 
 function toSummary(document: BoardDocument): BoardSummary {
@@ -1543,9 +1569,21 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       activeApprovalIndex: clampApprovalIndex(activeApprovalIndex, next.length),
     });
   },
-  adoptReloadedBoard: (document) => {
+  adoptReloadedBoard: (document, preserveStreamingExceptNodeId) => {
     const state = get();
     const activeBoard = Boolean(state.document && state.document.id === document.id);
+    if (activeBoard && state.document && document.revision < state.document.revision) {
+      // A late, older reload must never regress the live document.
+      return;
+    }
+    let nextDocument = document;
+    if (activeBoard) {
+      nextDocument = preserveActiveStreamingNodes(
+        { document: state.document, streamingNodeIds: state.streamingNodeIds },
+        document,
+        preserveStreamingExceptNodeId,
+      );
+    }
     let undoStack = state.undoStack;
     let redoStack = state.redoStack;
     let rebaseConflict = false;
@@ -1556,12 +1594,12 @@ export const useBoardStore = create<BoardState>((set, get) => ({
         // the canvas snapshot. Rebase the top undo frame so Cmd+Z still works,
         // and refresh Rust-owned fields in every stored snapshot so undo cannot
         // wipe AI answers, generated images, extracts, or transcripts.
-        undoStack = undoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, document) }));
+        undoStack = undoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, nextDocument) }));
         undoStack[undoStack.length - 1] = {
           ...undoStack[undoStack.length - 1]!,
-          expectedRevision: document.revision,
+          expectedRevision: nextDocument.revision,
         };
-        redoStack = redoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, document) }));
+        redoStack = redoStack.map((frame) => ({ ...frame, snapshot: mergeRustOwnedSnapshot(frame.snapshot, nextDocument) }));
       } else {
         undoStack = [];
         redoStack = [];
@@ -1570,15 +1608,15 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     }
     set({
       ...(activeBoard ? {
-        document,
-        viewMode: document.viewMode,
-        animatedEdgeIds: animatedFor(document, state.streamingNodeIds),
+        document: nextDocument,
+        viewMode: nextDocument.viewMode,
+        animatedEdgeIds: animatedFor(nextDocument, state.streamingNodeIds),
         undoStack,
         redoStack,
       } : {}),
-      boards: state.boards.some((board) => board.id === document.id)
-        ? state.boards.map((board) => (board.id === document.id ? toSummary(document) : board))
-        : [toSummary(document), ...state.boards],
+      boards: state.boards.some((board) => board.id === nextDocument.id)
+        ? state.boards.map((board) => (board.id === nextDocument.id ? toSummary(nextDocument) : board))
+        : [toSummary(nextDocument), ...state.boards],
     });
     if (rebaseConflict) {
       get().pushToast('The board changed elsewhere, so undo history was reset for this board.', 'warning');
@@ -1600,12 +1638,16 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       if (get().document?.id !== change.boardId) return;
       if (get().document?.revision === fresh.revision) return;
       const streaming = get().streamingNodeIds.length > 0;
+      const nextDocument = preserveActiveStreamingNodes(
+        { document: get().document, streamingNodeIds: get().streamingNodeIds },
+        fresh,
+      );
       set({
-        document: fresh,
-        viewMode: fresh.viewMode,
+        document: nextDocument,
+        viewMode: nextDocument.viewMode,
         ...(streaming ? {} : { undoStack: [], redoStack: [] }),
-        animatedEdgeIds: animatedFor(fresh, get().streamingNodeIds),
-        boards: get().boards.map((board) => (board.id === fresh.id ? toSummary(fresh) : board)),
+        animatedEdgeIds: animatedFor(nextDocument, get().streamingNodeIds),
+        boards: get().boards.map((board) => (board.id === nextDocument.id ? toSummary(nextDocument) : board)),
       });
     } catch (error) {
       if (!missingBoard(error)) throw error;

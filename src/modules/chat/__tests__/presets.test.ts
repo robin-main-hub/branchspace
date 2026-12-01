@@ -39,10 +39,11 @@ describe('canvas presets', () => {
     expect(advisor.height).toBe(PRESET_BRANCH_HEIGHT);
     expect(advisor.data.contextMode).toBe('smart');
     expect(advisor.data.chatMode).toBe('chat');
-    expect(advisor.data.messages[0]?.createdAt).toBe(0);
+    expect(advisor.data.messages).toEqual([]);
+    expect(preset.stages).toEqual([[advisor.id]]);
     expect(preset.edges).toEqual([{ id: 'preset_advisor_edge_parent', source: parent.id, target: advisor.id }]);
-    expect(preset.prompts[advisor.id]).toContain('Objection');
-    expect(preset.prompts[advisor.id]).toContain('Do not invent sources.');
+    expect(preset.prompts[advisor.id]).toContain('Strongest objection');
+    expect(preset.prompts[advisor.id]).toContain('Missing evidence');
 
     const plan = buildContextPlan(
       [contextNode({ ...advisor, id: parent.id, position: parent.position }), contextNode(advisor)],
@@ -53,6 +54,35 @@ describe('canvas presets', () => {
     );
     expect(plan.orderedNodeIds).toEqual([parent.id]);
     expect(presetAncestorIds(preset, advisor.id)).toEqual([]);
+  });
+
+  it('inherits an explicit parent model and reasoning effort', () => {
+    const preset = buildAdvisorPreset({
+      parent: {
+        ...parent,
+        model: { providerId: 'openai', modelId: 'gpt-5.1' },
+        reasoningEffort: 'high',
+      },
+      locale: 'ko',
+    });
+    const advisor = preset.nodes[0];
+    if (!advisor || advisor.data.kind !== 'chat') throw new Error('Missing advisor node');
+    expect(advisor.data.providerId).toBe('openai');
+    expect(advisor.data.modelId).toBe('gpt-5.1');
+    expect(advisor.data.reasoningEffort).toBe('high');
+    expect(advisor.data.messages).toEqual([]);
+  });
+
+  it('keeps preset chats in smart context mode even when parent is isolated', () => {
+    const isolated = buildAdvisorPreset({ parent: { ...parent, contextMode: 'isolated' }, locale: 'en' });
+    const isolatedAdvisor = isolated.nodes[0];
+    if (!isolatedAdvisor || isolatedAdvisor.data.kind !== 'chat') throw new Error('Missing advisor node');
+    expect(isolatedAdvisor.data.contextMode).toBe('smart');
+
+    const defaulted = buildAdvisorPreset({ parent, locale: 'en' });
+    const defaultAdvisor = defaulted.nodes[0];
+    if (!defaultAdvisor || defaultAdvisor.data.kind !== 'chat') throw new Error('Missing advisor node');
+    expect(defaultAdvisor.data.contextMode).toBe('smart');
   });
 
   it('keeps committee reviewers blind until synthesis', () => {
@@ -75,6 +105,8 @@ describe('canvas presets', () => {
       x: originX + PRESET_BRANCH_WIDTH + PRESET_BRANCH_GAP,
       y: parent.position.y + Math.round((PRESET_BRANCH_HEIGHT + PRESET_ROW_GAP) / 2),
     });
+    expect(preset.nodes.every((node) => node.data.kind === 'chat' && node.data.messages.length === 0)).toBe(true);
+    expect(preset.stages).toEqual([[reviewerA.id, reviewerB.id], [synthesis.id]]);
     expect(preset.edges.map((edge) => [edge.source, edge.target])).toEqual([
       [parent.id, reviewerA.id],
       [parent.id, reviewerB.id],
@@ -83,10 +115,11 @@ describe('canvas presets', () => {
     ]);
     expect(preset.edges.some((edge) => edge.source === reviewerA.id && edge.target === reviewerB.id)).toBe(false);
     expect(preset.edges.some((edge) => edge.source === reviewerB.id && edge.target === reviewerA.id)).toBe(false);
-    expect(preset.prompts[reviewerA.id]).toContain('다른 검토자의 초안을 열거나 요청하거나 있다고 가정하지 않는다.');
+    expect(preset.prompts[reviewerA.id]).toContain('다른 검토자의 의견과 무관하게 이 자료만 보고 판단');
+    expect(preset.prompts[reviewerB.id]).toContain('다른 검토자의 의견과 무관하게 다른 시각에서 교차 검증');
     expect(preset.prompts[reviewerB.id]).not.toContain(reviewerA.id);
     expect(preset.prompts[reviewerA.id]).not.toContain(reviewerB.id);
-    expect(preset.prompts[synthesis.id]).toContain('두 검토자는 종합 전에 서로의 초안을 공유하지 않았다.');
+    expect(preset.prompts[synthesis.id]).toContain('두 검토가 일치하는 핵심 포인트');
 
     expect(presetAncestorIds(preset, reviewerA.id)).not.toContain(reviewerB.id);
     expect(presetAncestorIds(preset, reviewerB.id)).not.toContain(reviewerA.id);
