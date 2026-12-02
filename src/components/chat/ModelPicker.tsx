@@ -243,20 +243,21 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
   }
 
   return (
-    <div ref={rootRef} className="nodrag nopan relative" onKeyDown={onPickerKeyDown}>
+    <div ref={rootRef} className="nodrag nopan relative min-w-0 max-w-[180px] shrink" onKeyDown={onPickerKeyDown}>
       <button
         type="button"
-        className="bs-model-trigger inline-flex h-7 max-w-[180px] items-center gap-1 rounded-full px-2"
+        className="bs-model-trigger inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2"
         style={{ color: 'var(--bs-ink)', fontSize: 12 }}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-activedescendant={open ? activeOptionId : undefined}
+        title={label}
         onClick={() => setOpen((current) => !current)}
       >
-        <ProviderMark kind={activeKind} />
-        <span className="truncate">{label}</span>
-        <ChevronDown {...icon} color="var(--bs-muted)" />
+        <span className="shrink-0"><ProviderMark kind={activeKind} /></span>
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronDown {...icon} color="var(--bs-muted)" className="shrink-0" />
       </button>
       {open ? (
         <div

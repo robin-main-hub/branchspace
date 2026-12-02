@@ -699,7 +699,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             </span>
             <button
               type="button"
-              className="shrink-0 rounded-full px-2 py-0.5"
+              className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5"
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 11 }}
               onClick={() => void updateNodeData(id, returnToRestingChat(data))}
             >
@@ -719,7 +719,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
             </span>
             <button
               type="button"
-              className="shrink-0 rounded-full px-2 py-0.5"
+              className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5"
               style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)', fontSize: 11 }}
               onClick={() => void updateNodeData(id, { ...data, chatMode: data.chatMode === 'chat' ? 'agent' : 'chat' })}
             >

@@ -640,27 +640,12 @@ button:focus-visible,
 }
 
 .bs-send-button {
+  width: 28px;
   height: 28px;
   min-width: 28px;
-  padding-inline: 8px;
+  padding: 0;
   border-radius: 999px;
-}
-
-.bs-send-caption {
-  display: none;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-@container (min-width: 280px) {
-  .bs-send-button {
-    padding-inline: 12px;
-  }
-
-  .bs-send-caption {
-    display: inline;
-  }
+  flex-shrink: 0;
 }
 
 .bs-tool-card summary {

@@ -300,7 +300,7 @@ function SyncPill({ state }: { state: SyncConnectionState }) {
   return (
     <button
       type="button"
-      className="inline-flex h-7 items-center gap-1.5 rounded-full px-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+      className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
       style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
       aria-label={`동기화 상태: ${SYNC_LABEL[state]}`}
       onClick={() => {

@@ -257,6 +257,9 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
   const currentImageOption = imageOptions.find(
     (option) => option.providerId === data.providerId && option.modelId === data.modelId,
   ) ?? imageOptions[0];
+  const contextLabel = incomingCount > 0
+    ? `${data.contextMode === 'smart' ? '요약' : '분리'} (${incomingCount})`
+    : data.contextMode === 'smart' ? '요약' : '분리';
 
   function grow(element: HTMLTextAreaElement) {
     element.style.height = '0px';
@@ -582,7 +585,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
             <button
               key={`${mention.id}-${mention.start}`}
               type="button"
-              className="rounded-full px-2 py-0.5"
+              className="whitespace-nowrap shrink-0 rounded-full px-2 py-0.5"
               style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 12, border: '1px solid var(--bs-border)' }}
               onClick={() => setDraft((current) => `${current.slice(0, mention.start)}${current.slice(mention.start + mention.length)}`)}
             >
@@ -631,17 +634,25 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           <span className="min-w-0 flex-1 truncate" style={{ color: dictationError ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}>
             {dictationError || (transcribing ? '변환 중…' : '듣는 중…')}
           </span>
-          <button type="button" className="rounded-full px-2 py-0.5" style={{ color: 'var(--bs-secondary)', border: '1px solid var(--bs-border)' }} onClick={cancelDictation}>
+          <button type="button" className="whitespace-nowrap shrink-0 rounded-full px-2 py-0.5" style={{ color: 'var(--bs-secondary)', border: '1px solid var(--bs-border)' }} onClick={cancelDictation}>
             취소
           </button>
-          <button type="button" className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} disabled={transcribing} onClick={finishDictation}>
+          <button type="button" className="whitespace-nowrap shrink-0 rounded-full px-2 py-0.5" style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }} disabled={transcribing} onClick={finishDictation}>
             자막 추출
           </button>
           <span aria-hidden style={{ color: 'var(--bs-muted)', fontSize: 11 }}>Esc / Enter</span>
         </div>
       ) : null}
 
-      <div className="flex items-center gap-1.5 px-2 pb-2 pt-1">
+      {(activeTools.has('webSearch') || activeTools.has('imageGen') || activeTools.has('codeExec')) ? (
+        <div className="flex flex-wrap items-center gap-1 px-2.5 pb-1">
+          {activeTools.has('webSearch') ? <ToolPill label="웹 검색" onTurnOff={() => toggleTool('webSearch')} /> : null}
+          {activeTools.has('imageGen') ? <ToolPill label="이미지 생성" onTurnOff={() => toggleTool('imageGen')} /> : null}
+          {activeTools.has('codeExec') ? <ToolPill label="코드 실행" onTurnOff={() => toggleTool('codeExec')} /> : null}
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
         {isImageMode ? (
           <ImageModelPicker
             options={imageOptions}
@@ -656,7 +667,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
         ) : (
           <ModelPicker providerId={data.providerId} modelId={data.modelId} reasoningEffort={data.reasoningEffort} onChange={applyModel} />
         )}
-        <div ref={menuRef} className="relative">
+        <div ref={menuRef} className="relative shrink-0">
           <button
             type="button"
             className="bs-icon-chip inline-flex h-7 w-7 items-center justify-center"
@@ -704,31 +715,23 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
             </div>
           ) : null}
         </div>
-        <span className="inline-flex">
+        <span className="inline-flex shrink-0">
           <button
             type="button"
-            className="inline-flex h-7 items-center rounded-full px-2"
+            className="bs-model-trigger inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2"
             aria-label={`들어오는 컨텍스트 ${incomingCount}개, ${data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}`}
             aria-pressed={data.contextMode === 'isolated'}
             disabled={streaming}
-            title={streaming ? '응답이 끝날 때까지 기다려 주세요' : data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}
-            style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', fontSize: 11, border: '1px solid var(--bs-border)', opacity: streaming ? 0.6 : 1 }}
+            title={streaming ? '응답이 끝날 때까지 기다려 주세요' : `들어오는 컨텍스트 ${incomingCount}개 · ${data.contextMode === 'smart' ? '요약 컨텍스트 (클릭하여 분리로 전환)' : '분리 컨텍스트 (클릭하여 요약으로 전환)'}`}
+            style={{ fontSize: 12, color: 'var(--bs-secondary)', opacity: streaming ? 0.6 : 1 }}
             onClick={() => patch((chat) => ({ ...chat, contextMode: chat.contextMode === 'smart' ? 'isolated' : 'smart' }))}
           >
-            <span>{incomingCount}개 연결</span>
-            <span aria-hidden style={{ color: 'var(--bs-muted)', marginLeft: 4 }}>{data.contextMode === 'smart' ? '요약 컨텍스트' : '분리 컨텍스트'}</span>
+            {contextLabel}
           </button>
         </span>
-        {(activeTools.has('webSearch') || activeTools.has('imageGen') || activeTools.has('codeExec')) ? (
-          <div className="flex items-center gap-1">
-            {activeTools.has('webSearch') ? <ToolPill label="웹 검색" onTurnOff={() => toggleTool('webSearch')} /> : null}
-            {activeTools.has('imageGen') ? <ToolPill label="이미지 생성" onTurnOff={() => toggleTool('imageGen')} /> : null}
-            {activeTools.has('codeExec') ? <ToolPill label="코드 실행" onTurnOff={() => toggleTool('codeExec')} /> : null}
-          </div>
-        ) : null}
         <button
           type="button"
-          className="bs-icon-chip inline-flex h-7 w-7 items-center justify-center"
+          className="bs-icon-chip inline-flex h-7 w-7 shrink-0 items-center justify-center"
           aria-label={recording ? '음성 입력 중지' : '음성 입력'}
           aria-pressed={recording}
           style={{ color: recording ? 'var(--bs-cta-text)' : 'var(--bs-secondary)', background: recording ? 'var(--bs-cta)' : 'transparent' }}
@@ -738,14 +741,13 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
         </button>
         <button
           type="button"
-          className="bs-send-button ml-auto inline-flex items-center justify-center gap-1.5"
+          className="bs-send-button ml-auto inline-flex items-center justify-center"
           style={{ background: streaming ? 'var(--bs-well)' : 'var(--bs-cta)', color: streaming ? 'var(--bs-ink)' : 'var(--bs-cta-text)', border: streaming ? '1px solid var(--bs-border)' : '1px solid transparent' }}
           aria-label={streaming ? '중지' : '전송'}
+          title={streaming ? '중지' : isMacPlatform() ? '전송 (⌘↩)' : '전송 (Ctrl↩)'}
           onClick={() => { if (streaming) onStop(); else submit(); }}
         >
           {streaming ? <Square {...icon} size={14} /> : <ArrowUp {...icon} size={14} />}
-          <span className="bs-send-caption">{streaming ? '중지' : '전송'}</span>
-          {streaming ? null : <span aria-hidden className="hidden bs-send-caption opacity-70 sm:inline">{isMacPlatform() ? '⌘↩' : 'Ctrl↩'}</span>}
         </button>
       </div>
     </div>
@@ -864,19 +866,20 @@ function ImageModelPicker({
   rootRef: React.RefObject<HTMLDivElement | null>;
 }) {
   return (
-    <div ref={rootRef} className="nodrag nopan relative flex items-center gap-1">
+    <div ref={rootRef} className="nodrag nopan relative flex min-w-0 shrink items-center gap-1">
       <button
         type="button"
-        className="bs-model-trigger inline-flex h-7 max-w-[170px] items-center gap-1 rounded-full px-2"
+        className="bs-model-trigger inline-flex h-7 min-w-0 max-w-full items-center gap-1 whitespace-nowrap rounded-full px-2"
         style={{ color: 'var(--bs-ink)', fontSize: 12 }}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label="이미지 모델"
+        title={selected?.displayName ?? '연결된 이미지 모델 없음'}
         onClick={onToggle}
       >
         <ProviderMark kind={selected?.kind ?? 'fal'} />
-        <span className="truncate">{selected?.displayName ?? '연결된 이미지 모델 없음'}</span>
-        <ChevronDown {...icon} size={14} color="var(--bs-muted)" />
+        <span className="min-w-0 truncate">{selected?.displayName ?? '연결된 이미지 모델 없음'}</span>
+        <ChevronDown {...icon} size={14} color="var(--bs-muted)" className="shrink-0" />
       </button>
       {open ? (
         <div role="listbox" aria-label="이미지 모델" className="nowheel nopan nodrag overscroll-contain absolute bottom-full left-0 z-30 mb-1 max-h-64 w-64 overflow-y-auto p-1" style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}>
@@ -901,7 +904,7 @@ function ImageModelPicker({
         aria-label="가로세로 비율"
         value={aspectRatio}
         onChange={(event) => onRatioChange(event.target.value)}
-        className="h-7 rounded-full px-2"
+        className="h-7 whitespace-nowrap shrink-0 rounded-full px-2"
         style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 12 }}
       >
         {IMAGE_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
@@ -914,7 +917,7 @@ function ToolPill({ label, onTurnOff }: { label: string; onTurnOff: () => void }
   return (
     <button
       type="button"
-      className="rounded-full px-2 py-0.5"
+      className="whitespace-nowrap shrink-0 rounded-full px-2 py-0.5"
       style={{ background: 'var(--bs-card)', color: 'var(--bs-ink)', border: '1px solid var(--bs-border)', fontSize: 11, lineHeight: '16px' }}
       aria-label={`${label} 끄기`}
       onClick={onTurnOff}
