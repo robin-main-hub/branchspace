@@ -52,6 +52,7 @@
     "allow-persona-delete",
     "allow-skills-refresh",
     "allow-cli-refresh",
+    "allow-cli-login",
     "allow-mcp-upsert",
     "allow-mcp-delete",
     "allow-mcp-set-secret",

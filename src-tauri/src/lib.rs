@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod app_menu;
 mod bridge;
 pub(crate) mod command_acl {
     include!("command_acl.rs");
@@ -123,6 +124,7 @@ pub fn run() {
             commands::persona_delete,
             commands::skills_refresh,
             commands::cli_refresh,
+            commands::cli_login,
             commands::mcp_upsert,
             commands::mcp_delete,
             commands::mcp_set_secret,
@@ -199,8 +201,13 @@ pub fn run() {
                     eprintln!("branchspace global shortcut warning ({shortcut_target}): {err}");
                 }
             }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = app_menu::install(app.handle()) {
+                eprintln!("failed to install BranchSpace app menu: {error}");
+            }
             Ok(())
         })
+        .on_menu_event(app_menu::handle_menu_event)
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "quick-window" {

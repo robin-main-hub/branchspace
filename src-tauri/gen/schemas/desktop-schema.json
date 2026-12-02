@@ -273,6 +273,12 @@
           "markdownDescription": "Enables the chat_stream command without any pre-configured scope."
         },
         {
+          "description": "Enables the cli_login command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cli-login",
+          "markdownDescription": "Enables the cli_login command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cli_refresh command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cli-refresh",
@@ -871,6 +877,12 @@
           "type": "string",
           "const": "deny-chat-stream",
           "markdownDescription": "Denies the chat_stream command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cli_login command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cli-login",
+          "markdownDescription": "Denies the cli_login command without any pre-configured scope."
         },
         {
           "description": "Denies the cli_refresh command without any pre-configured scope.",

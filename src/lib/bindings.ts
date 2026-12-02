@@ -31,7 +31,7 @@ export type ClaudePermissionMode = "default" | "acceptEdits" | "plan";
 
 export type CliAgentKind = "claudeCode" | "codex";
 
-export type CliAgentStatus = { agent: CliAgentKind, installed: boolean, version?: string, };
+export type CliAgentStatus = { agent: CliAgentKind, installed: boolean, version?: string, authenticated: boolean, accountLabel?: string | null, binaryPath?: string | null, };
 
 export type CodexApprovalPolicy = "on-request" | "untrusted" | "never";
 
@@ -43,7 +43,7 @@ export type ContextMode = "smart" | "isolated";
 
 export type ContextPlan = { targetNodeId: string, orderedNodeIds: Array<string>, mentionNodeIds: Array<string>, isolated: boolean, branchFromMessageId?: string, };
 
-export type CoreError = { "code": "invalidId" } | { "code": "pathViolation" } | { "code": "revisionConflict", expected: number, actual: number, } | { "code": "bridgeUnavailable" } | { "code": "approvalMismatch" } | { "code": "ssrfBlocked" } | { "code": "secretStoreError" } | { "code": "providerError" } | { "code": "processError" } | { "code": "ioError" } | { "code": "serializationError" };
+export type CoreError = { "code": "invalidId" } | { "code": "invalidInput" } | { "code": "pathViolation" } | { "code": "revisionConflict", expected: number, actual: number, } | { "code": "bridgeUnavailable" } | { "code": "approvalMismatch" } | { "code": "ssrfBlocked" } | { "code": "secretStoreError" } | { "code": "providerError" } | { "code": "processError" } | { "code": "ioError" } | { "code": "serializationError" };
 
 export type CoreErrorPayload = { code: string, message: string, };
 

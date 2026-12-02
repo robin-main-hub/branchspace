@@ -755,6 +755,22 @@ pub struct CliAgentStatus {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default)]
+    pub authenticated: bool,
+    #[ts(optional = nullable)]
+    #[serde(
+        rename = "accountLabel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_label: Option<String>,
+    #[ts(optional = nullable)]
+    #[serde(
+        rename = "binaryPath",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub binary_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]

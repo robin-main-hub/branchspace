@@ -47,6 +47,7 @@ pub const TAURI_COMMANDS: &[&str] = &[
     "persona_delete",
     "skills_refresh",
     "cli_refresh",
+    "cli_login",
     "mcp_upsert",
     "mcp_delete",
     "mcp_set_secret",

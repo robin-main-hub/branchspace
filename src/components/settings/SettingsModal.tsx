@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   Bot,
   Box,
@@ -320,9 +320,14 @@ function SubscriptionPane() {
   const updateConfig = useSettingsStore((state) => state.updateConfig);
   const refreshCliAgents = useSettingsStore((state) => state.refreshCliAgents);
   const refreshModels = useSettingsStore((state) => state.refreshModels);
+  const loginCliAgent = useSettingsStore((state) => state.loginCliAgent);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [dangerAck, setDangerAck] = useState(false);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [loginBusy, setLoginBusy] = useState<CliAgentKind | null>(null);
+  const [statusMessage, setStatusMessage] = useState('');
+  const autoLoaded = useRef(false);
   const [claude, setClaude] = useState<ClaudeCodeOptions>(() => ({
     permissionMode: config.claudeCodeOptions?.permissionMode ?? DEFAULT_CLAUDE_CODE_OPTIONS.permissionMode,
     maxTurns: config.claudeCodeOptions?.maxTurns ?? DEFAULT_CLAUDE_CODE_OPTIONS.maxTurns,
@@ -353,6 +358,18 @@ function SubscriptionPane() {
       });
     }
   }, [config.codexOptions]);
+
+  useEffect(() => {
+    if (autoLoaded.current) return;
+    autoLoaded.current = true;
+    setAccountBusy(true);
+    void refreshCliAgents()
+      .then(() => setStatusMessage('계정 정보를 불러왔습니다'))
+      .catch((reason: unknown) => {
+        setError(errorText(reason, 'CLI 계정 정보를 불러오지 못했습니다.'));
+      })
+      .finally(() => setAccountBusy(false));
+  }, [refreshCliAgents]);
 
   const dangerous = isDangerousCliSelection({
     permissionMode: claude.permissionMode,
@@ -391,43 +408,127 @@ function SubscriptionPane() {
     }
   }
 
+  async function loadAccounts(): Promise<void> {
+    setError('');
+    setStatusMessage('');
+    setAccountBusy(true);
+    try {
+      await refreshCliAgents();
+      setStatusMessage('계정 정보를 불러왔습니다');
+    } catch (reason) {
+      setError(errorText(reason, 'CLI 계정 정보를 불러오지 못했습니다.'));
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  async function loginAgent(agent: CliAgentKind): Promise<void> {
+    setError('');
+    setStatusMessage('');
+    setLoginBusy(agent);
+    try {
+      await loginCliAgent(agent);
+      setStatusMessage('계정이 연결되었습니다');
+    } catch (reason) {
+      setError(errorText(reason, 'OAuth 로그인을 완료하지 못했습니다.'));
+    } finally {
+      setLoginBusy(null);
+    }
+  }
+
   return (
     <div>
       <PaneTitle
         title="구독 CLI"
         action={
           <span className="flex gap-1">
-          <RefreshButton label="모델 새로고침" onClick={() => {
-            setError('');
-            void refreshModels().catch((reason: unknown) => {
-              setError(errorText(reason, '모델을 새로고침하지 못했습니다.'));
-            });
-          }} />
-          <RefreshButton
-            label="새로고침"
-            onClick={() => {
+            <RefreshButton label="모델 새로고침" onClick={() => {
               setError('');
-              void refreshCliAgents().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : 'CLI를 찾지 못했습니다.');
+              void refreshModels().catch((reason: unknown) => {
+                setError(errorText(reason, '모델을 새로고침하지 못했습니다.'));
               });
-            }}
-          />
+            }} />
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 disabled:opacity-40"
+              style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
+              disabled={accountBusy}
+              onClick={() => void loadAccounts()}
+            >
+              <RefreshCw {...icon} />
+              {accountBusy ? '불러오는 중…' : '내 컴퓨터 계정 불러오기'}
+            </button>
           </span>
         }
       />
       <ErrorLine message={error} />
+      {statusMessage ? (
+        <p className="mb-3" role="status" style={{ color: 'var(--bs-secondary)', fontSize: 12 }}>
+          {statusMessage}
+        </p>
+      ) : null}
       <ul className="mb-5 flex flex-col gap-2">
-        {agents.map((agent) => (
-          <li key={agent.agent} className="flex items-center justify-between rounded-xl px-3 py-3" style={{ border: '1px solid var(--bs-border)' }}>
-            <div>
-              <p className="font-medium">{agentLabel(agent.agent)}</p>
-              <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{agent.version ?? '버전 정보 없음'}</p>
-            </div>
-            <span className="rounded-full px-2 py-0.5" style={{ background: 'var(--bs-well)', color: agent.installed ? 'var(--bs-ink)' : 'var(--bs-muted)', fontSize: 12 }}>
-              {agent.installed ? '감지됨' : '찾을 수 없음'}
-            </span>
-          </li>
-        ))}
+        {agents.map((agent) => {
+          const authenticated = agent.authenticated === true;
+          const badgeLabel = !agent.installed ? '찾을 수 없음' : authenticated ? '연결됨' : '로그인 필요';
+          const badgeStyle = !agent.installed
+            ? { background: 'var(--bs-well)', color: 'var(--bs-muted)' }
+            : authenticated
+              ? { background: '#e6f4ea', color: '#1f6f3f' }
+              : { background: '#fff4d6', color: '#8a5a00' };
+          const installHint = agent.agent === 'claudeCode' ? 'npm i -g @anthropic-ai/claude-code' : 'npm i -g @openai/codex';
+          const busy = loginBusy === agent.agent;
+          return (
+            <li key={agent.agent} className="flex items-start justify-between gap-2 rounded-xl px-3 py-3" style={{ border: '1px solid var(--bs-border)' }}>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <p className="font-medium">{agentLabel(agent.agent)}</p>
+                  <span className="rounded-full px-2 py-0.5" style={{ ...badgeStyle, fontSize: 12 }}>
+                    {badgeLabel}
+                  </span>
+                </div>
+                {agent.installed && authenticated && agent.accountLabel ? (
+                  <p className="mt-1" style={{ color: 'var(--bs-ink)', fontSize: 12 }}>계정: {agent.accountLabel}</p>
+                ) : null}
+                <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{agent.version ?? '버전 정보 없음'}</p>
+                {agent.binaryPath ? (
+                  <p className="bs-mono truncate" title={agent.binaryPath} style={{ color: 'var(--bs-muted)', fontSize: 11 }}>
+                    {agent.binaryPath}
+                  </p>
+                ) : null}
+                {!agent.installed ? (
+                  <p className="mt-1" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
+                    설치: <code className="bs-mono">{installHint}</code>
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                {agent.installed && !authenticated ? (
+                  <button
+                    type="button"
+                    className="rounded-full px-3 py-1 disabled:opacity-40"
+                    style={{ background: 'var(--bs-cta)', color: 'var(--bs-cta-text)' }}
+                    disabled={busy}
+                    onClick={() => void loginAgent(agent.agent)}
+                  >
+                    {busy ? '로그인 중…' : 'OAuth 로그인'}
+                  </button>
+                ) : null}
+                {agent.installed && authenticated ? (
+                  <button
+                    type="button"
+                    className="rounded-full px-3 py-1 disabled:opacity-40"
+                    style={{ background: 'var(--bs-well)', color: 'var(--bs-ink)' }}
+                    disabled={busy}
+                    onClick={() => void loginAgent(agent.agent)}
+                  >
+                    {busy ? '로그인 중…' : '계정 다시 로그인'}
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
       </ul>
       <p className="mb-2 font-medium">Claude Code 옵션</p>
       <div className="mb-5 flex flex-col gap-2">

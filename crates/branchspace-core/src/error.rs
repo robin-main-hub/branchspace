@@ -12,6 +12,8 @@ use ts_rs::TS;
 pub enum CoreError {
     #[error("invalid id")]
     InvalidId,
+    #[error("invalid input")]
+    InvalidInput,
     #[error("path violation")]
     PathViolation,
     #[error("revision conflict: expected {expected}, found {actual}")]
@@ -46,6 +48,7 @@ impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidId => "invalidId",
+            Self::InvalidInput => "invalidInput",
             Self::PathViolation => "pathViolation",
             Self::RevisionConflict { .. } => "revisionConflict",
             Self::BridgeUnavailable => "bridgeUnavailable",

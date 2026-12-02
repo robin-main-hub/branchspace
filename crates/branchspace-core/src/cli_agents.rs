@@ -320,6 +320,11 @@ pub fn build_sanitized_env(extra: &[(&str, &str)]) -> Vec<(String, String)> {
         env.retain(|(existing, _)| existing != key);
         env.push(((*key).to_owned(), (*value).to_owned()));
     }
+    // GUI-launched apps often inherit a bare /usr/bin:/bin PATH, which makes
+    // `#!/usr/bin/env node` CLIs fail with exit 127. Always resolve with the
+    // enriched install search path for child processes.
+    env.retain(|(key, _)| key != "PATH");
+    env.push(("PATH".to_owned(), enriched_path_env()));
     env.retain(|(key, _)| key != "TERM");
     env.push(("TERM".to_owned(), "dumb".to_owned()));
     env
@@ -396,38 +401,235 @@ fn process_group_alive(pid: u32) -> bool {
 }
 
 pub fn detect_cli_agents() -> Vec<CliAgentStatus> {
+    detect_cli_agents_with_overrides(None, None)
+}
+
+pub fn detect_cli_agents_with_overrides(
+    claude_path: Option<&str>,
+    codex_path: Option<&str>,
+) -> Vec<CliAgentStatus> {
     vec![
-        probe_agent(CliAgentKind::ClaudeCode, "claude"),
-        probe_agent(CliAgentKind::Codex, "codex"),
+        probe_agent(CliAgentKind::ClaudeCode, "claude", claude_path),
+        probe_agent(CliAgentKind::Codex, "codex", codex_path),
     ]
 }
 
-pub fn resolve_cli_binary(name: &str) -> Option<PathBuf> {
+fn push_unique_path(dirs: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, candidate: PathBuf) {
+    if candidate.as_os_str().is_empty() {
+        return;
+    }
+    if seen.insert(candidate.clone()) {
+        dirs.push(candidate);
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+fn version_sort_key(version: &str) -> Vec<u64> {
+    version
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn append_nvm_bin_dirs(home: &Path, dirs: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+    let root = home.join(".nvm").join("versions").join("node");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut versions: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let bin = entry.path().join("bin");
+            if !bin.is_dir() {
+                return None;
+            }
+            Some((entry.file_name().to_string_lossy().into_owned(), bin))
+        })
+        .collect();
+    versions.sort_by(|left, right| {
+        version_sort_key(&right.0)
+            .cmp(&version_sort_key(&left.0))
+            .then_with(|| right.0.cmp(&left.0))
+    });
+    for (_, bin) in versions {
+        push_unique_path(dirs, seen, bin);
+    }
+}
+
+#[cfg(unix)]
+fn append_caskroom_codex_dirs(dirs: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
+    let root = Path::new("/opt/homebrew/Caskroom/codex");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut bins: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let bin = entry.path().join("bin");
+            bin.is_dir().then_some(bin)
+        })
+        .collect();
+    bins.sort();
+    for bin in bins {
+        push_unique_path(dirs, seen, bin);
+    }
+}
+
+/// GUI apps on macOS and Windows do not inherit the login shell PATH. This
+/// builds a union of the process PATH and the usual user install locations so
+/// `#!/usr/bin/env node` CLIs can be found and executed from the desktop app.
+pub fn enriched_cli_search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(path) = std::env::var("PATH") {
-        dirs.extend(std::env::split_paths(&path));
+    let mut seen = HashSet::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            push_unique_path(&mut dirs, &mut seen, dir);
+        }
     }
     #[cfg(unix)]
-    dirs.push(PathBuf::from("/opt/homebrew/bin"));
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        dirs.push(PathBuf::from(home).join(".local/bin"));
+    {
+        for candidate in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
+            push_unique_path(&mut dirs, &mut seen, PathBuf::from(candidate));
+        }
+        if let Some(home) = home_dir() {
+            for candidate in [
+                ".local/bin",
+                ".claude/local",
+                ".npm-global/bin",
+                ".volta/bin",
+                ".bun/bin",
+                ".cargo/bin",
+                ".asdf/shims",
+                ".mise/shims",
+            ] {
+                push_unique_path(&mut dirs, &mut seen, home.join(candidate));
+            }
+            append_nvm_bin_dirs(&home, &mut dirs, &mut seen);
+        }
+        append_caskroom_codex_dirs(&mut dirs, &mut seen);
     }
     #[cfg(windows)]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(PathBuf::from(appdata).join("npm"));
+            push_unique_path(&mut dirs, &mut seen, PathBuf::from(appdata).join("npm"));
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Programs"));
+            push_unique_path(&mut dirs, &mut seen, PathBuf::from(local).join("Programs"));
         }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let home = PathBuf::from(home);
+            for candidate in [
+                ".local\\bin",
+                ".claude\\local",
+                "scoop\\shims",
+                ".cargo\\bin",
+                ".volta\\bin",
+            ] {
+                push_unique_path(&mut dirs, &mut seen, home.join(candidate));
+            }
+        }
+        push_unique_path(
+            &mut dirs,
+            &mut seen,
+            PathBuf::from("C:\\Program Files\\nodejs"),
+        );
     }
+    dirs
+}
+
+pub fn enriched_path_env() -> String {
+    let dirs = enriched_cli_search_dirs();
+    match std::env::join_paths(&dirs) {
+        Ok(joined) => joined.to_string_lossy().into_owned(),
+        Err(_) => dirs
+            .iter()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(if cfg!(windows) { ";" } else { ":" }),
+    }
+}
+
+pub fn resolve_cli_binary(name: &str) -> Option<PathBuf> {
     let names = cli_binary_names(name);
-    dirs.into_iter().find_map(|dir| {
+    enriched_cli_search_dirs().into_iter().find_map(|dir| {
         names.iter().find_map(|candidate_name| {
             let candidate = dir.join(candidate_name);
             candidate.is_file().then_some(candidate)
         })
     })
+}
+
+pub fn resolve_cli_binary_with_override(
+    override_path: Option<&str>,
+    name: &str,
+) -> Option<PathBuf> {
+    if let Some(candidate) = override_path
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    resolve_cli_binary(name)
+}
+
+fn run_login_command(path: &Path, kind: CliAgentKind) -> Result<(), CoreError> {
+    let mut command = std::process::Command::new(path);
+    match kind {
+        CliAgentKind::ClaudeCode => {
+            command.args(["auth", "login"]);
+        }
+        CliAgentKind::Codex => {
+            command.arg("login");
+        }
+    }
+    configure_child_command(&mut command);
+    command.env_clear();
+    for (key, value) in build_sanitized_env(&[]) {
+        command.env(key, value);
+    }
+    // Do not redirect the browser or set BROWSER=false here: the OS default
+    // browser must be free to open the official OAuth page for the user.
+    command.stdin(std::process::Stdio::null());
+    command.stdout(std::process::Stdio::null());
+    command.stderr(std::process::Stdio::null());
+    let mut child = command.spawn().map_err(|_| CoreError::ProcessError)?;
+    let pid = child.id();
+    let (sender, receiver) = std_mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait());
+    });
+    match receiver.recv_timeout(Duration::from_secs(180)) {
+        // Re-probing below decides whether login actually completed. Some CLIs
+        // exit non-zero even after a successful browser flow.
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(_)) => Err(CoreError::ProcessError),
+        Err(_) => {
+            let _ = kill_process_group(pid);
+            Err(CoreError::ProcessError)
+        }
+    }
+}
+
+pub async fn run_cli_oauth_login(
+    kind: CliAgentKind,
+    override_path: Option<&str>,
+) -> Result<CliAgentStatus, CoreError> {
+    let name = cli_binary_name(kind);
+    let Some(path) = resolve_cli_binary_with_override(override_path, name) else {
+        return Err(CoreError::InvalidInput);
+    };
+    tokio::task::spawn_blocking(move || run_login_command(&path, kind))
+        .await
+        .map_err(|_| CoreError::ProcessError)??;
+    Ok(probe_agent(kind, name, override_path))
 }
 
 #[cfg(windows)]
@@ -1523,26 +1725,221 @@ fn identity_confirmed(entry: &TrackedProcess) -> bool {
     }
 }
 
-fn probe_agent(kind: CliAgentKind, name: &str) -> CliAgentStatus {
-    let Some(path) = resolve_cli_binary(name) else {
+struct ProbeOutput {
+    stdout: String,
+    stderr: String,
+}
+
+fn cli_binary_name(kind: CliAgentKind) -> &'static str {
+    match kind {
+        CliAgentKind::ClaudeCode => "claude",
+        CliAgentKind::Codex => "codex",
+    }
+}
+
+fn probe_agent(kind: CliAgentKind, name: &str, override_path: Option<&str>) -> CliAgentStatus {
+    let Some(path) = resolve_cli_binary_with_override(override_path, name) else {
         return CliAgentStatus {
             agent: kind,
             installed: false,
             version: None,
+            authenticated: false,
+            account_label: None,
+            binary_path: None,
         };
     };
-    match probe_version(&path) {
-        Some(version) => CliAgentStatus {
-            agent: kind,
-            installed: true,
-            version: Some(version),
-        },
-        None => CliAgentStatus {
+    let binary_path = path.to_string_lossy().into_owned();
+    let Some(version) = probe_version(&path) else {
+        return CliAgentStatus {
             agent: kind,
             installed: false,
             version: None,
-        },
+            authenticated: false,
+            account_label: None,
+            binary_path: Some(binary_path),
+        };
+    };
+    let (authenticated, account_label) = probe_agent_auth(kind, &path);
+    CliAgentStatus {
+        agent: kind,
+        installed: true,
+        version: Some(version),
+        authenticated,
+        account_label,
+        binary_path: Some(binary_path),
     }
+}
+
+fn probe_agent_auth(kind: CliAgentKind, path: &Path) -> (bool, Option<String>) {
+    match kind {
+        CliAgentKind::ClaudeCode => {
+            let Some(output) = run_probe_command(path, &["auth", "status"], Duration::from_secs(4))
+            else {
+                return (false, None);
+            };
+            parse_claude_auth_status_json(&output.stdout)
+        }
+        CliAgentKind::Codex => {
+            let Some(output) =
+                run_probe_command(path, &["login", "status"], Duration::from_secs(4))
+            else {
+                return (false, None);
+            };
+            let auth_json = read_codex_auth_json();
+            parse_codex_login_status(&output.stdout, &output.stderr, auth_json.as_deref())
+        }
+    }
+}
+
+fn run_probe_command(path: &Path, args: &[&str], timeout: Duration) -> Option<ProbeOutput> {
+    let mut command = std::process::Command::new(path);
+    command.args(args);
+    configure_child_command(&mut command);
+    command.env_clear();
+    for (key, value) in build_sanitized_env(&[]) {
+        command.env(key, value);
+    }
+    command.stdin(std::process::Stdio::null());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    let (sender, receiver) = std_mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait_with_output());
+    });
+    match receiver.recv_timeout(timeout) {
+        Ok(Ok(output)) => Some(ProbeOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }),
+        _ => {
+            let _ = kill_process_group(pid);
+            None
+        }
+    }
+}
+
+fn parse_claude_auth_status_json(stdout: &str) -> (bool, Option<String>) {
+    let trimmed = stdout.trim();
+    let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+        if trimmed.to_lowercase().contains("logged in") {
+            return (true, Some("Claude 구독 로그인됨".to_owned()));
+        }
+        return (false, None);
+    };
+    if !value
+        .get("loggedIn")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return (false, None);
+    }
+    let email = value
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let plan = value
+        .get("planTier")
+        .and_then(Value::as_str)
+        .or_else(|| value.get("subscriptionType").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let label = match (email, plan) {
+        (Some(email), Some(plan)) => Some(format!("{email} · {plan}")),
+        (Some(email), None) => Some(email.to_owned()),
+        _ => Some("Claude 구독 로그인됨".to_owned()),
+    };
+    (true, label)
+}
+
+fn decode_jwt_payload(token: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let mut segments = token.split('.');
+    let _header = segments.next()?;
+    let payload = segments.next()?;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()
+        .or_else(|| {
+            base64::engine::general_purpose::URL_SAFE
+                .decode(payload)
+                .ok()
+        })
+}
+
+fn chatgpt_plan_type(payload: &Value) -> Option<&str> {
+    payload
+        .get("https://api.openai.com/auth")
+        .and_then(|value| value.get("chatgpt_plan_type"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .get("https://api.openai.com/auth.chatgpt_plan_type")
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+fn codex_account_label_from_auth_json(raw: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let id_token = value
+        .get("tokens")
+        .and_then(|tokens| tokens.get("id_token"))
+        .or_else(|| value.get("id_token"))
+        .or_else(|| value.get("idToken"))
+        .and_then(Value::as_str)?;
+    let payload = decode_jwt_payload(id_token)?;
+    let payload: Value = serde_json::from_slice(&payload).ok()?;
+    let email = payload
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let plan = chatgpt_plan_type(&payload);
+    match (email, plan) {
+        (Some(email), Some(plan)) => Some(format!("{email} · {plan}")),
+        (Some(email), None) => Some(email.to_owned()),
+        (None, Some(plan)) => Some(plan.to_owned()),
+        (None, None) => None,
+    }
+}
+
+fn read_codex_auth_json() -> Option<String> {
+    let home = home_dir()?;
+    std::fs::read_to_string(home.join(".codex").join("auth.json")).ok()
+}
+
+fn parse_codex_login_status(
+    stdout: &str,
+    stderr: &str,
+    auth_json: Option<&str>,
+) -> (bool, Option<String>) {
+    let combined = format!("{stdout}\n{stderr}");
+    let lower = combined.to_lowercase();
+    let negative = lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("logged out");
+    if !lower.contains("logged in") || negative {
+        return (false, None);
+    }
+    if let Some(label) = auth_json.and_then(codex_account_label_from_auth_json) {
+        return (true, Some(label));
+    }
+    if lower.contains("api key") {
+        return (true, Some("API 키 로그인됨".to_owned()));
+    }
+    if lower.contains("chatgpt") {
+        return (true, Some("ChatGPT 구독 로그인됨".to_owned()));
+    }
+    let first_line = combined
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned);
+    (true, first_line)
 }
 
 fn probe_version(path: &Path) -> Option<String> {
@@ -2077,6 +2474,137 @@ done
         assert_eq!(statuses.len(), 2);
         assert_eq!(statuses[0].agent, CliAgentKind::ClaudeCode);
         assert_eq!(statuses[1].agent, CliAgentKind::Codex);
+    }
+
+    #[test]
+    fn enriched_cli_search_dirs_combines_path_without_duplicates() {
+        let dirs = enriched_cli_search_dirs();
+        let unique: HashSet<PathBuf> = dirs.iter().cloned().collect();
+        assert_eq!(unique.len(), dirs.len(), "search dirs must be deduplicated");
+
+        let mut expected = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                if dir.as_os_str().is_empty() {
+                    continue;
+                }
+                if seen.insert(dir.clone()) {
+                    expected.push(dir);
+                }
+            }
+        }
+        assert_eq!(&dirs[..expected.len()], expected.as_slice());
+
+        #[cfg(unix)]
+        {
+            assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+            assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        }
+        assert!(!enriched_path_env().is_empty());
+    }
+
+    #[test]
+    fn parse_claude_auth_status_json_extracts_public_metadata() {
+        let (authenticated, label) = parse_claude_auth_status_json(
+            r#"{"loggedIn":true,"email":"user@example.com","subscriptionType":"max_20x","accessToken":"SECRET"}"#,
+        );
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("user@example.com · max_20x"));
+        assert!(!label.as_deref().unwrap_or_default().contains("SECRET"));
+
+        let (authenticated, label) =
+            parse_claude_auth_status_json(r#"{"loggedIn":true,"planTier":"pro"}"#);
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("Claude 구독 로그인됨"));
+
+        let (authenticated, label) = parse_claude_auth_status_json(r#"{"loggedIn":false}"#);
+        assert!(!authenticated);
+        assert!(label.is_none());
+
+        let (authenticated, label) = parse_claude_auth_status_json("not json");
+        assert!(!authenticated);
+        assert!(label.is_none());
+    }
+
+    fn fake_jwt(payload: &Value) -> String {
+        use base64::Engine as _;
+        let encode = |value: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value);
+        format!(
+            "{}.{}.{}",
+            encode(br#"{"alg":"none"}"#),
+            encode(payload.to_string().as_bytes()),
+            "signature-should-not-leak"
+        )
+    }
+
+    #[test]
+    fn parse_codex_login_status_reads_jwt_without_leaking_tokens() {
+        let payload = json!({
+            "email": "user@example.com",
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}
+        });
+        let id_token = fake_jwt(&payload);
+        let auth_json = json!({
+            "tokens": {
+                "id_token": id_token,
+                "access_token": "ACCESS_SECRET",
+                "refresh_token": "REFRESH_SECRET"
+            }
+        })
+        .to_string();
+        let (authenticated, label) =
+            parse_codex_login_status("Logged in to ChatGPT\n", "", Some(&auth_json));
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("user@example.com · plus"));
+        let label = label.unwrap_or_default();
+        assert!(!label.contains("SECRET"));
+        assert!(!label.contains("signature"));
+
+        let flat_payload = json!({
+            "email": "flat@example.com",
+            "https://api.openai.com/auth.chatgpt_plan_type": "pro"
+        });
+        let flat_auth = json!({"id_token": fake_jwt(&flat_payload)}).to_string();
+        let (authenticated, label) = parse_codex_login_status("Logged in", "", Some(&flat_auth));
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("flat@example.com · pro"));
+    }
+
+    #[test]
+    fn parse_codex_login_status_maps_fallback_labels() {
+        let (authenticated, label) =
+            parse_codex_login_status("Logged in using an API key", "", None);
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("API 키 로그인됨"));
+
+        let (authenticated, label) = parse_codex_login_status("", "Logged in to ChatGPT", None);
+        assert!(authenticated);
+        assert_eq!(label.as_deref(), Some("ChatGPT 구독 로그인됨"));
+
+        let (authenticated, label) = parse_codex_login_status("Not logged in", "", None);
+        assert!(!authenticated);
+        assert!(label.is_none());
+    }
+
+    #[test]
+    fn resolve_cli_binary_with_override_prefers_existing_file() {
+        let path =
+            std::env::temp_dir().join(format!("branchspace-override-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"#!/bin/sh\n").expect("fake cli");
+        let path_string = path.to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_cli_binary_with_override(Some(&path_string), "definitely-missing-cli")
+                .as_deref(),
+            Some(path.as_path())
+        );
+        assert!(resolve_cli_binary_with_override(Some("   "), "definitely-missing-cli").is_none());
+        assert!(resolve_cli_binary_with_override(
+            Some("/definitely/missing/cli"),
+            "definitely-missing-cli"
+        )
+        .is_none());
+        let _ = std::fs::remove_file(path);
     }
 
     #[cfg(unix)]

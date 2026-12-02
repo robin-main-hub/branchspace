@@ -907,6 +907,9 @@ fn cli_groups() -> Vec<ModelGroup> {
             models: vec![
                 catalog("claude-code", "claude-opus-4-5", "Claude Opus 4.5"),
                 catalog("claude-code", "claude-sonnet-4-5", "Claude Sonnet 4.5"),
+                catalog("claude-code", "claude-haiku-4-5", "Claude Haiku 4.5"),
+                catalog("claude-code", "claude-opus-5-5", "Claude Opus 5.5"),
+                catalog("claude-code", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
             ],
         },
         ModelGroup {
@@ -914,6 +917,8 @@ fn cli_groups() -> Vec<ModelGroup> {
             label: "Codex".to_owned(),
             kind: ModelGroupKind::Codex,
             models: vec![
+                catalog("codex", "gpt-5.3-codex", "GPT-5.3 Codex"),
+                catalog("codex", "gpt-5.2-codex", "GPT-5.2 Codex"),
                 catalog("codex", "gpt-5.1-codex", "GPT-5.1 Codex"),
                 catalog("codex", "gpt-5.1-codex-mini", "GPT-5.1 Codex mini"),
             ],
@@ -976,7 +981,60 @@ pub(crate) fn skills_refresh(
 pub(crate) fn cli_refresh(
     state: State<'_, state::AppState>,
 ) -> Result<Vec<branchspace_core::models::CliAgentStatus>, CoreErrorPayload> {
-    Ok(state.cli_agents.refresh())
+    let config = state
+        .storage
+        .load_config()
+        .map_err(|error| error.payload())?;
+    let claude_path = config
+        .claude_code_options
+        .as_ref()
+        .and_then(|options| options.cli_path.as_deref());
+    let codex_path = config
+        .codex_options
+        .as_ref()
+        .and_then(|options| options.cli_path.as_deref());
+    Ok(state
+        .cli_agents
+        .refresh_with_overrides(claude_path, codex_path))
+}
+
+#[tauri::command]
+pub(crate) async fn cli_login(
+    state: State<'_, state::AppState>,
+    agent: branchspace_core::models::CliAgentKind,
+) -> Result<Vec<branchspace_core::models::CliAgentStatus>, CoreErrorPayload> {
+    cli_login_for(&state, agent)
+        .await
+        .map_err(|error| error.payload())
+}
+
+async fn cli_login_for(
+    state: &state::AppState,
+    agent: branchspace_core::models::CliAgentKind,
+) -> Result<Vec<branchspace_core::models::CliAgentStatus>, CoreError> {
+    let config = state.storage.load_config()?;
+    let override_path = match agent {
+        branchspace_core::models::CliAgentKind::ClaudeCode => config
+            .claude_code_options
+            .as_ref()
+            .and_then(|options| options.cli_path.clone()),
+        branchspace_core::models::CliAgentKind::Codex => config
+            .codex_options
+            .as_ref()
+            .and_then(|options| options.cli_path.clone()),
+    };
+    branchspace_core::cli_agents::run_cli_oauth_login(agent, override_path.as_deref()).await?;
+    let claude_path = config
+        .claude_code_options
+        .as_ref()
+        .and_then(|options| options.cli_path.as_deref());
+    let codex_path = config
+        .codex_options
+        .as_ref()
+        .and_then(|options| options.cli_path.as_deref());
+    Ok(state
+        .cli_agents
+        .refresh_with_overrides(claude_path, codex_path))
 }
 
 #[tauri::command]
@@ -2966,11 +3024,11 @@ mod tests {
     #[test]
     fn command_names_cover_the_api_surface() {
         let command_names = crate::command_acl::COMMAND_NAMES;
-        assert_eq!(command_names.len(), 100);
+        assert_eq!(command_names.len(), 101);
         let mut unique = command_names.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), 100);
+        assert_eq!(unique.len(), 101);
         let source = include_str!("lib.rs");
         let registered = source
             .lines()
@@ -2979,7 +3037,7 @@ mod tests {
                 trimmed.starts_with("commands::") || trimmed.starts_with("module_commands::")
             })
             .count();
-        assert_eq!(registered, 100);
+        assert_eq!(registered, 101);
         for name in command_names {
             assert!(
                 source.contains(&format!("commands::{name}"))

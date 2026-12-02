@@ -19,6 +19,7 @@ import { useSettingsStore } from './store/settings-store';
 import { useSyncStore } from './store/sync-store';
 import { useModulesStore, reportModuleError } from './store/modules-store';
 import { registerCommands } from './lib/commands/registry';
+import { settingsTabForShortcut, settingsTabFromMenuPayload } from './lib/settings-shortcuts';
 import { CommandPaletteOverlay } from './modules/vellote/CommandPaletteOverlay';
 import { TableModal } from './components/ui/TableModal';
 import { TypedTableView } from './modules/vellote/TypedTableView';
@@ -64,6 +65,12 @@ export function App() {
       }
       if ((event.metaKey || event.ctrlKey) && event.code === 'Backslash') {
         event.preventDefault(); state().cycleDrawerWidth();
+        return;
+      }
+      const settingsTab = settingsTabForShortcut(event);
+      if (settingsTab) {
+        event.preventDefault();
+        useBoardStore.getState().setSettingsOpen(true, settingsTab);
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -109,6 +116,10 @@ export function App() {
             const fresh = await api.boardLoad(boardId);
             await useBoardStore.getState().syncFromBackendChanged({ boardId, revision: fresh.revision });
           })();
+        }),
+        api.onOpenSettings((payload) => {
+          const tab = settingsTabFromMenuPayload(payload);
+          if (tab) useBoardStore.getState().setSettingsOpen(true, tab);
         }),
       ]);
       for (const result of listenerResults) {

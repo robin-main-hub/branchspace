@@ -9,6 +9,7 @@ import type {
   BridgeResult,
   ChatStreamRequest,
   ChatToolHints,
+  CliAgentKind,
   CliAgentStatus,
   CoreErrorPayload,
   EditPreset,
@@ -269,8 +270,8 @@ export function defaultAppConfig(): AppConfig {
     mcpServers: [],
     skills: [],
     cliAgents: [
-      { agent: 'claudeCode', installed: false },
-      { agent: 'codex', installed: false },
+      { agent: 'claudeCode', installed: false, authenticated: false },
+      { agent: 'codex', installed: false, authenticated: false },
     ],
     defaultChatModel: {
       providerId: 'anthropic',
@@ -724,6 +725,17 @@ export async function listenQuickOpen(handler: (payload: { boardId: string; node
   return listen<{ boardId: string; nodeId?: string }>('quick://open', (event) => handler(event.payload));
 }
 
+export async function onOpenSettings(handler: (tab: string) => void): Promise<() => void> {
+  if (!isTauriRuntime()) {
+    return previewListen('branchspace://open-settings', (payload) => {
+      if (typeof payload === 'string') handler(payload);
+    });
+  }
+  return listen<unknown>('branchspace://open-settings', (event) => {
+    if (typeof event.payload === 'string') handler(event.payload);
+  });
+}
+
 export const appPing = (): Promise<string> => call('app_ping', {}, () => 'pong');
 
 export const getAppPaths = async (): Promise<AppPaths> => {
@@ -959,6 +971,9 @@ export const skillsRefresh = (): Promise<LocalSkillInfo[]> =>
 
 export const cliRefresh = (): Promise<CliAgentStatus[]> =>
   call('cli_refresh', {}, () => structuredClone(db().config.cliAgents));
+
+export const cliLogin = (agent: CliAgentKind): Promise<CliAgentStatus[]> =>
+  call('cli_login', { agent }, () => structuredClone(db().config.cliAgents));
 
 export const mcpUpsert = (server: McpServerConfig): Promise<AppConfig> =>
   call('mcp_upsert', { server }, () => {
@@ -2303,6 +2318,7 @@ export const api = {
   onApprovalsChanged,
   onFilesDropped,
   listenQuickOpen,
+  onOpenSettings,
   appPing,
   getAppPaths,
   boardList,
@@ -2331,6 +2347,7 @@ export const api = {
   personaDelete,
   skillsRefresh,
   cliRefresh,
+  cliLogin,
   mcpUpsert,
   mcpDelete,
   mcpSetSecret,

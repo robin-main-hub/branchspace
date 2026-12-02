@@ -8,6 +8,7 @@ import {
 } from '../lib/api';
 import type {
   AppConfig,
+  CliAgentKind,
   CliAgentStatus,
   LocalSkillInfo,
   McpServerConfig,
@@ -37,6 +38,7 @@ type SettingsState = {
   deleteMcpServer: (serverId: string) => Promise<void>;
   refreshSkills: () => Promise<LocalSkillInfo[]>;
   refreshCliAgents: () => Promise<CliAgentStatus[]>;
+  loginCliAgent: (agent: CliAgentKind) => Promise<CliAgentStatus[]>;
   playUiSound: (kind: UiSound) => void;
 };
 
@@ -190,6 +192,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   refreshCliAgents: async () => {
     const cliAgents = await api.cliRefresh();
     set({ config: { ...get().config, cliAgents } });
+    await get().refreshModels();
+    return cliAgents;
+  },
+  loginCliAgent: async (agent) => {
+    const cliAgents = await api.cliLogin(agent);
+    set({ config: { ...get().config, cliAgents } });
+    await get().refreshModels();
     return cliAgents;
   },
   playUiSound: (kind) => {

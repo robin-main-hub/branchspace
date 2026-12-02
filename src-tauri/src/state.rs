@@ -161,8 +161,13 @@ impl CliAgentCache {
             .clone()
     }
 
-    pub fn refresh(&self) -> Vec<CliAgentStatus> {
-        let detected = branchspace_core::cli_agents::detect_cli_agents();
+    pub fn refresh_with_overrides(
+        &self,
+        claude_path: Option<&str>,
+        codex_path: Option<&str>,
+    ) -> Vec<CliAgentStatus> {
+        let detected =
+            branchspace_core::cli_agents::detect_cli_agents_with_overrides(claude_path, codex_path);
         *lock(&self.inner) = Some(detected.clone());
         detected
     }
