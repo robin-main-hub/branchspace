@@ -298,6 +298,7 @@ impl BridgeHub {
     ) -> Result<Value, CoreError> {
         let mut document = self.storage.load_board(&session.board_id).await?;
         let base_revision = document.revision;
+        let reader_cache_node = reader_cache_replacement_node(&document, tool, &input);
         apply_board_tool(&mut document, tool, &input)?;
         let payload = BridgeRequest::BoardWrite {
             request_id: new_id(),
@@ -323,6 +324,11 @@ impl BridgeHub {
             .is_some_and(|current| current.revision == base_revision)
         {
             let _ = self.storage.save_board(base_revision, document).await;
+        }
+        if let Some(node_id) = reader_cache_node {
+            let _ = self
+                .storage
+                .clear_processed_markdown(&session.board_id, &node_id);
         }
         Ok(result)
     }
@@ -445,6 +451,34 @@ fn string_field(input: &Value, camel: &str, snake: &str) -> Option<String> {
         .or_else(|| input.get(snake))
         .and_then(|value| value.as_str())
         .map(str::to_owned)
+}
+
+fn reader_cache_replacement_node(
+    document: &BoardDocument,
+    tool: &str,
+    input: &Value,
+) -> Option<String> {
+    if tool != "board_update_node" {
+        return None;
+    }
+    let node_id = string_field(input, "nodeId", "node_id")?;
+    let data = serde_json::from_value::<NodeData>(input.get("data")?.clone()).ok()?;
+    let next_storage = node_storage_name(&data);
+    let current = document.nodes.iter().find(|node| node.id == node_id)?;
+    let old_storage_name = node_storage_name(&current.data)?;
+    let changed = match next_storage {
+        Some(next_storage) => next_storage != old_storage_name,
+        None => true,
+    };
+    changed.then_some(node_id)
+}
+
+fn node_storage_name(data: &NodeData) -> Option<&str> {
+    match data {
+        NodeData::Image(image) => image.storage_name.as_deref(),
+        NodeData::Document(document) => document.meta.storage_name.as_deref(),
+        _ => None,
+    }
 }
 
 fn apply_board_tool(
@@ -603,7 +637,8 @@ fn node_from_tool(input: &Value) -> Result<branchspace_core::models::BoardNode, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use branchspace_core::models::ChatMode;
+    use branchspace_core::models::{BoardNode, ChatMode};
+    use branchspace_core::storage::ProcessedReaderMetadata;
 
     fn temp_storage() -> Arc<StorageManager> {
         let root =
@@ -786,5 +821,190 @@ mod tests {
         assert!(loaded.revision > bumped.revision);
         assert_eq!(value["revision"], json!(loaded.revision));
         assert!(loaded.nodes.iter().any(|node| node.id == "made-note"));
+    }
+
+    #[tokio::test]
+    async fn board_update_node_clears_replaced_image_reader_cache() {
+        let storage = temp_storage();
+        let mut board = storage.create_board("Board", None).expect("board");
+        board.nodes.push(BoardNode {
+            id: "image".to_owned(),
+            node_type: NodeType::Image,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Image(ImageNodeData {
+                alt: Some("old image".to_owned()),
+                storage_name: Some("old.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        });
+        let saved = storage.save_board(0, board).await.expect("save");
+        storage
+            .save_processed_markdown(&saved.id, "image", "old reader text")
+            .expect("markdown");
+        storage
+            .save_processed_reader_metadata(
+                &saved.id,
+                "image",
+                &ProcessedReaderMetadata {
+                    storage_name: "old.png".to_owned(),
+                    reader_mode: "os-ocr".to_owned(),
+                    provider_id: None,
+                    model_id: None,
+                },
+            )
+            .expect("metadata");
+
+        let hub = Arc::new(BridgeHub::new(Arc::clone(&storage)));
+        let waiting = Arc::clone(&hub);
+        let board_id = saved.id.clone();
+        let task = tokio::spawn(async move {
+            let session = BoardSession {
+                board_id,
+                chat_node_id: "chat".into(),
+                turn_id: "turn".into(),
+                chat_mode: ChatMode::Agent,
+                allowed_tools: Vec::new(),
+                subagent_depth: 0,
+                allow_permission_prompt: false,
+            };
+            waiting
+                .mutate_and_write(
+                    &session,
+                    "board_update_node",
+                    json!({
+                        "nodeId": "image",
+                        "data": {"kind": "image", "alt": "new image", "storageName": "new.png"}
+                    }),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !lock(&hub.pending).is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bridge request");
+        let request_id = lock(&hub.pending).keys().next().cloned().expect("id");
+        hub.respond(BridgeResult {
+            request_id,
+            ok: true,
+            revision: Some(saved.revision),
+            output: None,
+            error: None,
+        })
+        .expect("respond");
+
+        task.await.expect("join").expect("updated");
+        assert!(storage
+            .read_node_document_text(&saved.id, "image")
+            .is_err());
+        assert_eq!(
+            storage
+                .read_processed_reader_metadata(&saved.id, "image")
+                .expect("metadata"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn board_update_node_keeps_reader_cache_when_only_alt_changes() {
+        let storage = temp_storage();
+        let mut board = storage.create_board("Board", None).expect("board");
+        board.nodes.push(BoardNode {
+            id: "image".to_owned(),
+            node_type: NodeType::Image,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Image(ImageNodeData {
+                alt: Some("old image".to_owned()),
+                storage_name: Some("old.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        });
+        let saved = storage.save_board(0, board).await.expect("save");
+        storage
+            .save_processed_markdown(&saved.id, "image", "old reader text")
+            .expect("markdown");
+        storage
+            .save_processed_reader_metadata(
+                &saved.id,
+                "image",
+                &ProcessedReaderMetadata {
+                    storage_name: "old.png".to_owned(),
+                    reader_mode: "os-ocr".to_owned(),
+                    provider_id: None,
+                    model_id: None,
+                },
+            )
+            .expect("metadata");
+
+        let hub = Arc::new(BridgeHub::new(Arc::clone(&storage)));
+        let waiting = Arc::clone(&hub);
+        let board_id = saved.id.clone();
+        let task = tokio::spawn(async move {
+            let session = BoardSession {
+                board_id,
+                chat_node_id: "chat".into(),
+                turn_id: "turn".into(),
+                chat_mode: ChatMode::Agent,
+                allowed_tools: Vec::new(),
+                subagent_depth: 0,
+                allow_permission_prompt: false,
+            };
+            waiting
+                .mutate_and_write(
+                    &session,
+                    "board_update_node",
+                    json!({
+                        "nodeId": "image",
+                        "data": {"kind": "image", "alt": "new alt", "storageName": "old.png"}
+                    }),
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !lock(&hub.pending).is_empty() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bridge request");
+        let request_id = lock(&hub.pending).keys().next().cloned().expect("id");
+        hub.respond(BridgeResult {
+            request_id,
+            ok: true,
+            revision: Some(saved.revision),
+            output: None,
+            error: None,
+        })
+        .expect("respond");
+
+        task.await.expect("join").expect("updated");
+        assert_eq!(
+            storage
+                .read_node_document_text(&saved.id, "image")
+                .expect("markdown"),
+            "old reader text"
+        );
+        assert!(storage
+            .read_processed_reader_metadata(&saved.id, "image")
+            .expect("metadata")
+            .is_some());
     }
 }

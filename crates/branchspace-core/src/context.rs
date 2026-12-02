@@ -54,6 +54,9 @@ pub fn render_board_context_md_prioritized(
     struct Prepared {
         index: usize,
         hop: usize,
+        is_chat: bool,
+        header: String,
+        body: String,
         rendered: String,
     }
     let mut prepared: Vec<Prepared> = Vec::with_capacity(board.nodes.len());
@@ -66,25 +69,27 @@ pub fn render_board_context_md_prioritized(
             truncate_utf8_bytes(&body, DOC_BYTE_CAP)
         };
         let type_name = node_type_name(node.node_type);
-        let mut rendered = String::new();
-        rendered.push_str("<node");
-        push_attr(&mut rendered, "id", &node.id);
-        push_attr(&mut rendered, "type", type_name);
+        let mut header = String::new();
+        header.push_str("<node");
+        push_attr(&mut header, "id", &node.id);
+        push_attr(&mut header, "type", type_name);
         if let Some(name) = node_display_name(&node.data) {
             if !name.trim().is_empty() {
-                push_attr(&mut rendered, "name", &name);
+                push_attr(&mut header, "name", &name);
             }
         }
         if let Some(hop) = hop_by_id.get(node.id.as_str()) {
-            push_attr(&mut rendered, "hop", &hop.to_string());
+            push_attr(&mut header, "hop", &hop.to_string());
         }
-        rendered.push_str(">\n");
-        rendered.push_str(&cdata(&capped));
-        rendered.push_str("\n</node>\n");
-        let hop = hop_by_id.get(node.id.as_str()).copied().unwrap_or(usize::MAX);
+        header.push_str(">\n");
+        let rendered = format!("{header}{}\n</node>\n", cdata(&capped));
+        let hop = hop_by_id.get(node.id.as_str()).copied().unwrap_or(0);
         prepared.push(Prepared {
             index,
             hop,
+            is_chat,
+            header,
+            body: capped,
             rendered,
         });
     }
@@ -102,6 +107,20 @@ pub fn render_board_context_md_prioritized(
             // Always keep at least the single closest node even if oversized.
             kept.insert(pos);
             used += need;
+        } else {
+            let remaining = TOTAL_BYTE_CAP.saturating_sub(used);
+            if remaining >= 320 {
+                if let Some(fitted) = fit_prepared_node(
+                    &prepared[pos].header,
+                    &prepared[pos].body,
+                    prepared[pos].is_chat,
+                    remaining,
+                ) {
+                    prepared[pos].rendered = fitted;
+                    used += prepared[pos].rendered.len();
+                    kept.insert(pos);
+                }
+            }
         }
     }
     let mut out = String::new();
@@ -115,11 +134,56 @@ pub fn render_board_context_md_prioritized(
         out.push_str(&prepared[pos].rendered);
     }
     out.push_str("</board>\n");
-    if out.len() > TOTAL_BYTE_CAP {
-        truncate_utf8_bytes(&out, TOTAL_BYTE_CAP)
-    } else {
-        out
+    out
+}
+
+fn take_head_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
     }
+    let mut end = max_bytes.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn take_tail_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+fn fit_prepared_node(
+    header: &str,
+    body: &str,
+    is_chat: bool,
+    max_bytes: usize,
+) -> Option<String> {
+    let suffix = "\n</node>\n";
+    let marker = "\n... [truncated to fit context budget]";
+    let reserved = header.len() + suffix.len() + marker.len() + "<![CDATA[]]>".len();
+    if max_bytes <= reserved {
+        return None;
+    }
+    let available = max_bytes - reserved;
+    let snippet = if is_chat {
+        take_tail_bytes(body, available)
+    } else {
+        take_head_bytes(body, available)
+    };
+    // Truncate the RAW body BEFORE wrapping it in CDATA so we never split
+    // `<![CDATA[` or `]]>` boundaries. The marker stays inside the CDATA.
+    let mut truncated = String::with_capacity(snippet.len() + marker.len());
+    truncated.push_str(snippet);
+    truncated.push_str(marker);
+    let out = format!("{header}{}{suffix}", cdata(&truncated));
+    (out.len() <= max_bytes).then_some(out)
 }
 
 fn node_display_name(data: &NodeData) -> Option<String> {
@@ -503,7 +567,7 @@ mod tests {
     #[test]
     fn closest_hop_wins_total_budget() {
         use crate::models::{DocumentMeta, DocumentNodeData};
-        let make_doc = |id: &str, name: &str, len: usize| BoardNode {
+        let make_doc = |id: &str, name: &str, body: String| BoardNode {
             id: id.to_owned(),
             node_type: NodeType::Document,
             position: NodePosition { x: 0.0, y: 0.0 },
@@ -520,7 +584,7 @@ mod tests {
                     byte_len: None,
                 },
                 spreadsheet: None,
-                text: Some("x".repeat(len)),
+                text: Some(body),
                 font_size: None,
                 extra: serde_json::Map::new(),
             }),
@@ -540,9 +604,21 @@ mod tests {
             created_at: 1,
             updated_at: 2,
             nodes: vec![
-                make_doc("a", "A.pdf", 40_000),
-                make_doc("b", "B.pdf", 10_000),
-                make_doc("c", "C.pdf", 40_000),
+                make_doc(
+                    "a",
+                    "A.pdf",
+                    format!("A-HEAD{}A-TAIL", "a".repeat(70 * 1024)),
+                ),
+                make_doc(
+                    "b",
+                    "B.pdf",
+                    format!("B-HEAD{}B-END", "b".repeat(60 * 1024)),
+                ),
+                make_doc(
+                    "c",
+                    "C.pdf",
+                    format!("C-HEAD{}C-TAIL", "c".repeat(70 * 1024)),
+                ),
             ],
             edges: Vec::new(),
         };
@@ -552,8 +628,20 @@ mod tests {
         hops.insert("c".to_owned(), 3usize);
         let rendered =
             render_board_context_md_prioritized(&board, &HashMap::new(), &hops);
+        assert!(rendered.len() <= TOTAL_BYTE_CAP);
+        assert!(rendered.contains("B-HEAD"));
+        assert!(rendered.contains("B-END"));
+        assert!(rendered.contains("A-HEAD"));
+        assert!(!rendered.contains("A-TAIL"));
+        assert_eq!(
+            rendered
+                .matches("... [truncated to fit context budget]")
+                .count(),
+            1
+        );
         assert!(rendered.contains("B.pdf"));
         assert!(rendered.contains("hop=\"1\""));
-        assert!(rendered.contains("name=\"A.pdf\"") || rendered.contains("name=\"B.pdf\""));
+        assert!(rendered.contains("name=\"A.pdf\""));
+        assert!(!rendered.contains("name=\"C.pdf\""));
     }
 }

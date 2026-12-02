@@ -1193,6 +1193,7 @@ export type NodeExtractWithReaderParams = {
   readerMode: ReaderMode;
   providerId?: string;
   modelId?: string;
+  force?: boolean;
 };
 
 /**

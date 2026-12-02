@@ -104,7 +104,7 @@ describe('ReaderPicker', () => {
   });
 
   it('defaults to built-in OCR and lists only ready AI providers', async () => {
-    const { boardId, nodeId } = await seedPdfNode({ readerBytes: 2400, readerLabel: 'os-ocr' });
+    const { boardId, nodeId } = await seedPdfNode({ readerBytes: 2400, readerLabel: 'os-ocr', readerStorageName: 'guide.pdf' });
     act(() => {
       root?.render(<ReaderPicker boardId={boardId} nodeId={nodeId} />);
     });
@@ -126,7 +126,7 @@ describe('ReaderPicker', () => {
   });
 
   it('runs nodeExtractWithReader with readerMode ai when an AI model is picked', async () => {
-    const { boardId, nodeId } = await seedPdfNode({ readerBytes: 2400, readerLabel: 'os-ocr' });
+    const { boardId, nodeId } = await seedPdfNode({ readerBytes: 2400, readerLabel: 'os-ocr', readerStorageName: 'guide.pdf' });
     extract?.mockClear();
     act(() => {
       root?.render(<ReaderPicker boardId={boardId} nodeId={nodeId} />);
@@ -144,7 +144,14 @@ describe('ReaderPicker', () => {
     await settle();
     expect(extract).toHaveBeenCalledTimes(1);
     expect(extract).toHaveBeenCalledWith(
-      expect.objectContaining({ boardId, nodeId, readerMode: 'ai', providerId: 'custom', modelId: 'custom-default' }),
+      expect.objectContaining({
+        boardId,
+        nodeId,
+        readerMode: 'ai',
+        providerId: 'custom',
+        modelId: 'custom-default',
+        force: true,
+      }),
     );
   });
 
@@ -158,8 +165,47 @@ describe('ReaderPicker', () => {
     await settle();
     const calls = extract?.mock.calls ?? [];
     expect(calls.length).toBe(1);
-    expect(calls[0]?.[0]).toMatchObject({ boardId, nodeId, readerMode: 'os-ocr' });
+    expect(calls[0]?.[0]).toMatchObject({ boardId, nodeId, readerMode: 'os-ocr', force: false });
     expect(calls.some((call) => (call[0] as { readerMode?: string }).readerMode === 'ai')).toBe(false);
+  });
+
+  it('re-runs auto OCR when the asset was replaced after a previous recording', async () => {
+    const { boardId, nodeId } = await seedPdfNode({
+      readerMode: 'os-ocr',
+      readerLabel: 'os-ocr',
+      readerBytes: 2400,
+      readerStorageName: 'old.pdf',
+    });
+    extract?.mockClear();
+    act(() => {
+      root?.render(<ReaderPicker boardId={boardId} nodeId={nodeId} />);
+    });
+    await settle();
+    await settle();
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(extract?.mock.calls[0]?.[0]).toMatchObject({
+      boardId,
+      nodeId,
+      readerMode: 'os-ocr',
+      force: false,
+    });
+  });
+
+  it('preserves legacy AI-recorded nodes without a stored readerStorageName', async () => {
+    const { boardId, nodeId } = await seedPdfNode({
+      readerMode: 'ai',
+      readerLabel: 'Claude Code',
+      readerBytes: 2400,
+      readerProviderId: 'claude-code',
+      readerModelId: 'claude-sonnet-4-5',
+    });
+    extract?.mockClear();
+    act(() => {
+      root?.render(<ReaderPicker boardId={boardId} nodeId={nodeId} />);
+    });
+    await settle();
+    await settle();
+    expect(extract).not.toHaveBeenCalled();
   });
 
   it('makes zero extraction calls on mount when the node is already recorded', async () => {
@@ -167,6 +213,7 @@ describe('ReaderPicker', () => {
       readerMode: 'os-ocr',
       readerLabel: 'os-ocr',
       readerBytes: 2400,
+      readerStorageName: 'guide.pdf',
     });
     extract?.mockClear();
     act(() => {

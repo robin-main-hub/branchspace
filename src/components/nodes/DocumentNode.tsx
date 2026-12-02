@@ -619,7 +619,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
           }}
         />
       </div>
-      {data.meta.storageName ? <ReaderPicker boardId={boardId} nodeId={id} /> : null}
+      {pdf && data.meta.storageName ? <ReaderPicker boardId={boardId} nodeId={id} /> : null}
     </NodeShell>
   );
 }

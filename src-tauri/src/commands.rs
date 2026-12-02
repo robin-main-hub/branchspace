@@ -24,7 +24,7 @@ use branchspace_core::secrets::{
 };
 use branchspace_core::security::validate_entity_id;
 use branchspace_core::share::{self, PortableSharePackage};
-use branchspace_core::storage::StorageManager;
+use branchspace_core::storage::{ProcessedReaderMetadata, StorageManager};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -819,7 +819,11 @@ async fn refresh_models(
     if matches!(provider_id, None | Some("codex")) {
         // Refresh live Codex models in the background of a manual refresh;
         // a 4s RPC failure simply keeps the cached/fallback list.
-        let live = refresh_codex_live_models().await;
+        let codex_cli_path = config
+            .codex_options
+            .as_ref()
+            .and_then(|options| options.cli_path.as_deref());
+        let live = refresh_codex_live_models(codex_cli_path).await;
         let _ = live;
     }
     match provider_id {
@@ -964,9 +968,15 @@ fn cli_groups() -> Vec<ModelGroup> {
     ]
 }
 
-type CodexLiveEntry = (Vec<(String, String)>, std::time::Instant);
+#[derive(Debug, Clone)]
+struct CodexLiveEntry {
+    models: Vec<(String, String)>,
+    stored_at: std::time::Instant,
+}
 
-static CODEX_LIVE_CACHE: std::sync::OnceLock<std::sync::Mutex<CodexLiveEntry>> =
+static CODEX_LIVE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<CodexLiveEntry>>,
+> =
     std::sync::OnceLock::new();
 
 const CODEX_LIVE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -975,27 +985,41 @@ pub fn codex_live_models_cached() -> Option<Vec<(String, String)>> {
     CODEX_LIVE_CACHE
         .get()
         .and_then(|guard| guard.lock().ok())
-        .and_then(|entry| {
-            if entry.1.elapsed() < CODEX_LIVE_TTL {
-                Some(entry.0.clone())
-            } else {
-                None
-            }
-        })
+        .and_then(|entry| fresh_codex_live_entry(entry.as_ref(), std::time::Instant::now()))
+}
+
+fn last_codex_live_models() -> Option<Vec<(String, String)>> {
+    CODEX_LIVE_CACHE
+        .get()
+        .and_then(|guard| guard.lock().ok())
+        .and_then(|entry| entry.as_ref().map(|entry| entry.models.clone()))
 }
 
 pub fn store_codex_live_models(models: Vec<(String, String)>) {
-    let guard = CODEX_LIVE_CACHE.get_or_init(|| std::sync::Mutex::new((Vec::new(), std::time::Instant::now() - CODEX_LIVE_TTL * 2)));
-    if let Ok(mut entry) = guard.lock() {
-        *entry = (models, std::time::Instant::now());
+    let cache = CODEX_LIVE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut entry) = cache.lock() {
+        *entry = Some(CodexLiveEntry {
+            models,
+            stored_at: std::time::Instant::now(),
+        });
     }
+}
+
+fn fresh_codex_live_entry(
+    entry: Option<&CodexLiveEntry>,
+    now: std::time::Instant,
+) -> Option<Vec<(String, String)>> {
+    entry.and_then(|entry| {
+        (now.saturating_duration_since(entry.stored_at) < CODEX_LIVE_TTL)
+            .then(|| entry.models.clone())
+    })
 }
 
 /// Query the local `codex app-server` `model/list` RPC with a short timeout
 /// and cache the account-allowed models in memory. Falls back to the
 /// built-in list when the RPC is unreachable.
-pub async fn refresh_codex_live_models() -> Vec<(String, String)> {
-    let binary = branchspace_core::cli_agents::resolve_cli_binary("codex");
+pub async fn refresh_codex_live_models(cli_path: Option<&str>) -> Vec<(String, String)> {
+    let binary = branchspace_core::cli_agents::resolve_agent_binary(None, cli_path, "codex").ok();
     let fetched = match binary {
         Some(program) => {
             branchspace_core::cli_agents::fetch_codex_live_models(
@@ -1012,7 +1036,7 @@ pub async fn refresh_codex_live_models() -> Vec<(String, String)> {
             store_codex_live_models(models.clone());
             models
         }
-        _ => codex_models(),
+        _ => last_codex_live_models().unwrap_or_else(codex_models),
     }
 }
 
@@ -1499,18 +1523,44 @@ fn maybe_kick_pdf_os_ocr(
             Ok(path) => path,
             Err(_) => return,
         };
-        let ocr = tokio::time::timeout(
-            std::time::Duration::from_secs(120),
-            crate::ocr::extract_with_os_ocr(&path, true),
-        )
-        .await;
-        let Ok(Ok(text)) = ocr else {
+        let Ok(text) = crate::ocr::extract_with_os_ocr(&path, true).await else {
             return;
         };
         if text.trim().is_empty() {
             return;
         }
-        let _ = storage.write_node_document_text(&board_id, &node_id, &text);
+        let Ok(current) = storage.load_board(&board_id).await else {
+            return;
+        };
+        let Some(node) = current.nodes.iter().find(|node| node.id == node_id) else {
+            return;
+        };
+        let NodeData::Document(document) = &node.data else {
+            return;
+        };
+        if document.meta.storage_name.as_deref() != Some(storage_name.as_str())
+            || storage
+                .read_node_document_text(&board_id, &node_id)
+                .is_ok_and(|cached| !cached.trim().is_empty())
+        {
+            return;
+        }
+        if storage
+            .save_processed_markdown(&board_id, &node_id, &text)
+            .is_err()
+        {
+            return;
+        }
+        let _ = storage.save_processed_reader_metadata(
+            &board_id,
+            &node_id,
+            &ProcessedReaderMetadata {
+                storage_name,
+                reader_mode: "os-ocr".to_owned(),
+                provider_id: None,
+                model_id: None,
+            },
+        );
     });
 }
 
@@ -1531,7 +1581,10 @@ async fn import_files(
         .find(|node| node.id == node_id)
         .ok_or(CoreError::InvalidId)?;
     match &mut node.data {
-        NodeData::Image(image) => import_image(state, board_id, grant_ids, image)?,
+        NodeData::Image(image) => {
+            import_image(state, board_id, grant_ids, image)?;
+            markdown_plan = Some(ProcessedMarkdown::Remove);
+        }
         NodeData::Document(document_node) => {
             let grant = grant_ids.first().ok_or(CoreError::InvalidId)?;
             let meta = state.take_grant_meta(&grant.0);
@@ -1787,15 +1840,13 @@ pub(crate) async fn media_extract_stills(
         .find(|node| node.id == node_id)
         .ok_or(CoreError::InvalidId)
         .map_err(|error| error.payload())?;
-    let media_title;
-    let media_url;
-    match &media.data {
-        NodeData::MediaPost(data) => {
-            media_title = data.title.clone().unwrap_or_else(|| String::from("Media"));
-            media_url = data.url.clone();
-        }
+    let (media_title, media_url) = match &media.data {
+        NodeData::MediaPost(data) => (
+            data.title.clone().unwrap_or_else(|| String::from("Media")),
+            data.url.clone(),
+        ),
         _ => return Err(CoreError::InvalidId.payload()),
-    }
+    };
     let stills = extractors::fetch_media_stills(&media_url)
         .await
         .map_err(|error| error.payload())?;
@@ -3223,7 +3274,7 @@ pub struct NodeReaderResult {
     pub cached: bool,
 }
 
-const READER_IMAGE_MAX_BYTES: usize = 5 * 1024 * 1024;
+const READER_IMAGE_MAX_BYTES: usize = 3_750_000;
 const READER_PDF_MAX_BYTES: usize = 12 * 1024 * 1024;
 
 fn reader_extraction_prompt(display_name: &str, is_pdf: bool) -> String {
@@ -3241,6 +3292,7 @@ pub(crate) async fn node_extract_with_reader(
     reader_mode: String,
     provider_id: Option<String>,
     model_id: Option<String>,
+    force: Option<bool>,
 ) -> Result<NodeReaderResult, CoreErrorPayload> {
     ok(extract_with_reader(
         &state,
@@ -3249,6 +3301,7 @@ pub(crate) async fn node_extract_with_reader(
         &reader_mode,
         provider_id.as_deref(),
         model_id.as_deref(),
+        force.unwrap_or(false),
     )
     .await)
 }
@@ -3260,9 +3313,20 @@ async fn extract_with_reader(
     reader_mode: &str,
     provider_id: Option<&str>,
     model_id: Option<&str>,
+    force: bool,
 ) -> Result<NodeReaderResult, CoreError> {
     validate_entity_id(board_id)?;
     validate_entity_id(node_id)?;
+    let reader_mode = match reader_mode {
+        "os-ocr" => "os-ocr",
+        "ai" => "ai",
+        _ => return Err(CoreError::InvalidId),
+    };
+    let requested_provider_id = (reader_mode == "ai").then_some(provider_id).flatten();
+    let requested_model_id = (reader_mode == "ai").then_some(model_id).flatten();
+    if reader_mode == "ai" && (requested_provider_id.is_none() || requested_model_id.is_none()) {
+        return Err(CoreError::ProviderError);
+    }
     let board = state.storage.load_board(board_id).await?;
     let node = board
         .nodes
@@ -3328,15 +3392,51 @@ async fn extract_with_reader(
         }
         _ => return Err(CoreError::InvalidId),
     };
-    if let Ok(cached) = state
-        .storage
-        .read_node_document_text(board_id, node_id)
-    {
-        if !cached.trim().is_empty() {
+    let metadata_matches = !force
+        && state
+            .storage
+            .read_processed_reader_metadata(board_id, node_id)
+            .ok()
+            .flatten()
+            .is_some_and(|metadata| {
+                reader_metadata_matches(
+                    &metadata,
+                    &storage_name,
+                    reader_mode,
+                    requested_provider_id,
+                    requested_model_id,
+                )
+            });
+    if metadata_matches {
+        if let Ok(cached) = state.storage.read_node_document_text(board_id, node_id) {
+            if !cached.trim().is_empty() {
+                return Ok(NodeReaderResult {
+                    byte_len: cached.len(),
+                    text: cached,
+                    reader_label: "cache".to_owned(),
+                    cached: true,
+                });
+            }
+        }
+    }
+    if reader_mode == "os-ocr" && !is_pdf {
+        if let NodeData::Document(document) = &node.data {
+            let native = state
+                .storage
+                .read_node_document_text(board_id, node_id)
+                .ok()
+                .filter(|text| !text.trim().is_empty())
+                .or_else(|| {
+                    document
+                        .text
+                        .clone()
+                        .filter(|text| !text.trim().is_empty())
+                })
+                .ok_or(CoreError::InvalidId)?;
             return Ok(NodeReaderResult {
-                byte_len: cached.len(),
-                text: cached,
-                reader_label: "cache".to_owned(),
+                byte_len: native.len(),
+                text: native,
+                reader_label: "native".to_owned(),
                 cached: true,
             });
         }
@@ -3350,8 +3450,8 @@ async fn extract_with_reader(
             crate::ocr::extract_with_os_ocr(&asset_path, is_pdf).await?,
         ),
         "ai" => {
-            let provider_id = provider_id.ok_or(CoreError::ProviderError)?;
-            let model_id = model_id.ok_or(CoreError::ProviderError)?;
+            let provider_id = requested_provider_id.ok_or(CoreError::ProviderError)?;
+            let model_id = requested_model_id.ok_or(CoreError::ProviderError)?;
             let prompt = reader_extraction_prompt(&display_name, is_pdf);
             let text = run_reader_ai(
                 state,
@@ -3375,15 +3475,74 @@ async fn extract_with_reader(
     if text.trim().is_empty() {
         return Err(CoreError::ProcessError);
     }
+    // The board may have changed while extraction was running. Never write
+    // stale markdown/metadata for a deleted node or a replaced asset.
+    let current = state.storage.load_board(board_id).await?;
+    let current_storage = current
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .and_then(|node| match &node.data {
+            NodeData::Document(document) => document.meta.storage_name.as_deref(),
+            NodeData::Image(image) => image.storage_name.as_deref(),
+            _ => None,
+        });
+    if current_storage != Some(storage_name.as_str()) {
+        return Err(CoreError::InvalidId);
+    }
+    if reader_mode == "os-ocr" && !force {
+        if let Ok(Some(metadata)) = state
+            .storage
+            .read_processed_reader_metadata(board_id, node_id)
+        {
+            if metadata.reader_mode == "ai" && metadata.storage_name == storage_name {
+                if let Ok(cached) = state.storage.read_node_document_text(board_id, node_id) {
+                    if !cached.trim().is_empty() {
+                        return Ok(NodeReaderResult {
+                            byte_len: cached.len(),
+                            text: cached,
+                            reader_label: "cache".to_owned(),
+                            cached: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
     state
         .storage
-        .write_node_document_text(board_id, node_id, &text)?;
+        .save_processed_markdown(board_id, node_id, &text)?;
+    state
+        .storage
+        .save_processed_reader_metadata(
+            board_id,
+            node_id,
+            &ProcessedReaderMetadata {
+                storage_name,
+                reader_mode: reader_mode.to_owned(),
+                provider_id: requested_provider_id.map(str::to_owned),
+                model_id: requested_model_id.map(str::to_owned),
+            },
+        )?;
     Ok(NodeReaderResult {
         byte_len: text.len(),
         text,
         reader_label,
         cached: false,
     })
+}
+
+fn reader_metadata_matches(
+    metadata: &ProcessedReaderMetadata,
+    storage_name: &str,
+    reader_mode: &str,
+    provider_id: Option<&str>,
+    model_id: Option<&str>,
+) -> bool {
+    metadata.storage_name == storage_name
+        && metadata.reader_mode == reader_mode
+        && metadata.provider_id.as_deref() == provider_id
+        && metadata.model_id.as_deref() == model_id
 }
 
 struct ReaderAiInput<'a> {
@@ -3434,7 +3593,7 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
             ));
         }
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         let notify = std::sync::Arc::new(tokio::sync::Notify::new());
         let kind = if provider_id == "claude-code" {
             branchspace_core::models::CliAgentKind::ClaudeCode
@@ -3442,19 +3601,38 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
             branchspace_core::models::CliAgentKind::Codex
         };
         let approvals = std::sync::Arc::clone(&state.approvals);
-        let workspace = state
-            .storage
-            .resolve_node_workspace(board_id, node_id, None)
-            .unwrap_or_else(|_| state.storage.config_root().to_path_buf());
+        let workspace = if matches!(
+            kind,
+            branchspace_core::models::CliAgentKind::Codex
+        ) && is_pdf
+        {
+            asset_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| state.storage.config_root().to_path_buf())
+        } else {
+            state
+                .storage
+                .resolve_node_workspace(board_id, node_id, None)
+                .unwrap_or_else(|_| state.storage.config_root().to_path_buf())
+        };
+        let cli_prompt = if is_pdf {
+            format!(
+                "{prompt}\n\nThe PDF file is available at this exact absolute path: \"{}\" (display name: \"{display_name}\"). The PDF bytes are not embedded in this prompt; open and inspect that exact file path instead of relying on the display name.",
+                asset_path.display()
+            )
+        } else {
+            prompt.to_owned()
+        };
         let run = cli_agents::CliRun {
-            prompt: prompt.to_owned(),
+            prompt: cli_prompt,
             model_id: Some(model_id.to_owned()),
             board_mcp_url: format!("http://{}/mcp/board", state.board_mcp.addr()),
             board_mcp_token: uuid::Uuid::new_v4().to_string(),
             turn_id: uuid::Uuid::new_v4().to_string(),
             events: tx,
             cancel: cancel_rx,
-            cancel_notify: notify,
+            cancel_notify: std::sync::Arc::clone(&notify),
             binary: None,
             approvals,
             mcp_config_dir: Some(state.storage.config_root().to_path_buf()),
@@ -3465,50 +3643,69 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
             extra_mcp: Vec::new(),
             attachments,
             extra_dirs,
+            reader_only: true,
         };
         let config = crate::state::load_public_config_for(state).ok();
-        let run_result = match kind {
-            branchspace_core::models::CliAgentKind::ClaudeCode => match config
-                .as_ref()
-                .and_then(|config| config.claude_code_options.clone())
-            {
-                Some(options) => {
-                    cli_agents::run_claude_code_with_options(run, options).await
+        // Reader extraction must be strictly read-only: Codex is sandboxed and
+        // never allowed to prompt for approval, and Claude runs in plan mode so
+        // it can inspect the asset without hanging on interactive approvals.
+        let mut claude_options = config
+            .as_ref()
+            .and_then(|config| config.claude_code_options.clone())
+            .unwrap_or_default();
+        claude_options.permission_mode = branchspace_core::models::ClaudePermissionMode::Plan;
+        let mut codex_options = config
+            .as_ref()
+            .and_then(|config| config.codex_options.clone())
+            .unwrap_or_default();
+        codex_options.sandbox_mode = branchspace_core::models::CodexSandboxMode::ReadOnly;
+        codex_options.approval_policy = branchspace_core::models::CodexApprovalPolicy::Never;
+        let runner = tokio::spawn(async move {
+            match kind {
+                branchspace_core::models::CliAgentKind::ClaudeCode => {
+                    cli_agents::run_claude_code_with_options(run, claude_options).await
                 }
-                None => cli_agents::run_claude_code(run).await,
-            },
-            branchspace_core::models::CliAgentKind::Codex => match config
-                .as_ref()
-                .and_then(|config| config.codex_options.clone())
-            {
-                Some(options) => {
-                    cli_agents::run_codex_app_server_with_options(run, options).await
+                branchspace_core::models::CliAgentKind::Codex => {
+                    cli_agents::run_codex_app_server_with_options(run, codex_options).await
                 }
-                None => cli_agents::run_codex_app_server(run).await,
-            },
-        };
-        drop(run_result);
-        let mut text = String::new();
-        while let Some(event) = rx.recv().await {
-            match event {
-                branchspace_core::models::StreamEvent::TextDelta { text: delta } => {
-                    text.push_str(&delta);
-                }
-                branchspace_core::models::StreamEvent::Done { .. } => break,
-                branchspace_core::models::StreamEvent::Error { message } => {
-                    if text.trim().is_empty() {
-                        return Err(CoreError::ProcessError);
-                    }
-                    let _ = message;
-                    break;
-                }
-                _ => {}
             }
-        }
-        if text.trim().is_empty() {
-            return Err(CoreError::ProcessError);
-        }
-        return Ok(text);
+        });
+        let abort = runner.abort_handle();
+        let drain_cancel = cancel_tx.clone();
+        let drain_notify = std::sync::Arc::clone(&notify);
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(180), async move {
+            let mut text = String::new();
+            let mut stream_error = false;
+            while let Some(event) = rx.recv().await {
+                match event {
+                    branchspace_core::models::StreamEvent::TextDelta { text: delta } => {
+                        text.push_str(&delta);
+                    }
+                    branchspace_core::models::StreamEvent::Error { .. } => {
+                        stream_error = true;
+                        let _ = drain_cancel.send(true);
+                        drain_notify.notify_waiters();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let runner_result = runner.await;
+            if stream_error || !matches!(runner_result, Ok(Ok(()))) || text.trim().is_empty() {
+                return Err(CoreError::ProcessError);
+            }
+            Ok(text)
+        })
+        .await;
+        return match drained {
+            Ok(result) => result,
+            Err(_) => {
+                let _ = cancel_tx.send(true);
+                notify.notify_waiters();
+                abort.abort();
+                Err(CoreError::ProcessError)
+            }
+        };
     }
     let config = crate::state::load_public_config_for(state)?;
     let provider = config
@@ -3517,6 +3714,13 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
         .find(|provider| provider.id == provider_id)
         .cloned()
         .ok_or(CoreError::ProviderError)?;
+    if is_pdf {
+        if !providers::provider_supports_pdf(provider.kind, model_id) {
+            return Err(CoreError::ProviderError);
+        }
+    } else if !providers::provider_supports_vision(provider.kind, model_id) {
+        return Err(CoreError::ProviderError);
+    }
     let secret = state
         .secrets
         .get(&provider_account(&provider.id))?
@@ -3540,10 +3744,11 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
         }],
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
-    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let notify = std::sync::Arc::new(tokio::sync::Notify::new());
     let control = branchspace_core::providers::StreamControl {
         cancel: cancel_rx,
-        notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+        notify: std::sync::Arc::clone(&notify),
         reasoning_effort: None,
     };
     let provider_clone = provider.clone();
@@ -3561,18 +3766,24 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
         .await
     });
     let mut text = String::new();
+    let mut stream_error = false;
     while let Some(event) = rx.recv().await {
         match event {
             branchspace_core::models::StreamEvent::TextDelta { text: delta } => {
                 text.push_str(&delta);
             }
             branchspace_core::models::StreamEvent::Done { .. } => break,
-            branchspace_core::models::StreamEvent::Error { .. } => break,
+            branchspace_core::models::StreamEvent::Error { .. } => {
+                stream_error = true;
+                let _ = cancel_tx.send(true);
+                notify.notify_waiters();
+                break;
+            }
             _ => {}
         }
     }
-    let _ = producer.await;
-    if text.trim().is_empty() {
+    let producer_result = producer.await;
+    if stream_error || !matches!(producer_result, Ok(Ok(()))) || text.trim().is_empty() {
         return Err(CoreError::ProcessError);
     }
     Ok(text)
@@ -3592,6 +3803,108 @@ mod tests {
         assert_eq!(startup_shortcut_target("   "), None);
         assert_eq!(startup_shortcut_target("Alt+/"), Some("Alt+/"));
         assert_eq!(startup_shortcut_target("not a shortcut"), Some("Alt+/"));
+    }
+
+    #[test]
+    fn reader_cache_metadata_requires_exact_source_and_reader() {
+        let metadata = ProcessedReaderMetadata {
+            storage_name: "guide.pdf".to_owned(),
+            reader_mode: "ai".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            model_id: Some("gpt-4o".to_owned()),
+        };
+        assert!(reader_metadata_matches(
+            &metadata,
+            "guide.pdf",
+            "ai",
+            Some("openai"),
+            Some("gpt-4o")
+        ));
+        assert!(!reader_metadata_matches(
+            &metadata,
+            "replacement.pdf",
+            "ai",
+            Some("openai"),
+            Some("gpt-4o")
+        ));
+        assert!(!reader_metadata_matches(
+            &metadata,
+            "guide.pdf",
+            "os-ocr",
+            None,
+            None
+        ));
+        assert!(!reader_metadata_matches(
+            &metadata,
+            "guide.pdf",
+            "ai",
+            Some("openai"),
+            Some("gpt-4.1")
+        ));
+    }
+
+    #[test]
+    fn codex_live_cache_handles_empty_stale_and_fresh_entries() {
+        let now = std::time::Instant::now();
+        assert!(fresh_codex_live_entry(None, now).is_none());
+        let entry = CodexLiveEntry {
+            models: vec![("gpt-6.2-sol".to_owned(), "GPT-6.2 Sol".to_owned())],
+            stored_at: now,
+        };
+        assert_eq!(
+            fresh_codex_live_entry(Some(&entry), now + std::time::Duration::from_secs(1)),
+            Some(vec![("gpt-6.2-sol".to_owned(), "GPT-6.2 Sol".to_owned())])
+        );
+        assert!(fresh_codex_live_entry(
+            Some(&entry),
+            now + CODEX_LIVE_TTL + std::time::Duration::from_secs(1)
+        )
+        .is_none());
+        let future = CodexLiveEntry {
+            models: entry.models.clone(),
+            stored_at: now + std::time::Duration::from_secs(1),
+        };
+        assert_eq!(
+            fresh_codex_live_entry(Some(&future), now),
+            Some(entry.models)
+        );
+    }
+
+    #[test]
+    fn remove_processed_markdown_drops_reader_sidecar_for_replaced_images() {
+        let (root, storage, _secrets) = temp_parts();
+        storage
+            .save_processed_markdown("board-image", "node-image", "old ocr")
+            .expect("markdown");
+        storage
+            .save_processed_reader_metadata(
+                "board-image",
+                "node-image",
+                &ProcessedReaderMetadata {
+                    storage_name: "old.png".to_owned(),
+                    reader_mode: "os-ocr".to_owned(),
+                    provider_id: None,
+                    model_id: None,
+                },
+            )
+            .expect("reader metadata");
+        apply_processed_markdown(
+            &storage,
+            "board-image",
+            "node-image",
+            ProcessedMarkdown::Remove,
+        )
+        .expect("clear");
+        assert!(storage
+            .read_node_document_text("board-image", "node-image")
+            .is_err());
+        assert_eq!(
+            storage
+                .read_processed_reader_metadata("board-image", "node-image")
+                .expect("metadata"),
+            None
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

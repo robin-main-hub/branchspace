@@ -78,6 +78,7 @@ pub struct CliRun {
     pub extra_mcp: Vec<PreparedMcpServer>,
     pub attachments: Vec<CliAttachment>,
     pub extra_dirs: Vec<PathBuf>,
+    pub reader_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -932,6 +933,7 @@ pub fn claude_command_args_with_options(
         "stream-json".to_owned(),
         "--output-format".to_owned(),
         "stream-json".to_owned(),
+        "--include-partial-messages".to_owned(),
         "--verbose".to_owned(),
         "--mcp-config".to_owned(),
         mcp_config.display().to_string(),
@@ -956,6 +958,44 @@ pub fn claude_command_args_with_options(
         .any(|arg| arg.contains("dangerously-skip-permissions"))
     {
         return Err(CoreError::ProcessError);
+    }
+    Ok(args)
+}
+
+/// Reader runs are strictly read-only extraction. They must not load the board
+/// MCP config or ask for approvals (which requires a registered board token and
+/// crashes Claude when the random reader token is rejected with HTTP 401).
+pub fn claude_reader_command_args_with_options(
+    model_id: Option<&str>,
+    options: &ClaudeCodeOptions,
+) -> Result<Vec<String>, CoreError> {
+    if let Some(model_id) = model_id {
+        validate_model_id(model_id)?;
+    }
+    validate_claude_max_turns(options.max_turns)?;
+    let mut args = vec![
+        "-p".to_owned(),
+        "--input-format".to_owned(),
+        "stream-json".to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "--include-partial-messages".to_owned(),
+        "--verbose".to_owned(),
+        "--tools".to_owned(),
+        "Read".to_owned(),
+        "--permission-mode".to_owned(),
+        "plan".to_owned(),
+        "--strict-mcp-config".to_owned(),
+    ];
+    if options.max_turns > 0 {
+        args.push("--max-turns".to_owned());
+        args.push(options.max_turns.to_string());
+    }
+    args.push("--setting-sources".to_owned());
+    args.push(String::new());
+    if let Some(model_id) = model_id {
+        args.push("--model".to_owned());
+        args.push(model_id.to_owned());
     }
     Ok(args)
 }
@@ -1216,18 +1256,28 @@ pub async fn run_claude_code_with_options(
     }
     let binary =
         resolve_agent_binary(run.binary.as_deref(), options.cli_path.as_deref(), "claude")?;
-    let config_dir = run
-        .mcp_config_dir
-        .clone()
-        .unwrap_or_else(std::env::temp_dir);
-    let config_path = write_mcp_config(
-        &config_dir,
-        &run.board_mcp_url,
-        &run.board_mcp_token,
-        &run.extra_mcp,
-    )?;
-    let _cleanup = RemoveFile(config_path.clone());
-    let mut args = claude_command_args_with_options(&config_path, run.model_id.as_deref(), &options)?;
+    let reader_only = run.reader_only;
+    let config_path = if reader_only {
+        None
+    } else {
+        let config_dir = run
+            .mcp_config_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir);
+        Some(write_mcp_config(
+            &config_dir,
+            &run.board_mcp_url,
+            &run.board_mcp_token,
+            &run.extra_mcp,
+        )?)
+    };
+    let _cleanup = config_path.clone().map(RemoveFile);
+    let mut args = if reader_only {
+        claude_reader_command_args_with_options(run.model_id.as_deref(), &options)?
+    } else {
+        let path = config_path.as_deref().ok_or(CoreError::ProcessError)?;
+        claude_command_args_with_options(path, run.model_id.as_deref(), &options)?
+    };
     args.extend(claude_extra_dir_args(&run.extra_dirs));
     let mut env = build_sanitized_env(&[("MCP_TOOL_TIMEOUT", "900000")]);
     env.retain(|(key, _)| key != "MCP_TOOL_TIMEOUT");
@@ -1249,21 +1299,39 @@ pub async fn run_claude_code_with_options(
         .map(|_| ())
         .map_err(|_| CoreError::ProcessError);
     drop(stdin);
+    let events_for_error = run.events.clone();
     let read_result = if let Err(error) = write_result {
         Err(error)
     } else {
         let stdout = child.stdout.take().ok_or(CoreError::ProcessError)?;
         read_claude_stdout(stdout, run.events, run.cancel.clone(), &run.cancel_notify).await
     };
-    finish_child(
+    let cancelled = *run.cancel.borrow();
+    let exit_status = finish_child(
         &mut child,
         &mut kill,
         pgid,
-        *run.cancel.borrow() || read_result.is_err(),
+        cancelled || read_result.is_err(),
     )
     .await;
     disarm_and_untrack(kill, run.reaper.as_ref(), pgid)?;
-    read_result
+    if !cancelled {
+        if let Ok(outcome) = &read_result {
+            let exit_success = exit_status.is_some_and(|status| status.success());
+            if !outcome.saw_result || !exit_success || outcome.saw_error {
+                if !outcome.saw_error {
+                    let _ = events_for_error
+                        .send(StreamEvent::Error {
+                            message: "Claude Code did not return a successful result."
+                                .to_owned(),
+                        })
+                        .await;
+                }
+                return Err(CoreError::ProcessError);
+            }
+        }
+    }
+    read_result.map(|_| ())
 }
 
 pub async fn run_codex_app_server(run: CliRun) -> Result<(), CoreError> {
@@ -1308,23 +1376,29 @@ pub async fn run_codex_app_server_with_options(
     let reaper = run.reaper.clone();
     let drive_result = drive_codex(stdin, stdout, &mut run, &options).await;
     let failed = *run.cancel.borrow() || drive_result.is_err();
-    finish_child(&mut child, &mut kill, pgid, failed).await;
+    let _ = finish_child(&mut child, &mut kill, pgid, failed).await;
     disarm_and_untrack(kill, reaper.as_ref(), pgid)?;
     drive_result
 }
 
-async fn finish_child(child: &mut Child, kill: &mut KillGuard, pgid: u32, terminate: bool) {
+async fn finish_child(
+    child: &mut Child,
+    kill: &mut KillGuard,
+    pgid: u32,
+    terminate: bool,
+) -> Option<std::process::ExitStatus> {
     if terminate {
         kill.armed = false;
         let group = pgid;
         let _ = tokio::task::spawn_blocking(move || kill_process_group(group)).await;
     }
-    let _ = child.wait().await;
+    let status = child.wait().await.ok();
     if process_group_alive(pgid) {
         kill.armed = false;
         let group = pgid;
         let _ = tokio::task::spawn_blocking(move || kill_process_group(group)).await;
     }
+    status
 }
 
 fn disarm_and_untrack(
@@ -1398,7 +1472,7 @@ fn resolve_binary(explicit: Option<&Path>, name: &str) -> Result<PathBuf, CoreEr
     resolve_cli_binary(name).ok_or(CoreError::ProcessError)
 }
 
-fn resolve_agent_binary(
+pub fn resolve_agent_binary(
     run_binary: Option<&Path>,
     option_cli_path: Option<&str>,
     name: &str,
@@ -1550,44 +1624,68 @@ pub fn codex_turn_input(prompt: &str, attachments: &[CliAttachment]) -> Value {
     Value::Array(input)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaudeReadOutcome {
+    pub saw_result: bool,
+    pub saw_error: bool,
+}
+
 async fn read_claude_stdout(
     stdout: ChildStdout,
     events: mpsc::Sender<StreamEvent>,
     mut cancel: watch::Receiver<bool>,
     notify: &Notify,
-) -> Result<(), CoreError> {
+) -> Result<ClaudeReadOutcome, CoreError> {
     let mut reader = BufReader::new(stdout);
     let notified = notify.notified();
     tokio::pin!(notified);
     let mut watch_open = true;
     let mut line = String::new();
+    let mut saw_stream_text = false;
+    let mut outcome = ClaudeReadOutcome::default();
     loop {
         if *cancel.borrow() {
-            return Ok(());
+            return Ok(outcome);
         }
         line.clear();
         tokio::select! {
             biased;
-            _ = &mut notified => return Ok(()),
+            _ = &mut notified => return Ok(outcome),
             changed = cancel.changed(), if watch_open => {
                 match changed {
-                    Ok(()) if *cancel.borrow() => return Ok(()),
+                    Ok(()) if *cancel.borrow() => return Ok(outcome),
                     Ok(()) => {}
                     Err(_) => {
                         watch_open = false;
                         if *cancel.borrow() {
-                            return Ok(());
+                            return Ok(outcome);
                         }
                     }
                 }
             }
             read = reader.read_line(&mut line) => {
                 match read {
-                    Ok(0) => return Ok(()),
+                    Ok(0) => return Ok(outcome),
                     Ok(_) => {
-                        for event in parse_claude_stream_line(line.trim_end()) {
+                        let line = line.trim_end();
+                        let is_result = serde_json::from_str::<Value>(line)
+                            .ok()
+                            .and_then(|value| {
+                                value
+                                    .get("type")
+                                    .and_then(|item| item.as_str())
+                                    .map(|kind| kind == "result")
+                            })
+                            .unwrap_or(false);
+                        if is_result {
+                            outcome.saw_result = true;
+                        }
+                        for event in parse_claude_stream_line(line, &mut saw_stream_text) {
+                            if let StreamEvent::Error { .. } = &event {
+                                outcome.saw_error = true;
+                            }
                             if events.send(event).await.is_err() {
-                                return Ok(());
+                                return Ok(outcome);
                             }
                         }
                     }
@@ -1598,14 +1696,30 @@ async fn read_claude_stdout(
     }
 }
 
-pub fn parse_claude_stream_line(line: &str) -> Vec<StreamEvent> {
+pub fn parse_claude_stream_line(line: &str, saw_stream_text: &mut bool) -> Vec<StreamEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
     let mut events = Vec::new();
-    match value.get("type").and_then(|item| item.as_str()) {
+    let top_type = value.get("type").and_then(|item| item.as_str());
+    if top_type == Some("result") {
+        *saw_stream_text = false;
+    }
+    match top_type {
         Some("stream_event") => {
             if let Some(event) = value.get("event") {
+                match event.get("type").and_then(|item| item.as_str()) {
+                    Some("message_start") => *saw_stream_text = false,
+                    Some("content_block_delta")
+                        if event
+                            .pointer("/delta/type")
+                            .and_then(|item| item.as_str())
+                            == Some("text_delta") =>
+                    {
+                        *saw_stream_text = true;
+                    }
+                    _ => {}
+                }
                 push_anthropic_like(event, &mut events);
             }
         }
@@ -1615,20 +1729,34 @@ pub fn parse_claude_stream_line(line: &str) -> Vec<StreamEvent> {
                 .and_then(|item| item.as_array())
             {
                 for block in blocks {
-                    if block.get("type").and_then(|item| item.as_str()) == Some("tool_use") {
-                        events.push(StreamEvent::ToolCallStart {
-                            tool_call_id: block
-                                .get("id")
+                    match block.get("type").and_then(|item| item.as_str()) {
+                        Some("text") if !*saw_stream_text => {
+                            if let Some(text) = block
+                                .get("text")
                                 .and_then(|item| item.as_str())
-                                .unwrap_or("")
-                                .to_owned(),
-                            tool_name: block
-                                .get("name")
-                                .and_then(|item| item.as_str())
-                                .unwrap_or("")
-                                .to_owned(),
-                            input: block.get("input").cloned().unwrap_or(Value::Null),
-                        });
+                                .filter(|text| !text.is_empty())
+                            {
+                                events.push(StreamEvent::TextDelta {
+                                    text: text.to_owned(),
+                                });
+                            }
+                        }
+                        Some("tool_use") => {
+                            events.push(StreamEvent::ToolCallStart {
+                                tool_call_id: block
+                                    .get("id")
+                                    .and_then(|item| item.as_str())
+                                    .unwrap_or("")
+                                    .to_owned(),
+                                tool_name: block
+                                    .get("name")
+                                    .and_then(|item| item.as_str())
+                                    .unwrap_or("")
+                                    .to_owned(),
+                                input: block.get("input").cloned().unwrap_or(Value::Null),
+                            });
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1713,6 +1841,21 @@ fn push_anthropic_like(event: &Value, events: &mut Vec<StreamEvent>) {
     }
 }
 
+#[derive(Default)]
+struct CodexStreamState {
+    emitted_item_ids: HashSet<String>,
+    emitted_anonymous_delta: bool,
+    saw_error: bool,
+    saw_turn_completed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexStreamOutcome {
+    Continue,
+    Finished,
+    Failed,
+}
+
 async fn drive_codex(
     mut stdin: ChildStdin,
     stdout: ChildStdout,
@@ -1752,6 +1895,7 @@ async fn drive_codex(
     write_rpc(&mut stdin, 3, "turn/start", turn).await?;
     let _ = read_until_response(&mut reader, &mut stdin, 3, run).await?;
     let mut line = String::new();
+    let mut state = CodexStreamState::default();
     let notified = run.cancel_notify.notified();
     tokio::pin!(notified);
     let mut watch_open = true;
@@ -1777,9 +1921,27 @@ async fn drive_codex(
             }
             read = reader.read_line(&mut line) => {
                 match read {
-                    Ok(0) => return Ok(()),
+                    Ok(0) => {
+                        if !state.saw_turn_completed && !*run.cancel.borrow() {
+                            let _ = run
+                                .events
+                                .send(StreamEvent::Error {
+                                    message: "Codex exited before completing the turn".to_owned(),
+                                })
+                                .await;
+                            return Err(CoreError::ProcessError);
+                        }
+                        return Ok(());
+                    }
                     Ok(_) => {
-                        if handle_codex_line(line.trim_end(), &mut stdin, run).await? {
+                        if handle_codex_line(
+                            line.trim_end(),
+                            &mut stdin,
+                            run,
+                            &mut state,
+                        )
+                        .await?
+                        {
                             return Ok(());
                         }
                     }
@@ -1835,6 +1997,7 @@ async fn handle_codex_line(
     line: &str,
     stdin: &mut ChildStdin,
     run: &CliRun,
+    state: &mut CodexStreamState,
 ) -> Result<bool, CoreError> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Ok(false);
@@ -1848,30 +2011,159 @@ async fn handle_codex_line(
         .and_then(|item| item.as_str())
         .unwrap_or("");
     let params = value.get("params").cloned().unwrap_or(Value::Null);
-    if method.to_ascii_lowercase().contains("reasoning") {
-        if let Some(text) = text_field(&params) {
-            let _ = run.events.send(StreamEvent::ReasoningDelta { text }).await;
+    let (events, outcome) = codex_stream_events(method, &params, state);
+    for event in events {
+        let _ = run.events.send(event).await;
+    }
+    match outcome {
+        CodexStreamOutcome::Continue => Ok(false),
+        CodexStreamOutcome::Finished => Ok(true),
+        CodexStreamOutcome::Failed => Err(CoreError::ProcessError),
+    }
+}
+
+fn codex_stream_events(
+    method: &str,
+    params: &Value,
+    state: &mut CodexStreamState,
+) -> (Vec<StreamEvent>, CodexStreamOutcome) {
+    let method_lower = method.to_ascii_lowercase();
+    let mut events = Vec::new();
+
+    if (method_lower.contains("reasoning") && method_lower.contains("delta"))
+        || matches!(
+            method_lower.as_str(),
+            "item/reasoning/textdelta" | "item/reasoning/summarytextdelta"
+        )
+    {
+        if let Some(text) = text_field(params) {
+            events.push(StreamEvent::ReasoningDelta { text });
         }
-    } else if method.to_ascii_lowercase().contains("delta") {
-        if let Some(text) = text_field(&params) {
-            let _ = run.events.send(StreamEvent::TextDelta { text }).await;
+    } else if is_codex_agent_text_delta(&method_lower) {
+        if let Some(text) = text_field(params) {
+            record_codex_emitted_item(params, state);
+            events.push(StreamEvent::TextDelta { text });
         }
     }
-    if method.to_ascii_lowercase().contains("completed") || method == "turn/complete" {
-        let finish = params
-            .get("finishReason")
-            .or_else(|| params.get("finish_reason"))
-            .and_then(|item| item.as_str())
-            .map(str::to_owned);
-        let _ = run
-            .events
-            .send(StreamEvent::Done {
+
+    if method_lower == "error" {
+        let retry = params.get("willRetry").and_then(Value::as_bool) == Some(true);
+        if !retry {
+            let message = params
+                .pointer("/error/message")
+                .or_else(|| params.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Codex reported an error")
+                .to_owned();
+            events.push(StreamEvent::Error { message });
+            state.saw_error = true;
+        }
+    }
+
+    if method_lower == "item/completed"
+        && codex_item_type(params).is_some_and(|item_type| {
+            item_type.eq_ignore_ascii_case("agentMessage")
+                || item_type.eq_ignore_ascii_case("agent_message")
+        })
+    {
+        let item_id = params
+            .pointer("/item/id")
+            .or_else(|| params.get("itemId"))
+            .or_else(|| params.get("item_id"))
+            .and_then(Value::as_str);
+        let already_emitted = match item_id {
+            Some(id) => state.emitted_item_ids.contains(id),
+            None => state.emitted_anonymous_delta,
+        };
+        if !already_emitted {
+            if let Some(text) = params
+                .pointer("/item/text")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .or_else(|| text_field(params))
+            {
+                record_codex_emitted_item(params, state);
+                events.push(StreamEvent::TextDelta { text });
+            }
+        }
+    }
+
+    if matches!(
+        method_lower.as_str(),
+        "turn/completed" | "turn/complete" | "response.completed"
+    ) {
+        state.saw_turn_completed = true;
+        let status = params.pointer("/turn/status").and_then(Value::as_str);
+        let turn_error = params
+            .pointer("/turn/error/message")
+            .and_then(Value::as_str);
+        let finish = status
+            .map(str::to_owned)
+            .or_else(|| {
+                params
+                    .get("finishReason")
+                    .or_else(|| params.get("finish_reason"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        let failed = status.is_some_and(|status| {
+            status.eq_ignore_ascii_case("failed") || status.eq_ignore_ascii_case("interrupted")
+        }) || params
+            .pointer("/turn/error")
+            .is_some_and(|error| !error.is_null());
+        if failed {
+            if !state.saw_error {
+                events.push(StreamEvent::Error {
+                    message: turn_error.unwrap_or("Codex turn failed").to_owned(),
+                });
+                state.saw_error = true;
+            }
+            events.push(StreamEvent::Done {
                 finish_reason: finish,
-            })
-            .await;
-        return Ok(true);
+            });
+            return (events, CodexStreamOutcome::Failed);
+        }
+        events.push(StreamEvent::Done {
+            finish_reason: finish,
+        });
+        return (events, CodexStreamOutcome::Finished);
     }
-    Ok(false)
+    (events, CodexStreamOutcome::Continue)
+}
+
+fn is_codex_agent_text_delta(method_lower: &str) -> bool {
+    matches!(
+        method_lower,
+        "item/agentmessage/delta"
+            | "codex/event/agent_message_delta"
+            | "response.output_text.delta"
+            | "agent/delta"
+            | "message/delta"
+            | "turn/delta"
+    )
+}
+
+fn record_codex_emitted_item(params: &Value, state: &mut CodexStreamState) {
+    if let Some(id) = params
+        .get("itemId")
+        .or_else(|| params.get("item_id"))
+        .or_else(|| params.pointer("/item/id"))
+        .and_then(Value::as_str)
+    {
+        state.emitted_item_ids.insert(id.to_owned());
+    } else {
+        state.emitted_anonymous_delta = true;
+    }
+}
+
+fn codex_item_type(params: &Value) -> Option<&str> {
+    params
+        .get("item")
+        .and_then(|item| item.get("type"))
+        .or_else(|| params.get("itemType"))
+        .or_else(|| params.get("type"))
+        .and_then(|item| item.as_str())
 }
 
 async fn handle_codex_request(
@@ -2371,9 +2663,7 @@ fn tasklist_image(pid: u32) -> Option<String> {
 
 #[cfg(windows)]
 fn windows_process_start_time(pid: u32) -> Option<String> {
-    if tasklist_image(pid).is_none() {
-        return None;
-    }
+    tasklist_image(pid)?;
     let script = format!(
         "(Get-CimInstance Win32_Process -Filter \"ProcessId={pid}\").CreationDate.ToFileTime()"
     );
@@ -2609,6 +2899,7 @@ mod tests {
         let path = Path::new("/tmp/mcp.json");
         let args = claude_command_args(path, Some("gpt-4o")).expect("args");
         let joined = args.join(" ");
+        assert!(args.iter().any(|arg| arg == "--include-partial-messages"));
         assert!(joined.contains("--permission-prompt-tool mcp__branchspace_board__approval_prompt"));
         assert!(joined.contains("--permission-mode default"));
         assert!(joined.contains("--strict-mcp-config"));
@@ -2634,6 +2925,207 @@ mod tests {
         assert_eq!(params["sandbox"], json!("workspace-write"));
         assert_eq!(params["approvalsReviewer"], json!("user"));
         assert_eq!(params["cwd"], json!("/tmp/branchspace-work"));
+    }
+
+    #[test]
+    fn codex_item_completed_user_message_does_not_finish_turn() {
+        let mut state = CodexStreamState::default();
+        let (events, outcome) = codex_stream_events(
+            "item/completed",
+            &json!({"item": {"type": "userMessage", "text": "hello"}}),
+            &mut state,
+        );
+        assert!(events.is_empty());
+        assert_eq!(outcome, CodexStreamOutcome::Continue);
+
+        let (events, outcome) = codex_stream_events(
+            "item/agentMessage/delta",
+            &json!({"itemId": "msg_1", "delta": "Hi"}),
+            &mut state,
+        );
+        assert!(state.emitted_item_ids.contains("msg_1"));
+        assert_eq!(
+            events,
+            vec![StreamEvent::TextDelta {
+                text: "Hi".to_owned()
+            }]
+        );
+        assert_eq!(outcome, CodexStreamOutcome::Continue);
+
+        let (events, outcome) = codex_stream_events(
+            "turn/completed",
+            &json!({"threadId": "thread", "turn": {"id": "turn_1", "status": "completed", "error": null}}),
+            &mut state,
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [StreamEvent::Done { finish_reason: Some(reason) }] if reason == "completed"
+        ));
+        assert_eq!(outcome, CodexStreamOutcome::Finished);
+        assert!(state.saw_turn_completed);
+    }
+
+    #[test]
+    fn codex_completed_agent_message_is_a_text_fallback() {
+        let mut state = CodexStreamState::default();
+        let (events, outcome) = codex_stream_events(
+            "item/completed",
+            &json!({"item": {"id": "msg_9", "type": "agentMessage", "text": "final answer"}}),
+            &mut state,
+        );
+        assert!(state.emitted_item_ids.contains("msg_9"));
+        assert_eq!(
+            events,
+            vec![StreamEvent::TextDelta {
+                text: "final answer".to_owned()
+            }]
+        );
+        assert_eq!(outcome, CodexStreamOutcome::Continue);
+    }
+
+    #[test]
+    fn codex_ignores_command_and_file_output_deltas_and_preserves_agent_text() {
+        let mut state = CodexStreamState::default();
+        let mut text = Vec::new();
+        let fixtures = [
+            (
+                "item/completed",
+                json!({"item": {"type": "userMessage", "text": "run the command"}}),
+            ),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId": "msg_1", "delta": "Hello"}),
+            ),
+            (
+                "item/commandExecution/outputDelta",
+                json!({"itemId": "cmd_1", "delta": "MUST NOT BE TEXT"}),
+            ),
+            (
+                "item/fileChange/outputDelta",
+                json!({"itemId": "file_1", "delta": "MUST NOT BE TEXT"}),
+            ),
+            ("item/plan/delta", json!({"delta": "MUST NOT BE TEXT"})),
+            (
+                "item/completed",
+                json!({"item": {"id": "msg_1", "type": "agentMessage", "text": "Hello"}}),
+            ),
+            (
+                "item/agentMessage/delta",
+                json!({"itemId": "msg_2", "delta": " World"}),
+            ),
+            (
+                "item/completed",
+                json!({"item": {"id": "msg_2", "type": "agentMessage", "text": " World"}}),
+            ),
+            (
+                "item/completed",
+                json!({"item": {"id": "msg_3", "type": "agentMessage", "text": "fallback"}}),
+            ),
+        ];
+        for (method, params) in fixtures {
+            let (events, outcome) = codex_stream_events(method, &params, &mut state);
+            assert_eq!(outcome, CodexStreamOutcome::Continue);
+            for event in events {
+                if let StreamEvent::TextDelta { text: delta } = event {
+                    text.push(delta);
+                }
+            }
+        }
+        assert_eq!(text, vec!["Hello".to_owned(), " World".to_owned(), "fallback".to_owned()]);
+        let (events, outcome) = codex_stream_events(
+            "turn/completed",
+            &json!({"threadId": "thread", "turn": {"id": "turn_1", "status": "completed", "error": null}}),
+            &mut state,
+        );
+        assert_eq!(outcome, CodexStreamOutcome::Finished);
+        assert!(matches!(events.as_slice(), [StreamEvent::Done { .. }]));
+    }
+
+    #[test]
+    fn codex_failed_turn_and_error_emit_error_and_fail() {
+        let mut state = CodexStreamState::default();
+        let (events, outcome) = codex_stream_events(
+            "error",
+            &json!({
+                "error": {"message": "model not found", "codexErrorInfo": "modelNotFound"},
+                "willRetry": false,
+                "threadId": "thread",
+                "turnId": "turn_1"
+            }),
+            &mut state,
+        );
+        assert_eq!(outcome, CodexStreamOutcome::Continue);
+        assert!(state.saw_error);
+        assert!(matches!(
+            events.as_slice(),
+            [StreamEvent::Error { message }] if message == "model not found"
+        ));
+
+        let (events, outcome) = codex_stream_events(
+            "turn/completed",
+            &json!({
+                "threadId": "thread",
+                "turn": {"id": "turn_1", "status": "failed", "error": {"message": "model not found"}}
+            }),
+            &mut state,
+        );
+        assert_eq!(outcome, CodexStreamOutcome::Failed);
+        assert!(state.saw_turn_completed);
+        assert!(matches!(
+            events.as_slice(),
+            [StreamEvent::Done { finish_reason: Some(reason) }] if reason == "failed"
+        ));
+    }
+
+    #[test]
+    fn claude_partial_stream_emits_text_without_duplication() {
+        let mut saw_stream_text = false;
+        let lines = [
+            json!({"type":"stream_event","event":{"type":"message_start"}}).to_string(),
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}}).to_string(),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}).to_string(),
+            json!({"type":"result","subtype":"success","result":"Hello"}).to_string(),
+        ];
+        let text: Vec<String> = lines
+            .iter()
+            .flat_map(|line| parse_claude_stream_line(line, &mut saw_stream_text))
+            .filter_map(|event| match event {
+                StreamEvent::TextDelta { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec!["Hel".to_owned()]);
+        assert!(!saw_stream_text);
+    }
+
+    #[test]
+    fn claude_assistant_only_stream_emits_text_blocks() {
+        let mut saw_stream_text = false;
+        let events = parse_claude_stream_line(
+            &json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}).to_string(),
+            &mut saw_stream_text,
+        );
+        assert_eq!(
+            events,
+            vec![StreamEvent::TextDelta {
+                text: "Hello".to_owned()
+            }]
+        );
+        assert!(!saw_stream_text);
+    }
+
+    #[test]
+    fn claude_reader_args_are_strict_and_read_only() {
+        let options = ClaudeCodeOptions::default();
+        let args = claude_reader_command_args_with_options(None, &options).expect("reader args");
+        let joined = args.join(" ");
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--tools" && pair[1] == "Read"));
+        assert!(joined.contains("--permission-mode plan"));
+        assert!(joined.contains("--strict-mcp-config"));
+        assert!(!joined.contains("--permission-prompt-tool"));
+        assert!(!joined.contains("--mcp-config"));
     }
 
     #[test]
@@ -2735,7 +3227,7 @@ mod tests {
         let captured =
             std::env::temp_dir().join(format!("branchspace-claude-args-{}", uuid::Uuid::new_v4()));
         let binary = script(&format!(
-            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" > '{}'\n",
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$*\" > '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\n",
             captured.display()
         ));
         let dir =
@@ -2762,6 +3254,7 @@ mod tests {
                 extra_mcp: Vec::new(),
                 attachments: Vec::new(),
                 extra_dirs: Vec::new(),
+            reader_only: false,
             },
             ClaudeCodeOptions {
                 permission_mode: ClaudePermissionMode::Plan,
@@ -2829,6 +3322,7 @@ done
                 extra_mcp: Vec::new(),
                 attachments: Vec::new(),
                 extra_dirs: Vec::new(),
+            reader_only: false,
             },
             CodexOptions {
                 approval_policy: CodexApprovalPolicy::Never,
@@ -3132,6 +3626,7 @@ done
             extra_mcp: Vec::new(),
             attachments: Vec::new(),
             extra_dirs: Vec::new(),
+            reader_only: false,
         })
         .await
         .expect("claude");
@@ -3151,6 +3646,87 @@ done
             .any(|event| matches!(event, StreamEvent::Done { .. })));
         let leftover = std::fs::read_dir(&dir).expect("dir").count();
         assert_eq!(leftover, 0);
+        let _ = std::fs::remove_file(binary);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_nonzero_exit_without_result_returns_error() {
+        let binary = script(
+            "#!/bin/bash\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Intro only\"}]}}'\nexit 1\n",
+        );
+        let dir = std::env::temp_dir().join(format!("branchspace-claude-{}", uuid::Uuid::new_v4()));
+        let (keep, cancel, notify) = control();
+        let (tx, mut rx) = mpsc::channel(8);
+        let result = run_claude_code(CliRun {
+            prompt: "Hi".into(),
+            model_id: None,
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn-nonzero".into(),
+            events: tx,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary.clone()),
+            approvals: Arc::new(ApprovalRegistry::new()),
+            mcp_config_dir: Some(dir.clone()),
+            workspace_dir: None,
+            reaper: None,
+            board_id: None,
+            node_id: None,
+            extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
+            reader_only: false,
+        })
+        .await;
+        drop(keep);
+        assert!(matches!(result, Err(CoreError::ProcessError)));
+        let mut saw_error = false;
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, StreamEvent::Error { .. }) {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error, "expected StreamEvent::Error for failed run");
+        let _ = std::fs::remove_file(binary);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_message_stop_without_result_returns_error() {
+        let binary = script(
+            "#!/bin/bash\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"stream_event\",\"event\":{\"type\":\"message_stop\"}}'\nexit 0\n",
+        );
+        let dir = std::env::temp_dir().join(format!("branchspace-claude-{}", uuid::Uuid::new_v4()));
+        let (keep, cancel, notify) = control();
+        let (tx, _rx) = mpsc::channel(8);
+        let result = run_claude_code(CliRun {
+            prompt: "Hi".into(),
+            model_id: None,
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn-message-stop".into(),
+            events: tx,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary.clone()),
+            approvals: Arc::new(ApprovalRegistry::new()),
+            mcp_config_dir: Some(dir.clone()),
+            workspace_dir: None,
+            reaper: None,
+            board_id: None,
+            node_id: None,
+            extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
+            reader_only: false,
+        })
+        .await;
+        drop(keep);
+        assert!(matches!(result, Err(CoreError::ProcessError)));
         let _ = std::fs::remove_file(binary);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3229,6 +3805,7 @@ done
             extra_mcp: Vec::new(),
             attachments: Vec::new(),
             extra_dirs: Vec::new(),
+            reader_only: false,
         })
         .await
         .expect("codex");
@@ -3249,6 +3826,67 @@ done
         assert!(saw_text);
         assert!(saw_done);
         assert!(saw_approval);
+        let _ = std::fs::remove_file(binary);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_premature_eof_without_turn_completed_fails() {
+        let binary = script(
+            r#"#!/bin/bash
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  case "$method" in
+    initialize)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}"
+      ;;
+    thread/start)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"threadId\":\"thr_eof\"}}"
+      ;;
+    turn/start)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"status\":\"started\"}}"
+      exit 0
+      ;;
+  esac
+done
+"#,
+        );
+        let (keep, cancel, notify) = control();
+        let (tx, mut rx) = mpsc::channel(8);
+        let result = run_codex_app_server(CliRun {
+            prompt: "Hi".into(),
+            model_id: None,
+            board_mcp_url: "http://127.0.0.1:9/mcp/board".into(),
+            board_mcp_token: "token".into(),
+            turn_id: "turn-codex-eof".into(),
+            events: tx,
+            cancel,
+            cancel_notify: notify,
+            binary: Some(binary.clone()),
+            approvals: Arc::new(ApprovalRegistry::new()),
+            mcp_config_dir: None,
+            workspace_dir: None,
+            reaper: None,
+            board_id: Some("board-1".into()),
+            node_id: Some("node-1".into()),
+            extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
+            reader_only: false,
+        })
+        .await;
+        drop(keep);
+        assert!(result.is_err());
+        let mut saw_error = false;
+        while let Ok(event) = rx.try_recv() {
+            if let StreamEvent::Error { message } = event {
+                if message.contains("exited before completing") {
+                    saw_error = true;
+                }
+            }
+        }
+        assert!(saw_error);
         let _ = std::fs::remove_file(binary);
     }
 
@@ -3279,6 +3917,7 @@ done
             extra_mcp: Vec::new(),
             attachments: Vec::new(),
             extra_dirs: Vec::new(),
+            reader_only: false,
         }
     }
 
@@ -3362,7 +4001,7 @@ done
         let marker =
             std::env::temp_dir().join(format!("branchspace-exit-grand-{}", uuid::Uuid::new_v4()));
         let binary = script(&format!(
-            "#!/bin/sh\ncat >/dev/null\npid=$(perl -e 'my $p = fork(); if ($p == 0) {{ open STDIN, \"<\", \"/dev/null\"; open STDOUT, \">\", \"/dev/null\"; open STDERR, \">\", \"/dev/null\"; exec \"sleep\", \"60\"; }} print $p;')\necho \"$pid\" > '{}'\nexit 0\n",
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\npid=$(perl -e 'my $p = fork(); if ($p == 0) {{ open STDIN, \"<\", \"/dev/null\"; open STDOUT, \">\", \"/dev/null\"; open STDERR, \">\", \"/dev/null\"; exec \"sleep\", \"60\"; }} print $p;')\necho \"$pid\" > '{}'\nexit 0\n",
             marker.display()
         ));
         let root = std::env::temp_dir().join(format!("branchspace-exit-{}", uuid::Uuid::new_v4()));

@@ -180,30 +180,31 @@ async fn process_image_attachment(
     max_bytes: usize,
     attachments: &mut Vec<ChatAttachment>,
     skipped: &mut Vec<(String, String)>,
-) {
+) -> bool {
     if let Some((mime_type, bytes)) = data_url_bytes(storage_name) {
-        push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes);
-        return;
+        return push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes);
     }
     let Some(mime_type) = stored_image_mime(storage_name) else {
         skipped.push((label, "unsupported image format".to_owned()));
-        return;
+        return false;
     };
     match state
         .read_chat_asset(board_id, "images", storage_name, max_bytes)
         .await
     {
         AssetRead::Ok(bytes) => {
-            push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes);
+            push_attachment(attachments, skipped, label, mime_type, bytes, max_bytes)
         }
         AssetRead::TooLarge => {
             skipped.push((
                 label,
                 "Attachment skipped: exceeds size or per-turn attachment budget.".to_owned(),
             ));
+            false
         }
         AssetRead::IoError => {
             skipped.push((label, "attachment file could not be read".to_owned()));
+            false
         }
     }
 }
@@ -236,7 +237,7 @@ impl ChatAssetReader for &AppState {
 }
 
 pub const CLI_ATTACHMENT_MAX_IMAGES: usize = 4;
-pub const CLI_ATTACHMENT_MAX_BYTES: usize = 5 * 1024 * 1024;
+pub const CLI_ATTACHMENT_MAX_IMAGE_BYTES: usize = 3_750_000;
 
 fn cli_attachment_skips(
     board: &branchspace_core::models::BoardDocument,
@@ -301,15 +302,41 @@ fn node_is_pdf(document: &branchspace_core::models::DocumentNodeData) -> bool {
             .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"))
 }
 
-fn board_asset_dir(
-    state: &AppState,
-    board_id: &str,
-    folder: &str,
-) -> Option<PathBuf> {
-    let root = state.storage.data_root();
-    let rel = std::path::Path::new("boards").join(board_id).join(folder);
-    let full = root.join(&rel);
-    full.is_dir().then_some(full)
+trait CliAssetReader {
+    fn load_cli_image(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+    ) -> impl Future<Output = Option<(Vec<u8>, String, PathBuf)>> + Send;
+    fn resolve_cli_asset_path(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+    ) -> Option<PathBuf>;
+}
+
+impl CliAssetReader for &AppState {
+    fn load_cli_image(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+    ) -> impl Future<Output = Option<(Vec<u8>, String, PathBuf)>> + Send {
+        load_cli_image_bytes(self, board_id, folder, storage_name)
+    }
+
+    fn resolve_cli_asset_path(
+        &self,
+        board_id: &str,
+        folder: &str,
+        storage_name: &str,
+    ) -> Option<PathBuf> {
+        self.storage
+            .resolve_board_asset_path(board_id, folder, storage_name)
+            .ok()
+    }
 }
 
 fn push_cli_image(
@@ -330,7 +357,7 @@ fn push_cli_image(
         ));
         return;
     }
-    if bytes.len() > CLI_ATTACHMENT_MAX_BYTES {
+    if bytes.len() > CLI_ATTACHMENT_MAX_IMAGE_BYTES {
         skipped.push((
             label,
             "image not sent: exceeds CLI attachment size cap.".to_owned(),
@@ -369,7 +396,7 @@ async fn load_cli_image_bytes(
         .resolve_board_asset_path(board_id, folder, storage_name)
         .ok()?;
     let bytes = tokio::fs::read(&path).await.ok()?;
-    if bytes.len() > CLI_ATTACHMENT_MAX_BYTES {
+    if bytes.len() > CLI_ATTACHMENT_MAX_IMAGE_BYTES {
         return None;
     }
     Some((bytes, mime, path))
@@ -397,16 +424,59 @@ fn collect_embedded_chat_images(
     }
 }
 
+fn embedded_chat_image_sources(
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+    context_mode: ContextMode,
+) -> Vec<(String, String)> {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut embedded: Vec<(String, String)> = Vec::new();
+    if let Some(target) = nodes_by_id.get(node_id) {
+        if let NodeData::Chat(chat) = &target.data {
+            let mut own: Vec<(String, String)> = Vec::new();
+            collect_embedded_chat_images(chat, &mut own);
+            own.reverse();
+            embedded.extend(own);
+        }
+    }
+    if context_mode == ContextMode::Smart {
+        let hops: HashMap<String, usize> = ancestor_hops(board, node_id).into_iter().collect();
+        let mut ancestor_chats: Vec<(&String, usize)> =
+            hops.iter().map(|(id, hop)| (id, *hop)).collect();
+        ancestor_chats.sort_by_key(|(_, hop)| *hop);
+        for (ancestor_id, _) in ancestor_chats {
+            if let Some(node) = nodes_by_id.get(ancestor_id.as_str()) {
+                if let NodeData::Chat(chat) = &node.data {
+                    let mut mine: Vec<(String, String)> = Vec::new();
+                    collect_embedded_chat_images(chat, &mut mine);
+                    mine.reverse();
+                    for entry in mine {
+                        if !embedded.iter().any(|(name, _)| name == &entry.0) {
+                            embedded.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    embedded
+}
+
 /// Collect CLI image/PDF attachments from the multi-hop ancestor + mention
 /// list plus embedded `MessagePart::Image`s in the target chat and ancestor
 /// chats (closest/newest first, capped at 4 images). PDFs contribute their
 /// extracted text (already in `files_map` / `<node>`) plus a path reference
 /// note; raw PDF bytes are never placed in image blocks.
-pub async fn collect_cli_attachments(
-    state: &AppState,
+async fn collect_cli_attachments(
+    state: impl CliAssetReader,
     board: &branchspace_core::models::BoardDocument,
     node_id: &str,
     source_ids: &[String],
+    context_mode: ContextMode,
     files_map: &HashMap<String, String>,
 ) -> (Vec<CliAttachment>, Vec<PathBuf>, Vec<(String, String)>, Vec<String>) {
     let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
@@ -419,57 +489,7 @@ pub async fn collect_cli_attachments(
     let mut skipped: Vec<(String, String)> = Vec::new();
     let mut pdf_notes: Vec<String> = Vec::new();
 
-    // Embedded chat images first: target chat newest-first, then ancestors
-    // closest-first, respecting the same 4-image cap.
-    let mut embedded: Vec<(String, String)> = Vec::new();
-    if let Some(target) = nodes_by_id.get(node_id) {
-        if let NodeData::Chat(chat) = &target.data {
-            let mut own: Vec<(String, String)> = Vec::new();
-            collect_embedded_chat_images(chat, &mut own);
-            own.reverse();
-            embedded.extend(own);
-        }
-    }
-    let hops: HashMap<String, usize> = ancestor_hops(board, node_id).into_iter().collect();
-    let mut ancestor_chats: Vec<(&String, usize)> =
-        hops.iter().map(|(id, hop)| (id, *hop)).collect();
-    ancestor_chats.sort_by_key(|(_, hop)| *hop);
-    for (ancestor_id, _) in ancestor_chats {
-        if let Some(node) = nodes_by_id.get(ancestor_id.as_str()) {
-            if let NodeData::Chat(chat) = &node.data {
-                let mut mine: Vec<(String, String)> = Vec::new();
-                collect_embedded_chat_images(chat, &mut mine);
-                mine.reverse();
-                for entry in mine {
-                    if !embedded.iter().any(|(name, _)| name == &entry.0) {
-                        embedded.push(entry);
-                    }
-                }
-            }
-        }
-    }
-    for (storage_name, label) in embedded {
-        if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
-            skipped.push((
-                label,
-                format!(
-                    "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
-                ),
-            ));
-            continue;
-        }
-        match load_cli_image_bytes(state, &board.id, "images", &storage_name).await {
-            Some((bytes, mime, path)) => {
-                push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
-            }
-            None => skipped.push((label, "chat image could not be read".to_owned())),
-        }
-    }
-
     for source_id in source_ids {
-        if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
-            break;
-        }
         let Some(node) = nodes_by_id.get(source_id.as_str()) else {
             continue;
         };
@@ -478,13 +498,15 @@ pub async fn collect_cli_attachments(
                 let storage_name = image.storage_name.as_deref().unwrap_or_default();
                 let label = image.alt.clone().unwrap_or_else(|| "image".to_owned());
                 if storage_name.is_empty() {
-                    skipped.push((label, "image has no stored file to send".to_owned()));
                     continue;
                 }
                 if images.iter().any(|att| att.label == label && att.local_path.ends_with(storage_name)) {
                     continue;
                 }
-                match load_cli_image_bytes(state, &board.id, "images", storage_name).await {
+                match state
+                    .load_cli_image(&board.id, "images", storage_name)
+                    .await
+                {
                     Some((bytes, mime, path)) => {
                         push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
                     }
@@ -502,7 +524,10 @@ pub async fn collect_cli_attachments(
                     continue;
                 }
                 let label = format!("[sketch: {} strokes]", sketch.strokes.len());
-                match load_cli_image_bytes(state, &board.id, "images", storage_name).await {
+                match state
+                    .load_cli_image(&board.id, "images", storage_name)
+                    .await
+                {
                     Some((bytes, mime, path)) => {
                         push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
                     }
@@ -513,12 +538,9 @@ pub async fn collect_cli_attachments(
                 }
             }
             NodeData::Document(document) if node_is_pdf(document) => {
-                if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
-                    continue;
-                }
                 if let Some(storage_name) = document.meta.storage_name.as_deref() {
-                    if let Ok(path) =
-                        state.storage.resolve_board_asset_path(&board.id, "files", storage_name)
+                    if let Some(path) =
+                        state.resolve_cli_asset_path(&board.id, "files", storage_name)
                     {
                         if let Some(parent) = path.parent() {
                             let dir = parent.to_path_buf();
@@ -555,14 +577,37 @@ pub async fn collect_cli_attachments(
             _ => {}
         }
     }
-    // Fall back to the board asset dirs so --add-dir always covers images/files.
-    for folder in ["images", "files"] {
-        if let Some(dir) = board_asset_dir(state, &board.id, folder) {
-            if !asset_dirs.iter().any(|seen| seen == &dir) {
-                asset_dirs.push(dir);
+
+    // Only after explicit linked/mentioned sources are collected do we fill
+    // remaining image slots from historical embedded chat images (target chat
+    // newest-first, then ancestors closest-first).
+    for (storage_name, label) in embedded_chat_image_sources(board, node_id, context_mode) {
+        if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
+            skipped.push((
+                label,
+                format!(
+                    "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
+                ),
+            ));
+            continue;
+        }
+        if images
+            .iter()
+            .any(|att| att.local_path.ends_with(&storage_name))
+        {
+            continue;
+        }
+        match state
+            .load_cli_image(&board.id, "images", &storage_name)
+            .await
+        {
+            Some((bytes, mime, path)) => {
+                push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
             }
+            None => skipped.push((label, "chat image could not be read".to_owned())),
         }
     }
+
     (images, asset_dirs, skipped, pdf_notes)
 }
 
@@ -571,7 +616,9 @@ async fn collect_chat_attachments(
     board: &branchspace_core::models::BoardDocument,
     provider_kind: ProviderKind,
     model_id: &str,
+    node_id: &str,
     source_ids: &[String],
+    context_mode: ContextMode,
 ) -> CollectedAttachments {
     let mut attachments = Vec::new();
     let mut skipped = Vec::new();
@@ -580,6 +627,13 @@ async fn collect_chat_attachments(
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
+    let supports_vision = providers::provider_supports_vision(provider_kind, model_id);
+    let max_image_bytes = providers::provider_max_image_bytes(provider_kind);
+    let mut seen_images: HashSet<String> = HashSet::new();
+    let mut image_count = 0usize;
+
+    // Explicitly linked/mentioned sources win over historical embedded images
+    // so newly added PDFs and images are never crowded out by old chat images.
     for source_id in source_ids {
         let Some(node) = nodes_by_id.get(source_id.as_str()) else {
             continue;
@@ -591,48 +645,76 @@ async fn collect_chat_attachments(
                 if storage_name.is_empty() {
                     continue;
                 }
-                if !providers::provider_supports_vision(provider_kind, model_id) {
+                if !seen_images.insert(storage_name.to_owned()) {
+                    continue;
+                }
+                if !supports_vision {
                     skipped.push((
                         label,
                         format!("Image not sent: {model_id} does not support image input."),
                     ));
                     continue;
                 }
-                let max_bytes = providers::provider_max_image_bytes(provider_kind);
-                process_image_attachment(
+                if image_count >= CLI_ATTACHMENT_MAX_IMAGES {
+                    skipped.push((
+                        label,
+                        format!(
+                            "Image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image limit."
+                        ),
+                    ));
+                    continue;
+                }
+                if process_image_attachment(
                     &state,
                     &board.id,
                     storage_name,
                     label,
-                    max_bytes,
+                    max_image_bytes,
                     &mut attachments,
                     &mut skipped,
                 )
-                .await;
+                .await
+                {
+                    image_count += 1;
+                }
             }
             NodeData::Sketch(sketch) => {
                 let Some(storage_name) = sketch.storage_name.as_deref() else {
                     continue;
                 };
+                if !seen_images.insert(storage_name.to_owned()) {
+                    continue;
+                }
                 let label = format!("[sketch: {} strokes]", sketch.strokes.len());
-                if !providers::provider_supports_vision(provider_kind, model_id) {
+                if !supports_vision {
                     skipped.push((
                         label,
                         format!("Image not sent: {model_id} does not support image input."),
                     ));
                     continue;
                 }
-                let max_bytes = providers::provider_max_image_bytes(provider_kind);
-                process_image_attachment(
+                if image_count >= CLI_ATTACHMENT_MAX_IMAGES {
+                    skipped.push((
+                        label,
+                        format!(
+                            "Image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image limit."
+                        ),
+                    ));
+                    continue;
+                }
+                if process_image_attachment(
                     &state,
                     &board.id,
                     storage_name,
                     label,
-                    max_bytes,
+                    max_image_bytes,
                     &mut attachments,
                     &mut skipped,
                 )
-                .await;
+                .await
+                {
+                    image_count += 1;
+                }
             }
             NodeData::Document(document) => {
                 let supports_pdf = providers::provider_supports_pdf(provider_kind, model_id);
@@ -668,7 +750,7 @@ async fn collect_chat_attachments(
                 let Some(storage_name) = document.meta.storage_name.as_deref() else {
                     continue;
                 };
-                let max_bytes = providers::provider_max_image_bytes(provider_kind);
+                let max_bytes = max_image_bytes;
                 match state
                     .read_chat_asset(&board.id, "files", storage_name, max_bytes)
                     .await
@@ -696,6 +778,41 @@ async fn collect_chat_attachments(
                 }
             }
             _ => {}
+        }
+    }
+
+    for (storage_name, label) in embedded_chat_image_sources(board, node_id, context_mode) {
+        if !seen_images.insert(storage_name.clone()) {
+            continue;
+        }
+        if !supports_vision {
+            skipped.push((
+                label,
+                format!("Image not sent: {model_id} does not support image input."),
+            ));
+            continue;
+        }
+        if image_count >= CLI_ATTACHMENT_MAX_IMAGES {
+            skipped.push((
+                label,
+                format!(
+                    "Image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image limit."
+                ),
+            ));
+            continue;
+        }
+        if process_image_attachment(
+            &state,
+            &board.id,
+            &storage_name,
+            label,
+            max_image_bytes,
+            &mut attachments,
+            &mut skipped,
+        )
+        .await
+        {
+            image_count += 1;
         }
     }
     CollectedAttachments {
@@ -840,6 +957,8 @@ pub fn build_provider_messages(
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect();
+    let mentions = mention_node_ids(prompt);
+    let mention_ids: HashSet<String> = mentions.iter().cloned().collect();
     let mut selected_ids = Vec::new();
     if mode == ContextMode::Smart {
         for id in ancestor_ids(board, node_id) {
@@ -848,7 +967,7 @@ pub fn build_provider_messages(
             }
         }
     }
-    for id in mention_node_ids(prompt) {
+    for id in mentions {
         if id != node_id
             && nodes_by_id.contains_key(id.as_str())
             && !selected_ids.iter().any(|seen| seen == &id)
@@ -863,12 +982,30 @@ pub fn build_provider_messages(
     let mut excluded_direct_parents: HashSet<String> = HashSet::new();
     if let Some(target) = nodes_by_id.get(node_id) {
         if let NodeData::Chat(chat) = &target.data {
-            if chat.branch_from_message_id.is_some() {
+            if let Some(branch_from) = chat.branch_from_message_id.as_deref() {
+                // Only dedup when the child actually copied the parent's
+                // messages (true branch). Advisor/Committee preset nodes set
+                // branch_from_message_id without copying, so they keep context.
+                let child_copied_branch = chat
+                    .messages
+                    .iter()
+                    .any(|message| message.id == branch_from);
                 for edge in &board.edges {
                     if edge.target == node_id {
                         if let Some(source) = nodes_by_id.get(edge.source.as_str()) {
-                            if matches!(source.data, NodeData::Chat(_)) {
-                                excluded_direct_parents.insert(source.id.clone());
+                            if mention_ids.contains(&source.id) {
+                                continue;
+                            }
+                            if child_copied_branch {
+                                if let NodeData::Chat(source_chat) = &source.data {
+                                    if source_chat
+                                        .messages
+                                        .iter()
+                                        .any(|message| message.id == branch_from)
+                                    {
+                                        excluded_direct_parents.insert(source.id.clone());
+                                    }
+                                }
                             }
                         }
                     }
@@ -876,9 +1013,13 @@ pub fn build_provider_messages(
             }
         }
     }
-    // Hop distances for closest-parent-first budget priority.
-    let hop_by_id: HashMap<String, usize> =
+    // Hop distances for closest-parent-first budget priority. Explicitly
+    // @mentioned nodes always rank first even when they are distant ancestors.
+    let mut hop_by_id: HashMap<String, usize> =
         ancestor_hops(board, node_id).into_iter().collect();
+    for mentioned in &mention_ids {
+        hop_by_id.insert(mentioned.clone(), 0);
+    }
     let selected: Vec<_> = selected_ids
         .iter()
         .filter(|id| !excluded_direct_parents.contains(*id))
@@ -1623,7 +1764,15 @@ pub async fn chat_stream(
         request.context_mode,
     );
     let (cli_images, cli_extra_dirs, cli_skips, cli_pdf_notes) = if cli.is_some() {
-        collect_cli_attachments(state, &board, &request.node_id, &cli_source_ids, &files).await
+        collect_cli_attachments(
+            state,
+            &board,
+            &request.node_id,
+            &cli_source_ids,
+            request.context_mode,
+            &files,
+        )
+        .await
     } else {
         (Vec::new(), Vec::new(), Vec::new(), Vec::new())
     };
@@ -1641,12 +1790,14 @@ pub async fn chat_stream(
             &board,
             provider.kind,
             &model.model_id,
+            &request.node_id,
             &selected_attachment_node_ids(
                 &board,
                 &request.node_id,
                 &request.text,
                 request.context_mode,
             ),
+            request.context_mode,
         )
         .await
     };
@@ -2555,6 +2706,7 @@ async fn run_cli_turn(
         extra_mcp,
         attachments: cli_attachments,
         extra_dirs: cli_extra_dirs,
+        reader_only: false,
     };
     let cli_config = state.storage.load_config().ok();
     let claude_options = cli_config
@@ -2989,6 +3141,9 @@ pub async fn generate_image(
             actual: 0,
         });
     }
+    let _ = state
+        .storage
+        .clear_processed_markdown(&request.board_id, &request.node_id);
     let _ = channel.send(StreamEvent::ImageGenerated {
         node_id: request.node_id,
         storage_name: asset.storage_name,
@@ -3225,6 +3380,38 @@ mod tests {
         )
     }
 
+    fn chat_image_node(id: &str, mode: ContextMode, storage_name: &str) -> BoardNode {
+        node(
+            id,
+            NodeData::Chat(ChatNodeData {
+                font_size: None,
+                chat_mode: ChatMode::Chat,
+                context_mode: mode,
+                messages: vec![ChatMessage {
+                    id: format!("{id}-m1"),
+                    role: MessageRole::User,
+                    parts: vec![MessagePart::Image {
+                        storage_name: storage_name.to_owned(),
+                        alt: Some(format!("{id} image")),
+                    }],
+                    created_at: 1,
+                    is_streaming: false,
+                    parent_message_id: None,
+                }],
+                is_streaming: false,
+                title: None,
+                provider_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                branch_from_message_id: None,
+                prior_mode: None,
+                mode_switched: None,
+                workspace_grant: None,
+                extra: serde_json::Map::new(),
+            }),
+        )
+    }
+
     fn note_node(id: &str, markdown: &str) -> BoardNode {
         node(
             id,
@@ -3303,6 +3490,215 @@ mod tests {
         }
     }
 
+    struct InlineCliAssetReader;
+
+    impl CliAssetReader for &InlineCliAssetReader {
+        fn load_cli_image(
+            &self,
+            _board_id: &str,
+            _folder: &str,
+            storage_name: &str,
+        ) -> impl Future<Output = Option<(Vec<u8>, String, PathBuf)>> + Send {
+            let path = PathBuf::from(format!("/tmp/{storage_name}"));
+            async move { Some((b"image".to_vec(), "image/png".to_owned(), path)) }
+        }
+
+        fn resolve_cli_asset_path(
+            &self,
+            _board_id: &str,
+            _folder: &str,
+            storage_name: &str,
+        ) -> Option<PathBuf> {
+            Some(PathBuf::from(format!("/tmp/{storage_name}")))
+        }
+    }
+
+    #[test]
+    fn isolated_cli_embedded_images_skip_ancestor_chats() {
+        let document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chat_image_node("parent", ContextMode::Smart, "parent.png"),
+                chat_image_node("target", ContextMode::Isolated, "target.png"),
+            ],
+            edges: vec![BoardEdge {
+                id: "edge".to_owned(),
+                source: "parent".to_owned(),
+                target: "target".to_owned(),
+                source_handle: None,
+                target_handle: None,
+                label: None,
+            }],
+        };
+        let isolated = embedded_chat_image_sources(&document, "target", ContextMode::Isolated);
+        assert_eq!(
+            isolated,
+            vec![("target.png".to_owned(), "target image".to_owned())]
+        );
+        let smart = embedded_chat_image_sources(&document, "target", ContextMode::Smart);
+        assert_eq!(
+            smart
+                .iter()
+                .map(|(storage_name, _)| storage_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["target.png", "parent.png"]
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_pdf_note_survives_more_than_four_images() {
+        let mut document = board();
+        document.nodes.clear();
+        for index in 0..6 {
+            document.nodes.push(node(
+                &format!("image-{index}"),
+                NodeData::Image(ImageNodeData {
+                    alt: Some(format!("Image {index}")),
+                    storage_name: Some(format!("image-{index}.png")),
+                    generation: None,
+                    extra: serde_json::Map::new(),
+                }),
+            ));
+        }
+        document.nodes.push(node(
+            "pdf-note",
+            NodeData::Document(DocumentNodeData {
+                font_size: None,
+                meta: DocumentMeta {
+                    display_name: "Brief.pdf".to_owned(),
+                    mime: Some("application/pdf".to_owned()),
+                    extension: Some("pdf".to_owned()),
+                    storage_name: Some("brief.pdf".to_owned()),
+                    byte_len: Some(5),
+                },
+                spreadsheet: None,
+                text: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        let mut source_ids: Vec<String> = (0..6).map(|index| format!("image-{index}")).collect();
+        source_ids.push("pdf-note".to_owned());
+        let reader = InlineCliAssetReader;
+        let (images, _dirs, skipped, pdf_notes) = collect_cli_attachments(
+            &reader,
+            &document,
+            "chat",
+            &source_ids,
+            ContextMode::Smart,
+            &HashMap::new(),
+        )
+        .await;
+        assert_eq!(images.len(), CLI_ATTACHMENT_MAX_IMAGES);
+        assert_eq!(pdf_notes.len(), 1);
+        assert!(pdf_notes[0].contains("/tmp/brief.pdf"));
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|(_, reason)| reason.contains("over the 4-image CLI limit"))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_linked_image_and_pdf_beat_full_embedded_image_chat() {
+        let mut document = board();
+        document.nodes.clear();
+        let embedded_parts = (0..4)
+            .map(|index| MessagePart::Image {
+                storage_name: format!("embedded-{index}.png"),
+                alt: Some(format!("embedded {index}")),
+            })
+            .collect::<Vec<_>>();
+        document.nodes.push(node(
+            "chat",
+            NodeData::Chat(ChatNodeData {
+                font_size: None,
+                chat_mode: ChatMode::Chat,
+                context_mode: ContextMode::Smart,
+                messages: vec![ChatMessage {
+                    id: "chat-m1".to_owned(),
+                    role: MessageRole::User,
+                    parts: embedded_parts,
+                    created_at: 1,
+                    is_streaming: false,
+                    parent_message_id: None,
+                }],
+                is_streaming: false,
+                title: None,
+                provider_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                branch_from_message_id: None,
+                prior_mode: None,
+                mode_switched: None,
+                workspace_grant: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.nodes.push(node(
+            "linked-image",
+            NodeData::Image(ImageNodeData {
+                alt: Some("Linked".to_owned()),
+                storage_name: Some("linked-new.png".to_owned()),
+                generation: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        document.nodes.push(node(
+            "linked-pdf",
+            NodeData::Document(DocumentNodeData {
+                font_size: None,
+                meta: DocumentMeta {
+                    display_name: "Linked.pdf".to_owned(),
+                    mime: Some("application/pdf".to_owned()),
+                    extension: Some("pdf".to_owned()),
+                    storage_name: Some("linked.pdf".to_owned()),
+                    byte_len: Some(5),
+                },
+                spreadsheet: None,
+                text: None,
+                extra: serde_json::Map::new(),
+            }),
+        ));
+        let reader = InlineCliAssetReader;
+        let (images, _dirs, _skipped, pdf_notes) = collect_cli_attachments(
+            &reader,
+            &document,
+            "chat",
+            &["linked-image".to_owned(), "linked-pdf".to_owned()],
+            ContextMode::Smart,
+            &HashMap::new(),
+        )
+        .await;
+        assert_eq!(images.len(), CLI_ATTACHMENT_MAX_IMAGES);
+        assert!(
+            images[0].local_path.ends_with("linked-new.png"),
+            "newly linked image must be included before old embedded images"
+        );
+        assert_eq!(
+            images
+                .iter()
+                .filter(|att| att.local_path.ends_with("linked-new.png"))
+                .count(),
+            1
+        );
+        assert_eq!(pdf_notes.len(), 1);
+        assert!(pdf_notes[0].contains("linked.pdf"));
+    }
+
     #[test]
     fn cli_attachment_skips_reports_connected_image_and_pdf_nodes() {
         let mut document = board();
@@ -3375,7 +3771,9 @@ mod tests {
             &document,
             ProviderKind::Groq,
             "llama-3.3-70b-versatile",
+            "chat",
             &["image".to_owned(), "pdf".to_owned()],
+            ContextMode::Smart,
         )
         .await;
         assert!(collected.attachments.is_empty());
@@ -3420,8 +3818,16 @@ mod tests {
                 }),
             ));
             let collected =
-                collect_chat_attachments(&reader, &document, kind, model_id, &["image".to_owned()])
-                    .await;
+                collect_chat_attachments(
+                    &reader,
+                    &document,
+                    kind,
+                    model_id,
+                    "chat",
+                    &["image".to_owned()],
+                    ContextMode::Smart,
+                )
+                .await;
             let recorded: Vec<StreamEvent> = collected
                 .skipped
                 .iter()
@@ -3489,7 +3895,9 @@ mod tests {
             &document,
             ProviderKind::OpenAi,
             "gpt-4o",
+            "chat",
             &["unknown-image".to_owned(), "unreadable-image".to_owned()],
+            ContextMode::Smart,
         )
         .await;
         assert!(collected.attachments.is_empty());
@@ -3503,6 +3911,148 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn linked_pdf_and_image_are_included_ahead_of_embedded_history() {
+        let mut chat = chat_node("chat");
+        if let NodeData::Chat(data) = &mut chat.data {
+            data.messages = (0..4)
+                .map(|index| ChatMessage {
+                    id: format!("old-{index}"),
+                    role: MessageRole::User,
+                    parts: vec![MessagePart::Image {
+                        storage_name: format!("old-{index}.png"),
+                        alt: Some(format!("Old {index}")),
+                    }],
+                    created_at: 1,
+                    is_streaming: false,
+                    parent_message_id: None,
+                })
+                .collect();
+        }
+        let document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chat,
+                node(
+                    "linked-image",
+                    NodeData::Image(ImageNodeData {
+                        alt: Some("Linked image".to_owned()),
+                        storage_name: Some("linked.png".to_owned()),
+                        generation: None,
+                        extra: serde_json::Map::new(),
+                    }),
+                ),
+                node(
+                    "linked-pdf",
+                    NodeData::Document(DocumentNodeData {
+                        font_size: None,
+                        meta: DocumentMeta {
+                            display_name: "Brief.pdf".to_owned(),
+                            mime: Some("application/pdf".to_owned()),
+                            extension: Some("pdf".to_owned()),
+                            storage_name: Some("brief.pdf".to_owned()),
+                            byte_len: Some(5),
+                        },
+                        spreadsheet: None,
+                        text: None,
+                        extra: serde_json::Map::new(),
+                    }),
+                ),
+            ],
+            edges: Vec::new(),
+        };
+        let reader = InlineAssetReader;
+        let collected = collect_chat_attachments(
+            &reader,
+            &document,
+            ProviderKind::OpenAi,
+            "gpt-4o",
+            "chat",
+            &["linked-pdf".to_owned(), "linked-image".to_owned()],
+            ContextMode::Smart,
+        )
+        .await;
+        let labels: Vec<&str> = collected
+            .attachments
+            .iter()
+            .map(|attachment| attachment.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["Brief.pdf", "Linked image", "Old 3", "Old 2"]
+        );
+        assert!(!labels.contains(&"Old 0"));
+    }
+
+    #[tokio::test]
+    async fn chat_attachments_include_target_and_smart_ancestor_embedded_images() {
+        let reader = InlineAssetReader;
+        let document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chat_image_node("parent", ContextMode::Smart, "parent.png"),
+                chat_image_node("target", ContextMode::Smart, "target.png"),
+            ],
+            edges: vec![BoardEdge {
+                id: "edge".to_owned(),
+                source: "parent".to_owned(),
+                target: "target".to_owned(),
+                source_handle: None,
+                target_handle: None,
+                label: None,
+            }],
+        };
+        let smart = collect_chat_attachments(
+            &reader,
+            &document,
+            ProviderKind::OpenAi,
+            "gpt-4o",
+            "target",
+            &[],
+            ContextMode::Smart,
+        )
+        .await;
+        assert_eq!(smart.attachments.len(), 2);
+        assert_eq!(smart.attachments[0].label, "target image");
+        assert_eq!(smart.attachments[1].label, "parent image");
+        let isolated = collect_chat_attachments(
+            &reader,
+            &document,
+            ProviderKind::OpenAi,
+            "gpt-4o",
+            "target",
+            &[],
+            ContextMode::Isolated,
+        )
+        .await;
+        assert_eq!(isolated.attachments.len(), 1);
+        assert_eq!(isolated.attachments[0].label, "target image");
     }
 
     #[test]
@@ -3838,6 +4388,7 @@ mod tests {
             nodes: vec![
                 chain_chat("g", ContextMode::Smart, "Grand", "grand-body"),
                 chain_chat("p", ContextMode::Smart, "Parent", "parent-body-copied"),
+                chain_chat("q", ContextMode::Smart, "Other parent", "other-parent-body"),
                 note_node("pdf-note", "pdf extracted text here"),
             ],
             edges: vec![chain_edge("e1", "g", "p")],
@@ -3845,12 +4396,27 @@ mod tests {
         let mut child = chain_chat("c", ContextMode::Smart, "Child", "child-body");
         if let NodeData::Chat(chat) = &mut child.data {
             chat.branch_from_message_id = Some("p-m1".to_owned());
+            // A real branch copies the branch point into its own history.
+            chat.messages.insert(
+                0,
+                ChatMessage {
+                    id: "p-m1".to_owned(),
+                    role: MessageRole::User,
+                    parts: vec![MessagePart::Text {
+                        text: "parent-body-copied".to_owned(),
+                    }],
+                    created_at: 1,
+                    is_streaming: false,
+                    parent_message_id: None,
+                },
+            );
         }
         document.nodes.push(child);
         document.nodes.push(note_node("side", "sidecar note"));
         document.edges.push(chain_edge("e2", "p", "c"));
         document.edges.push(chain_edge("e3", "side", "c"));
         document.edges.push(chain_edge("e4", "pdf-note", "c"));
+        document.edges.push(chain_edge("e5", "q", "c"));
         let messages = build_provider_messages(
             &document,
             "c",
@@ -3862,9 +4428,91 @@ mod tests {
         );
         let system = &messages[0].content;
         assert!(!system.contains("parent-body-copied"), "direct parent chat must be deduped");
+        assert!(
+            system.contains("other-parent-body"),
+            "linked non-branch parent chat must stay"
+        );
         assert!(system.contains("grand-body"), "2-hop ancestor must stay");
         assert!(system.contains("sidecar note"), "non-chat linked node must stay");
         assert!(system.contains("pdf extracted text here") || system.contains("pdf-note"));
+
+        let mentioned = build_provider_messages(
+            &document,
+            "c",
+            "go [@Parent](node://p)",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        assert!(
+            mentioned[0].content.contains("parent-body-copied"),
+            "explicitly mentioned parent must never be branch-deduped"
+        );
+    }
+
+    #[test]
+    fn preset_branch_child_without_copied_messages_keeps_parent_context() {
+        let document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chain_chat("p", ContextMode::Smart, "Advisor parent", "advisor-parent-body"),
+                node(
+                    "preset",
+                    NodeData::Chat(ChatNodeData {
+                        font_size: None,
+                        chat_mode: ChatMode::Chat,
+                        context_mode: ContextMode::Smart,
+                        messages: vec![ChatMessage {
+                            id: "preset-m1".to_owned(),
+                            role: MessageRole::User,
+                            parts: vec![MessagePart::Text {
+                                text: "preset prompt".to_owned(),
+                            }],
+                            created_at: 1,
+                            is_streaming: false,
+                            parent_message_id: None,
+                        }],
+                        is_streaming: false,
+                        title: Some("Advisor".to_owned()),
+                        provider_id: None,
+                        model_id: None,
+                        reasoning_effort: None,
+                        branch_from_message_id: Some("p-m1".to_owned()),
+                        prior_mode: None,
+                        mode_switched: None,
+                        workspace_grant: None,
+                        extra: serde_json::Map::new(),
+                    }),
+                ),
+            ],
+            edges: vec![chain_edge("edge", "p", "preset")],
+        };
+        let messages = build_provider_messages(
+            &document,
+            "preset",
+            "advise me",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        assert!(
+            messages[0].content.contains("advisor-parent-body"),
+            "preset child that did not copy messages must still receive parent context"
+        );
     }
 
     #[test]

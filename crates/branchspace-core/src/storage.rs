@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use serde::de::DeserializeOwned;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use uuid::Uuid;
 
@@ -40,6 +40,16 @@ pub struct ImportedAsset {
     pub storage_name: String,
     pub mime: String,
     pub byte_len: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessedReaderMetadata {
+    pub storage_name: String,
+    pub reader_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1117,7 +1127,43 @@ impl StorageManager {
         let rel = board_rel(board_id)
             .join("files")
             .join(format!("{node_id}.md"));
-        atomic_write(&self.data_dir, &rel, markdown.as_bytes(), true)
+        atomic_write(&self.data_dir, &rel, markdown.as_bytes(), true)?;
+        self.clear_processed_reader_metadata(board_id, node_id)
+    }
+
+    pub fn save_processed_reader_metadata(
+        &self,
+        board_id: &str,
+        node_id: &str,
+        metadata: &ProcessedReaderMetadata,
+    ) -> Result<(), CoreError> {
+        validate_entity_id(board_id)?;
+        validate_entity_id(node_id)?;
+        let rel = board_rel(board_id)
+            .join("files")
+            .join(format!("{node_id}.reader.json"));
+        let bytes = serde_json::to_vec(metadata).map_err(|_| CoreError::SerializationError)?;
+        atomic_write(&self.data_dir, &rel, &bytes, true)
+    }
+
+    pub fn read_processed_reader_metadata(
+        &self,
+        board_id: &str,
+        node_id: &str,
+    ) -> Result<Option<ProcessedReaderMetadata>, CoreError> {
+        validate_entity_id(board_id)?;
+        validate_entity_id(node_id)?;
+        let rel = board_rel(board_id)
+            .join("files")
+            .join(format!("{node_id}.reader.json"));
+        let bytes = match read_bytes(&self.data_dir, &rel) {
+            Ok(bytes) => bytes,
+            Err(CoreError::IoError) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| CoreError::SerializationError)
     }
 
     pub fn read_node_document_text(
@@ -1137,10 +1183,27 @@ impl StorageManager {
     pub fn clear_processed_markdown(&self, board_id: &str, node_id: &str) -> Result<(), CoreError> {
         validate_entity_id(board_id)?;
         validate_entity_id(node_id)?;
+        for name in [format!("{node_id}.md"), format!("{node_id}.reader.json")] {
+            let rel = normalize_rel(&board_rel(board_id).join("files").join(name))?;
+            reject_symlinks(&self.data_dir, &rel)?;
+            match self.data_dir.remove_file(&rel) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(_) => return Err(CoreError::IoError),
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_processed_reader_metadata(
+        &self,
+        board_id: &str,
+        node_id: &str,
+    ) -> Result<(), CoreError> {
         let rel = normalize_rel(
             &board_rel(board_id)
                 .join("files")
-                .join(format!("{node_id}.md")),
+                .join(format!("{node_id}.reader.json")),
         )?;
         reject_symlinks(&self.data_dir, &rel)?;
         match self.data_dir.remove_file(&rel) {
@@ -1382,6 +1445,8 @@ impl StorageManager {
         if !path_within(&canon, &self.data_root) {
             return Err(CoreError::PathViolation);
         }
+        #[cfg(target_os = "windows")]
+        let canon = strip_verbatim_prefix(&canon);
         Ok(canon)
     }
 
@@ -1902,7 +1967,7 @@ fn move_to_trash(path: &Path) -> Result<(), CoreError> {
     #[cfg(target_os = "windows")]
     {
         let stripped = strip_verbatim_prefix(path);
-        return delete_with_retry(&context, &stripped);
+        delete_with_retry(&context, &stripped)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -2874,6 +2939,57 @@ mod tests {
         manager.flush_and_shutdown_all().await.unwrap();
         let reopened = manager.load_board(&created.id).await.unwrap();
         assert_eq!(reopened.revision, final_rev);
+    }
+
+    #[tokio::test]
+    async fn reader_sidecar_tracks_source_and_clear_removes_both_files() {
+        let (_guard, manager) = temp_manager();
+        let created = manager.create_board("Reader", None).unwrap();
+        let metadata = ProcessedReaderMetadata {
+            storage_name: "guide.pdf".to_owned(),
+            reader_mode: "ai".to_owned(),
+            provider_id: Some("openai".to_owned()),
+            model_id: Some("gpt-4o".to_owned()),
+        };
+        manager
+            .save_processed_markdown(&created.id, "node-1", "reader text")
+            .unwrap();
+        manager
+            .save_processed_reader_metadata(&created.id, "node-1", &metadata)
+            .unwrap();
+        assert_eq!(
+            manager
+                .read_processed_reader_metadata(&created.id, "node-1")
+                .unwrap(),
+            Some(metadata.clone())
+        );
+
+        manager
+            .save_processed_markdown(&created.id, "node-1", "replacement text")
+            .unwrap();
+        assert_eq!(
+            manager
+                .read_processed_reader_metadata(&created.id, "node-1")
+                .unwrap(),
+            None,
+            "writing new processed text must invalidate the old reader sidecar"
+        );
+
+        manager
+            .save_processed_reader_metadata(&created.id, "node-1", &metadata)
+            .unwrap();
+        manager
+            .clear_processed_markdown(&created.id, "node-1")
+            .unwrap();
+        assert!(manager
+            .read_node_document_text(&created.id, "node-1")
+            .is_err());
+        assert_eq!(
+            manager
+                .read_processed_reader_metadata(&created.id, "node-1")
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

@@ -1087,7 +1087,7 @@ mod tests {
             operation_id: operation_id.to_owned(),
             title: None,
             markdown: markdown.to_owned(),
-            author: Some("test-author".to_owned()),
+            author: Some("robin".to_owned()),
             tags: Some(vec!["vellote".to_owned()]),
         }
     }

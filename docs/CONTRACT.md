@@ -1,14 +1,14 @@
 # BranchSpace — Architecture & Security Contract (Frozen v2 — All Opus P0 Resolved)
 
 > **Status**: **FROZEN FOR IMPLEMENTATION** (incorporates all 14 P0 blockers + P1 recommendations from Claude Opus 5.5 pre-implementation audit).
-> **Workspace**: `/path/to/workspace/branchspace` (strictly isolated clean-room workspace).
+> **Workspace**: `/Users/robin/workspace/branchspace` (strictly isolated clean-room workspace).
 
 ---
 
 ## 1. Workspace Layout & Crate Pinning
 
 ```text
-/path/to/workspace/branchspace/
+/Users/robin/workspace/branchspace/
 ├── Cargo.toml                         # Workspace: crates/branchspace-core, src-tauri
 ├── clippy.toml                        # allow-unwrap-in-tests = true, allow-expect-in-tests = true
 ├── package.json                       # React 19, TypeScript strict, Vite 6, @tauri-apps/cli (pinned devDep), @xyflow/react, elkjs, zustand, tailwindcss v4, react-markdown, remark-gfm, remark-math, rehype-katex, katex, mermaid, dompurify, @tiptap/react, @tiptap/starter-kit, pdfjs-dist (>=4.2.67), tesseract.js, lucide-react

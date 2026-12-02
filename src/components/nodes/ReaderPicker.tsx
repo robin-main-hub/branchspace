@@ -13,6 +13,7 @@ export type ReaderMeta = {
   readerModelId?: string;
   readerLabel?: string;
   readerBytes?: number;
+  readerStorageName?: string;
 };
 
 type ReaderPickerProps = {
@@ -50,6 +51,7 @@ export function ReaderPicker({ boardId, nodeId }: ReaderPickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const autoRanRef = useRef<string | null>(null);
   const runRef = useRef(0);
+  const activeRef = useRef(true);
 
   const data = node?.data;
   const meta = readMeta(data);
@@ -98,8 +100,14 @@ export function ReaderPicker({ boardId, nodeId }: ReaderPickerProps) {
     };
   }, [open ]);
 
-  async function run(next: ReaderMode, providerId?: string, modelId?: string): Promise<void> {
+  async function run(
+    next: ReaderMode,
+    force: boolean,
+    providerId?: string,
+    modelId?: string,
+  ): Promise<void> {
     if (!boardId || !data) return;
+    const startedStorageName = storageOf(data);
     const generation = runRef.current + 1;
     runRef.current = generation;
     setExtracting(true);
@@ -109,64 +117,80 @@ export function ReaderPicker({ boardId, nodeId }: ReaderPickerProps) {
         boardId,
         nodeId,
         readerMode: next,
+        force,
         ...(next === 'ai' && providerId && modelId ? { providerId, modelId } : {}),
       });
-      if (runRef.current !== generation) return;
-      await updateNodeData(nodeId, {
-        ...data,
-        readerMode: next,
-        ...(next === 'ai' && providerId && modelId
-          ? { readerProviderId: providerId, readerModelId: modelId }
-          : {}),
-        readerLabel: result.readerLabel,
-        readerBytes: result.byteLen,
-      } as unknown as NodeData);
+      if (runRef.current !== generation || !activeRef.current) return;
+      const latest = useBoardStore
+        .getState()
+        .document?.nodes.find((item) => item.id === nodeId)?.data;
+      if (!latest || storageOf(latest) !== startedStorageName) return;
+      const nextData = { ...latest } as NodeData;
+      const nextMeta = nextData as unknown as ReaderMeta;
+      nextMeta.readerMode = next;
+      nextMeta.readerLabel = result.readerLabel;
+      nextMeta.readerBytes = result.byteLen;
+      nextMeta.readerStorageName = startedStorageName;
+      if (next === 'ai' && providerId && modelId) {
+        nextMeta.readerProviderId = providerId;
+        nextMeta.readerModelId = modelId;
+      } else {
+        delete nextMeta.readerProviderId;
+        delete nextMeta.readerModelId;
+      }
+      await updateNodeData(nodeId, nextData);
     } catch (caught) {
-      if (runRef.current !== generation) return;
+      if (runRef.current !== generation || !activeRef.current) return;
       setError(caught instanceof Error && caught.message ? caught.message : '읽기 실패');
     } finally {
-      if (runRef.current === generation) setExtracting(false);
+      if (runRef.current === generation && activeRef.current) setExtracting(false);
     }
   }
 
+  const recordedForAsset =
+    meta.readerBytes !== undefined &&
+    meta.readerBytes !== null &&
+    (meta.readerStorageName === storageName ||
+      (meta.readerStorageName === undefined && meta.readerMode === 'ai'));
+
   useEffect(() => {
     if (!boardId || !data || !hasStorage) return;
-    if (meta.readerBytes !== undefined || meta.readerMode === 'ai') return;
+    if (recordedForAsset) return;
     const token = `${boardId}:${nodeId}:${storageName}`;
     if (autoRanRef.current === token) return;
     autoRanRef.current = token;
-    void run('os-ocr');
+    void run('os-ocr', false);
     // Run once per asset: free built-in OCR so linked windows read text at zero cost.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boardId, nodeId, storageName, hasStorage]);
+  }, [boardId, nodeId, storageName, hasStorage, recordedForAsset]);
 
-  useEffect(
-    () => () => {
-      runRef.current += 1;
-    },
-    [],
-  );
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
 
   if (!node || !data || (data.kind !== 'document' && data.kind !== 'image')) return null;
   if (!hasStorage) return null;
 
-  const recorded = meta.readerBytes !== undefined && meta.readerBytes !== null;
+  const recorded = recordedForAsset;
 
   function chooseBuiltIn(): void {
     setOpen(false);
-    void run('os-ocr');
+    void run('os-ocr', true);
   }
 
   function chooseModel(providerId: string, modelId: string): void {
     setOpen(false);
-    void run('ai', providerId, modelId);
+    void run('ai', true, providerId, modelId);
   }
 
   function rerun(): void {
     if (readerMode === 'ai' && readerProviderId && readerModelId) {
-      void run('ai', readerProviderId, readerModelId);
+      void run('ai', true, readerProviderId, readerModelId);
     } else {
-      void run('os-ocr');
+      void run('os-ocr', true);
     }
   }
 

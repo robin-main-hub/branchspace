@@ -10,17 +10,26 @@ const url = $.NSURL.fileURLWithPath(rawPath);
 const doc = $.PDFDocument.alloc.initWithURL(url);
 if (!doc) { throw new Error('unreadable pdf'); }
 
-const pageCount = Math.min(doc.pageCount, 20);
+const NATIVE_PAGE_LIMIT = 200;
+const OCR_PAGE_LIMIT = 20;
+const pageLimit = Math.min(doc.pageCount, NATIVE_PAGE_LIMIT);
 const out = [];
+let ocrPages = 0;
+let scannedCapHit = false;
 
-for (let p = 0; p < pageCount; p++) {
+for (let p = 0; p < pageLimit; p++) {
   const page = doc.pageAtIndex(p);
   const rawNative = page.string;
   const nativeText = rawNative ? String(ObjC.unwrap(rawNative) || '').trim() : '';
-  if (nativeText.replace(/\s/g, '').length >= 20) {
+  if (nativeText.length > 0) {
     out.push('## Page ' + (p + 1) + '\n\n' + nativeText);
     continue;
   }
+  if (ocrPages >= OCR_PAGE_LIMIT) {
+    scannedCapHit = true;
+    continue;
+  }
+  ocrPages += 1;
 
   const bounds = page.boundsForBox($.kPDFDisplayBoxMediaBox);
   const scale = 2.0;
@@ -49,7 +58,16 @@ for (let p = 0; p < pageCount; p++) {
     }
   }
   const body = lines.length > 0 ? lines.join('\n').trim() : nativeText;
-  out.push('## Page ' + (p + 1) + '\n\n' + body);
+  if (body.length > 0) {
+    out.push('## Page ' + (p + 1) + '\n\n' + body);
+  }
+}
+
+if (out.length === 0) { throw new Error('no text extracted'); }
+if (doc.pageCount > NATIVE_PAGE_LIMIT) {
+  out.push('[Note: OCR processed first ' + NATIVE_PAGE_LIMIT + ' of ' + doc.pageCount + ' pages]');
+} else if (scannedCapHit) {
+  out.push('[Note: OCR processed first ' + OCR_PAGE_LIMIT + ' of ' + doc.pageCount + ' pages]');
 }
 
 out.join('\n\n');
