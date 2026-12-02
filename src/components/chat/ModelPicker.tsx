@@ -9,7 +9,10 @@ import type { ProviderMarkKind } from './provider-marks';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
-const PROVIDER_ORDER: ModelGroupKind[] = [
+export const PROVIDER_ORDER: ModelGroupKind[] = [
+  'claudeCode',
+  'codex',
+  'custom',
   'anthropic',
   'openAi',
   'google',
@@ -18,11 +21,8 @@ const PROVIDER_ORDER: ModelGroupKind[] = [
   'groq',
   'openRouter',
   'perplexity',
-  'fal',
   'ollama',
-  'custom',
-  'claudeCode',
-  'codex',
+  'fal',
 ];
 
 const PROVIDER_LABEL: Record<ModelGroupKind, string> = {
@@ -94,11 +94,11 @@ function effortLabel(effort: EffortChoice): string {
   return '최대';
 }
 
-function providerAccent(kind: ModelGroupKind): string {
+export function providerAccent(kind: ModelGroupKind): string {
   if (kind === 'anthropic' || kind === 'claudeCode') return 'var(--bs-cta)';
   if (kind === 'openAi' || kind === 'codex') return '#10B981';
   if (kind === 'google') return '#3B82F6';
-  if (kind === 'xAi') return '#111827';
+  if (kind === 'xAi') return 'var(--bs-ink)';
   if (kind === 'groq' || kind === 'perplexity') return '#F59E0B';
   if (kind === 'deepSeek') return '#6366F1';
   if (kind === 'ollama') return '#64748B';
@@ -175,7 +175,7 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
 
   useEffect(() => {
     if (!open || !activeOptionId) return;
-    document.getElementById(activeOptionId)?.scrollIntoView({ block: 'nearest' });
+    document.getElementById(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
   }, [activeOptionId, open]);
 
   function chooseAuto() {
@@ -336,6 +336,10 @@ export function ModelPicker({ providerId, modelId, reasoningEffort, onChange }: 
               <p className="px-2 py-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
                 일치하는 모델이 없습니다.
               </p>
+            ) : visible.length === 0 && query.trim().length === 0 ? (
+              <p className="px-2 py-3" style={{ color: 'var(--bs-muted)', fontSize: 12 }}>
+                Claude Code 또는 Codex를 연결하거나 설정에서 API 키를 추가하세요.
+              </p>
             ) : null}
           </div>
           {showEffort ? (
@@ -388,16 +392,25 @@ function optionRowStyle(selected: boolean, active: boolean): { color: string; fo
   };
 }
 
-function groupEnabled(
+export function groupEnabled(
   kind: ModelGroupKind,
   groupId: string,
   config: ReturnType<typeof useSettingsStore.getState>['config'],
 ): boolean {
   if (kind === 'claudeCode' || kind === 'codex') {
-    return config.cliAgents.some((agent) => agent.agent === kind && agent.installed);
+    return config.cliAgents.some(
+      (agent) => agent.agent === kind && agent.installed && agent.authenticated !== false,
+    );
   }
   const provider = config.providers.find((item) => item.id === groupId);
-  return provider?.enabled === true;
+  if (!provider || provider.enabled !== true) return false;
+  if (kind === 'ollama') return true;
+  if (kind === 'custom') {
+    const summary = config.providerSummaries.find((item) => item.id === provider.id);
+    return summary?.hasCredential === true || Boolean(provider.baseUrl?.trim());
+  }
+  const summary = config.providerSummaries.find((item) => item.id === provider.id);
+  return summary?.hasCredential === true;
 }
 
 function selectedLabel(

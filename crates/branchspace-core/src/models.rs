@@ -369,6 +369,9 @@ pub struct ChatNodeData {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_grant: Option<FileGrantId>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -403,6 +406,9 @@ pub struct DocumentNodeData {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -415,6 +421,9 @@ pub struct NoteNodeData {
     pub markdown: String,
     pub size: NoteSize,
     pub version: u32,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -434,6 +443,9 @@ pub struct WebpageNodeData {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markdown: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -512,7 +524,7 @@ pub struct DeckNodeData {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "../../src/lib/bindings.ts")]
 pub struct PageNodeData {
@@ -520,6 +532,17 @@ pub struct PageNodeData {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+}
+
+pub const DEFAULT_NODE_FONT_SIZE: f64 = 13.0;
+pub const MIN_NODE_FONT_SIZE: f64 = 10.0;
+pub const MAX_NODE_FONT_SIZE: f64 = 20.0;
+
+pub fn clamp_node_font_size(value: f64) -> f64 {
+    value.clamp(MIN_NODE_FONT_SIZE, MAX_NODE_FONT_SIZE)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1446,6 +1469,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Note(NoteNodeData {
+                font_size: None,
                 markdown: markdown.to_owned(),
                 size: NoteSize::Portrait,
                 version: 1,
@@ -1476,6 +1500,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Page(PageNodeData {
+                font_size: None,
                 page_id: "doc-1".to_owned(),
                 title: Some("Spec".to_owned()),
             }),
@@ -1489,6 +1514,7 @@ mod tests {
         assert_eq!(decoded, node);
 
         let untitled = PageNodeData {
+            font_size: None,
             page_id: "doc-2".to_owned(),
             title: None,
         };
@@ -1514,6 +1540,32 @@ mod tests {
         let legacy = r#"{"id":"e1","source":"n1","target":"n2"}"#;
         let legacy_back: BoardEdge = serde_json::from_str(legacy).expect("legacy edge");
         assert_eq!(legacy_back, unlabeled);
+    }
+
+    #[test]
+    fn node_font_size_defaults_and_round_trips() {
+        assert_eq!(clamp_node_font_size(9.0), MIN_NODE_FONT_SIZE);
+        assert_eq!(clamp_node_font_size(13.0), DEFAULT_NODE_FONT_SIZE);
+        assert_eq!(clamp_node_font_size(25.0), MAX_NODE_FONT_SIZE);
+        let legacy = serde_json::from_str::<NoteNodeData>(
+            r#"{"kind":"note","markdown":"hi","size":"portrait","version":1}"#,
+        )
+        .expect("legacy note");
+        assert_eq!(legacy.font_size, None);
+        let legacy_raw = serde_json::to_string(&legacy).expect("serialize legacy note");
+        assert!(!legacy_raw.contains("fontSize"));
+        let sized = NoteNodeData {
+            font_size: Some(11.0),
+            markdown: "hi".to_owned(),
+            size: NoteSize::Portrait,
+            version: 1,
+            extra: serde_json::Map::new(),
+        };
+        let sized_raw = serde_json::to_string(&sized).expect("serialize sized note");
+        assert!(sized_raw.contains("\"fontSize\":11.0"));
+        let sized_back: NoteNodeData =
+            serde_json::from_str(&sized_raw).expect("deserialize sized note");
+        assert_eq!(sized_back.font_size, Some(11.0));
     }
 
     #[test]

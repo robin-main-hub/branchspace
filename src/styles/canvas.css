@@ -677,6 +677,20 @@ button:focus-visible,
   -webkit-user-select: text;
 }
 
+.bs-node-card {
+  --bs-node-font-size: 13px;
+}
+
+.bs-node-card .bs-prose {
+  font-size: var(--bs-node-font-size, 13px);
+  line-height: calc(var(--bs-node-font-size, 13px) * 1.5);
+}
+
+.bs-node-card .bs-prose code,
+.bs-node-card .bs-prose pre {
+  font-size: calc(var(--bs-node-font-size, 13px) - 1px);
+}
+
 .bs-card-header {
   font-family: var(--bs-font-ui);
   font-size: var(--bs-header-size);
@@ -763,4 +777,92 @@ button:focus-visible,
 .bs-canvas-surface.bs-canvas-panning,
 .bs-canvas-surface.bs-canvas-panning * {
   cursor: grabbing !important;
+}
+
+/* Always-visible tactile scrollbars for cards, panels, lists, modals, and drawers. */
+.bs-scrollable,
+.overflow-y-auto,
+.overflow-auto {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--bs-ink) 22%, transparent) transparent;
+  scrollbar-gutter: stable;
+}
+
+.bs-scrollable::-webkit-scrollbar,
+.overflow-y-auto::-webkit-scrollbar,
+.overflow-auto::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.bs-scrollable::-webkit-scrollbar-track,
+.overflow-y-auto::-webkit-scrollbar-track,
+.overflow-auto::-webkit-scrollbar-track,
+.bs-scrollable::-webkit-scrollbar-corner,
+.overflow-y-auto::-webkit-scrollbar-corner,
+.overflow-auto::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.bs-scrollable::-webkit-scrollbar-thumb,
+.overflow-y-auto::-webkit-scrollbar-thumb,
+.overflow-auto::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: color-mix(in srgb, var(--bs-ink) 22%, transparent);
+}
+
+.bs-scrollable:hover::-webkit-scrollbar-thumb,
+.overflow-y-auto:hover::-webkit-scrollbar-thumb,
+.overflow-auto:hover::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--bs-ink) 38%, transparent);
+}
+
+.bs-scrollable::-webkit-scrollbar-thumb:active,
+.overflow-y-auto::-webkit-scrollbar-thumb:active,
+.overflow-auto::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--bs-ink) 52%, transparent);
+}
+
+/* Figma/Miro-style canvas viewport scrollbars. */
+.bs-canvas-scrollbar-track {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.bs-canvas-scrollbar-thumb {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--bs-ink) 22%, transparent);
+  transition: width 120ms ease, height 120ms ease, background-color 120ms ease;
+}
+
+.bs-canvas-scrollbar-track:hover .bs-canvas-scrollbar-thumb,
+.bs-canvas-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--bs-ink) 38%, transparent);
+}
+
+.bs-canvas-scrollbar-thumb[data-dragging='true'] {
+  background-color: color-mix(in srgb, var(--bs-ink) 52%, transparent);
+}
+
+.bs-canvas-scrollbar-thumb[data-axis='x'] {
+  top: 50%;
+  height: 6px;
+  transform: translateY(-50%);
+}
+
+.bs-canvas-scrollbar-thumb[data-axis='y'] {
+  left: 50%;
+  width: 6px;
+  transform: translateX(-50%);
+}
+
+.bs-canvas-scrollbar-track[data-axis='x']:hover .bs-canvas-scrollbar-thumb[data-axis='x'] {
+  height: 8px;
+}
+
+.bs-canvas-scrollbar-track[data-axis='y']:hover .bs-canvas-scrollbar-thumb[data-axis='y'] {
+  width: 8px;
 }

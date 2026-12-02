@@ -621,7 +621,7 @@ export function FlushComposer({ nodeId, streaming, onSend, onStop }: FlushCompos
           placeholder={isImageMode ? '원하는 이미지를 설명하세요' : data.messages.length > 0 ? '후속 메시지를 입력하세요…' : '메시지를 입력하세요… @로 멘션, /로 스킬'}
           aria-label="메시지"
           className="nowheel nodrag nopan w-full resize-none bg-transparent outline-none"
-          style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 15, lineHeight: '22px', minHeight: 24, maxHeight: 160 }}
+          style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 'var(--bs-node-font-size, 13px)', lineHeight: 1.5, minHeight: 24, maxHeight: 160 }}
           onChange={(event) => { setDraft(event.target.value); grow(event.target); }}
           onKeyDown={onKeyDown}
           onKeyUp={(event) => setCursor(event.currentTarget.selectionStart ?? 0)}

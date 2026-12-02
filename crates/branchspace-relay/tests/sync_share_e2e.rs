@@ -65,6 +65,7 @@ fn note(id: &str, markdown: &str, y: f64) -> BoardNode {
         parent_id: None,
         style: None,
         data: NodeData::Note(NoteNodeData {
+            font_size: None,
             markdown: markdown.to_owned(),
             size: NoteSize::Letter,
             version: 1,
@@ -83,6 +84,7 @@ fn chat(id: &str, text: &str) -> BoardNode {
         parent_id: None,
         style: None,
         data: NodeData::Chat(ChatNodeData {
+            font_size: None,
             chat_mode: ChatMode::Chat,
             context_mode: ContextMode::Smart,
             messages: vec![ChatMessage {

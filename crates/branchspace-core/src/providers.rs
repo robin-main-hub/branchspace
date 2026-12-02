@@ -1437,12 +1437,25 @@ fn model_config(
 
 pub fn curated_model_ids(kind: ProviderKind) -> &'static [&'static str] {
     match kind {
-        ProviderKind::OpenAi => &["gpt-5.1", "gpt-5.1-mini", "gpt-5.1-nano"],
-        ProviderKind::Anthropic => &["claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"],
-        ProviderKind::Google => &["gemini-2.5-pro", "gemini-2.5-flash"],
-        ProviderKind::XAi => &["grok-4", "grok-4-fast"],
-        ProviderKind::OpenRouter => &["openai/gpt-5.1", "anthropic/claude-sonnet-4-5"],
-        ProviderKind::DeepSeek => &["deepseek-chat", "deepseek-reasoner"],
+        ProviderKind::OpenAi => &[
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+        ],
+        ProviderKind::Anthropic => &[
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+        ],
+        ProviderKind::Google => &["gemini-3.5-pro", "gemini-3.5-flash"],
+        ProviderKind::XAi => &["grok-4.7"],
+        ProviderKind::OpenRouter => &[
+            "anthropic/claude-opus-5-5",
+            "openai/gpt-6.2-astra",
+            "deepseek/deepseek-v4.1-flash",
+        ],
+        ProviderKind::DeepSeek => &["deepseek-v4.1-flash", "deepseek-reasoner"],
         ProviderKind::Groq => &["llama-3.3-70b-versatile", "whisper-large-v3-turbo"],
         ProviderKind::Perplexity => &["sonar", "sonar-pro"],
         ProviderKind::Fal => &["fal-ai/flux/dev"],

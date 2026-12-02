@@ -215,6 +215,7 @@ mod tests {
                 parent_id: None,
                 style: None,
                 data: NodeData::Note(NoteNodeData {
+                    font_size: None,
                     markdown: text.to_owned(),
                     size: NoteSize::Portrait,
                     version: 1,
@@ -230,6 +231,7 @@ mod tests {
         let mut board = note_board("unused");
         board.nodes[0].node_type = NodeType::Page;
         board.nodes[0].data = NodeData::Page(PageNodeData {
+            font_size: None,
             page_id: "pg-1".to_owned(),
             title: Some("Title".to_owned()),
         });
@@ -243,6 +245,7 @@ mod tests {
         assert!(live.contains("live body"));
         assert!(!live.contains("Title"));
         board.nodes[0].data = NodeData::Page(PageNodeData {
+            font_size: None,
             page_id: "pg-1".to_owned(),
             title: None,
         });
@@ -318,6 +321,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Note(NoteNodeData {
+                font_size: None,
                 markdown: "b".repeat(DOC_BYTE_CAP),
                 size: NoteSize::Letter,
                 version: 1,

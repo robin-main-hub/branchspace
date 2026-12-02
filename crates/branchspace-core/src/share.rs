@@ -863,6 +863,7 @@ fn scrub_data(node_id: &str, data: &mut NodeData, page_bodies: &HashMap<String, 
     };
     if let Some(markdown) = materialized {
         *data = NodeData::Note(NoteNodeData {
+            font_size: None,
             markdown,
             size: NoteSize::Portrait,
             version: 1,
@@ -1981,6 +1982,7 @@ mod tests {
                 parent_id: None,
                 style: None,
                 data: NodeData::Note(NoteNodeData {
+                    font_size: None,
                     markdown: text.to_owned(),
                     size: NoteSize::Letter,
                     version: 1,
@@ -2031,6 +2033,7 @@ mod tests {
             text: String::new(),
         };
         let _ = ChatNodeData {
+            font_size: None,
             chat_mode: ChatMode::Chat,
             context_mode: ContextMode::Smart,
             messages: Vec::new(),
@@ -2105,6 +2108,7 @@ mod tests {
     #[test]
     fn sanitize_bundle_clears_chat_workspace_grants() {
         let chat = ChatNodeData {
+            font_size: None,
             chat_mode: ChatMode::Chat,
             context_mode: ContextMode::Smart,
             messages: Vec::new(),
@@ -2329,6 +2333,7 @@ mod tests {
             event: HistoryEvent::NodeUpdate {
                 node_id: "note1234".into(),
                 data: NodeData::Note(NoteNodeData {
+                    font_size: None,
                     markdown: "SUPERSEDED_SECRET".into(),
                     size: NoteSize::Letter,
                     version: 1,
@@ -2423,6 +2428,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Page(PageNodeData {
+                font_size: None,
                 page_id: page_id.to_owned(),
                 title: title.map(str::to_owned),
             }),

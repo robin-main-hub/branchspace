@@ -4,6 +4,7 @@ import type { NoteSize } from '../../lib/bindings';
 import { useBoardStore } from '../../store/board-store';
 import { SafeMarkdown } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
+import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
 
 export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<string, unknown>, 'note'>>) {
   const data = readKind(raw, 'note');
@@ -61,6 +62,8 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
       minWidth={220}
       minHeight={280}
       onOpen={() => setActiveNoteId(id)}
+      fontSize={data ? readNodeFontSize(data) : undefined}
+      onFontSizeChange={data ? (next) => void updateNodeData(id, withNodeFontSize(data, next)) : undefined}
       onTitleChange={(next) => void updateNodeData(id, { ...data, markdown: `# ${next}\n\n${data.markdown.replace(/^#+\s*.*\n*/, '')}`, version: data.version + 1 })}
       headerExtra={
         <span className="bs-card-actions nodrag nopan flex gap-1">
@@ -70,7 +73,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
       }
     >
       <div
-        className="bs-note-grain nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-4 py-3"
+        className="bs-note-grain nodrag nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-4 py-3"
         style={{ aspectRatio: data.size === 'letter' ? '8.5 / 11' : '3 / 4' }}
         onDoubleClick={openEditor}
       >
@@ -80,7 +83,7 @@ export function NoteNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
             aria-label="노트 마크다운"
             autoFocus
             className="nodrag nopan nowheel h-full min-h-40 w-full resize-none bg-transparent outline-none"
-            style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 15, lineHeight: '25px' }}
+            style={{ color: 'var(--bs-ink)', fontFamily: 'var(--bs-font-ui)', fontSize: 'var(--bs-node-font-size, 13px)', lineHeight: 'calc(var(--bs-node-font-size, 13px) * 1.5)' }}
             onChange={(event) => {
               setDraft(event.target.value);
               setDirty(true);

@@ -190,25 +190,23 @@ export function defaultModelGroups(): ModelGroup[] {
   });
   return [
     group('anthropic', 'Anthropic', 'anthropic', [
-      ['claude-opus-4-5', 'Claude Opus 4.5'],
-      ['claude-sonnet-4-5', 'Claude Sonnet 4.5'],
-      ['claude-haiku-4-5', 'Claude Haiku 4.5'],
+      ['claude-opus-5-5', 'Claude Opus 5.5'],
+      ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+      ['claude-fable-5-2', 'Claude Fable 5.2'],
     ]),
     group('openai', 'OpenAI', 'openAi', [
-      ['gpt-5.1', 'GPT-5.1'],
-      ['gpt-5.1-mini', 'GPT-5.1 mini'],
-      ['gpt-5.1-nano', 'GPT-5.1 nano'],
+      ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+      ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+      ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+      ['gpt-6-luna', 'GPT-6 Luna'],
     ]),
     group('google', 'Google', 'google', [
-      ['gemini-2.5-pro', 'Gemini 2.5 Pro'],
-      ['gemini-2.5-flash', 'Gemini 2.5 Flash'],
+      ['gemini-3.5-pro', 'Gemini 3.5 Pro'],
+      ['gemini-3.5-flash', 'Gemini 3.5 Flash'],
     ]),
-    group('xai', 'xAI', 'xAi', [
-      ['grok-4', 'Grok 4'],
-      ['grok-4-fast', 'Grok 4 Fast'],
-    ]),
+    group('xai', 'xAI', 'xAi', [['grok-4.7', 'Grok 4.7']]),
     group('deepseek', 'DeepSeek', 'deepSeek', [
-      ['deepseek-chat', 'DeepSeek Chat'],
+      ['deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
       ['deepseek-reasoner', 'DeepSeek Reasoner'],
     ]),
     group('groq', 'Groq', 'groq', [
@@ -216,8 +214,9 @@ export function defaultModelGroups(): ModelGroup[] {
       ['whisper-large-v3', 'Whisper Large v3'],
     ]),
     group('openrouter', 'OpenRouter', 'openRouter', [
-      ['openai/gpt-5.1', 'GPT-5.1'],
-      ['anthropic/claude-sonnet-4-5', 'Claude Sonnet 4.5'],
+      ['anthropic/claude-opus-5-5', 'Claude Opus 5.5'],
+      ['openai/gpt-6.2-astra', 'GPT-6.2 Astra'],
+      ['deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'],
     ]),
     group('perplexity', 'Perplexity', 'perplexity', [
       ['sonar', 'Sonar'],
@@ -233,12 +232,15 @@ export function defaultModelGroups(): ModelGroup[] {
     ]),
     group('custom', 'Custom', 'custom', [['custom-default', 'Custom model']]),
     group('claude-code', 'Claude Code', 'claudeCode', [
-      ['claude-opus-4-5', 'Claude Opus 4.5'],
-      ['claude-sonnet-4-5', 'Claude Sonnet 4.5'],
+      ['claude-opus-5-5', 'Claude Opus 5.5'],
+      ['claude-sonnet-5-5', 'Claude Sonnet 5.5'],
+      ['claude-fable-5-2', 'Claude Fable 5.2'],
     ]),
     group('codex', 'Codex', 'codex', [
-      ['gpt-5.1-codex', 'GPT-5.1 Codex'],
-      ['gpt-5.1-codex-mini', 'GPT-5.1 Codex mini'],
+      ['gpt-6.2-sol', 'GPT-6.2 Sol'],
+      ['gpt-6.2-astra', 'GPT-6.2 Astra'],
+      ['gpt-6.1-terra', 'GPT-6.1 Terra'],
+      ['gpt-6-luna', 'GPT-6 Luna'],
     ]),
   ];
 }
@@ -275,8 +277,8 @@ export function defaultAppConfig(): AppConfig {
     ],
     defaultChatModel: {
       providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-5',
-      displayName: 'Claude Sonnet 4.5',
+      modelId: 'claude-sonnet-5-5',
+      displayName: 'Claude Sonnet 5.5',
     },
     defaultTitleModel: {
       providerId: 'anthropic',
@@ -285,8 +287,8 @@ export function defaultAppConfig(): AppConfig {
     },
     defaultOrchestratorModel: {
       providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-5',
-      displayName: 'Claude Sonnet 4.5',
+      modelId: 'claude-sonnet-5-5',
+      displayName: 'Claude Sonnet 5.5',
     },
   };
 }

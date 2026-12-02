@@ -4,6 +4,13 @@ import { NodeResizer, useViewport } from '@xyflow/react';
 import type { BoardNode, NodeData } from '../../lib/bindings';
 import { HalfMoonHandle } from '../canvas/HalfMoonHandle';
 import { api } from '../../lib/api';
+import {
+  DEFAULT_NODE_FONT_SIZE,
+  MAX_NODE_FONT_SIZE,
+  MIN_NODE_FONT_SIZE,
+  clampNodeFontSize,
+  readNodeFontSize,
+} from '../../lib/node-font-size';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
@@ -70,6 +77,9 @@ export type NodeShellProps = {
   variant?: 'card' | 'group' | 'deck';
   headerExtra?: ReactNode;
   hideDuplicate?: boolean;
+  fontSize?: number;
+  onFontSizeChange?: (next: number | undefined) => void;
+  hideFontSize?: boolean;
   openLabel?: string;
   onOpen?: () => void;
   onTitleChange?: (title: string) => void;
@@ -101,6 +111,9 @@ function NodeShellBody({
   variant = 'card',
   headerExtra,
   hideDuplicate = false,
+  fontSize,
+  onFontSizeChange,
+  hideFontSize = false,
   openLabel = '보기',
   onOpen,
   onTitleChange,
@@ -124,7 +137,12 @@ function NodeShellBody({
   const [draft, setDraft] = useState(title);
   const [menu, setMenu] = useState<'more' | 'confirm-delete' | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
+  const [fontOpen, setFontOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const fontRef = useRef<HTMLDivElement>(null);
+  const effectiveFontSize = readNodeFontSize({ fontSize });
+  const fontCustomized = fontSize !== undefined && fontSize !== DEFAULT_NODE_FONT_SIZE;
+  const showFontControl = onFontSizeChange !== undefined && !hideFontSize;
   const tint = useBoardStore((state) => state.document?.nodes.find((node) => node.id === id)?.style?.tint);
 
   useEffect(() => setDraft(title), [title]);
@@ -149,6 +167,25 @@ function NodeShellBody({
       window.removeEventListener('keydown', onKey);
     };
   }, [colorOpen, menu]);
+
+  useEffect(() => {
+    if (!fontOpen) return;
+    function onPointer(event: PointerEvent) {
+      const target = event.target;
+      if (target instanceof globalThis.Node && fontRef.current?.contains(target)) return;
+      setFontOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setFontOpen(false);
+    }
+    window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [fontOpen]);
 
   function commitTitle() {
     const next = draft.trim();
@@ -180,7 +217,8 @@ function NodeShellBody({
         border: variant === 'group' ? '2px dashed var(--bs-border)' : undefined,
         borderRadius: variant === 'group' ? 16 : undefined,
         overflow: 'visible',
-      }}
+        '--bs-node-font-size': `${effectiveFontSize}px`,
+      } as React.CSSProperties}
       onMouseEnter={() => onFannedChange?.(true)}
       onMouseLeave={() => onFannedChange?.(false)}
     >
@@ -241,6 +279,22 @@ function NodeShellBody({
             >
               <Focus {...icon} />
             </HeaderButton>
+            {showFontControl ? (
+              <button
+                type="button"
+                className="bs-btn-subtle nodrag nopan inline-flex h-6 shrink-0 items-center justify-center whitespace-nowrap rounded-md px-1.5 text-[11px] font-medium"
+                aria-label="글자 크기"
+                title={`카드 글자 크기 조절 (${effectiveFontSize}px)`}
+                style={{ color: fontCustomized ? 'var(--bs-ink)' : 'var(--bs-secondary)' }}
+                onClick={() => {
+                  setMenu(null);
+                  setColorOpen(false);
+                  setFontOpen((current) => !current);
+                }}
+              >
+                {fontCustomized ? 'Aa•' : 'Aa'}
+              </button>
+            ) : null}
             <HeaderButton label="더보기" onClick={() => {
               setColorOpen(false);
               setMenu((current) => (current === 'more' ? null : 'more'));
@@ -256,6 +310,60 @@ function NodeShellBody({
             >
               <Trash2 {...icon} />
             </HeaderButton>
+            {fontOpen && showFontControl && onFontSizeChange ? (
+              <div
+                ref={fontRef}
+                role="dialog"
+                aria-label="카드 글자 크기"
+                className="nodrag nopan nowheel absolute top-8 right-2 z-30 w-44 p-2.5"
+                style={{ background: 'var(--bs-card)', border: '1px solid var(--bs-border)', borderRadius: 12, boxShadow: 'var(--bs-node-shadow)' }}
+              >
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="글자 작게"
+                    disabled={effectiveFontSize <= MIN_NODE_FONT_SIZE}
+                    className="bs-btn-subtle nodrag nopan inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+                    style={{ color: 'var(--bs-ink)', fontSize: 13 }}
+                    onClick={() => onFontSizeChange(clampNodeFontSize(effectiveFontSize - 1))}
+                  >
+                    -
+                  </button>
+                  <input
+                    type="range"
+                    min={MIN_NODE_FONT_SIZE}
+                    max={MAX_NODE_FONT_SIZE}
+                    step={1}
+                    value={effectiveFontSize}
+                    aria-label="글자 크기"
+                    className="nodrag nopan nowheel min-w-0 flex-1"
+                    onChange={(event) => onFontSizeChange(clampNodeFontSize(Number(event.target.value)))}
+                  />
+                  <button
+                    type="button"
+                    aria-label="글자 크게"
+                    disabled={effectiveFontSize >= MAX_NODE_FONT_SIZE}
+                    className="bs-btn-subtle nodrag nopan inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+                    style={{ color: 'var(--bs-ink)', fontSize: 13 }}
+                    onClick={() => onFontSizeChange(clampNodeFontSize(effectiveFontSize + 1))}
+                  >
+                    +
+                  </button>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between">
+                  <span style={{ color: 'var(--bs-secondary)', fontSize: 11 }}>{effectiveFontSize}px</span>
+                  <button
+                    type="button"
+                    aria-label="기본 글자 크기로"
+                    className="bs-btn-subtle nodrag nopan rounded-md px-1.5 py-0.5"
+                    style={{ color: 'var(--bs-secondary)', fontSize: 11 }}
+                    onClick={() => onFontSizeChange(undefined)}
+                  >
+                    기본
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {menu === 'confirm-delete' ? (
               <div
                 role="dialog"

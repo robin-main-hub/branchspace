@@ -397,8 +397,8 @@ pub fn seed_providers_if_empty(config: &mut AppConfig) {
     if config.default_chat_model.is_none() {
         config.default_chat_model = Some(named_model(
             "anthropic",
-            "claude-sonnet-4-5",
-            "Claude Sonnet 4.5",
+            "claude-sonnet-5-5",
+            "Claude Sonnet 5.5",
         ));
     }
     if config.default_title_model.is_none() {
@@ -411,8 +411,8 @@ pub fn seed_providers_if_empty(config: &mut AppConfig) {
     if config.default_orchestrator_model.is_none() {
         config.default_orchestrator_model = Some(named_model(
             "anthropic",
-            "claude-sonnet-4-5",
-            "Claude Sonnet 4.5",
+            "claude-sonnet-5-5",
+            "Claude Sonnet 5.5",
         ));
     }
 }

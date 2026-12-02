@@ -2562,6 +2562,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Chat(ChatNodeData {
+                font_size: None,
                 chat_mode: ChatMode::Agent,
                 context_mode: ContextMode::Smart,
                 messages,

@@ -133,6 +133,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       api.getAppPaths().catch(() => null),
     ]);
     adopt(config, modelGroups);
+    void get().refreshModels().catch(() => undefined);
   },
   setTheme: (theme) => enqueueConfigWrite(async () => api.configUpdate({ ...get().config, theme })),
   updateConfig: (config) => enqueueConfigWrite(async () => {

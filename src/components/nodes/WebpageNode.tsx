@@ -7,11 +7,13 @@ import { useBoardStore } from '../../store/board-store';
 import { reportModuleError } from '../../store/modules-store';
 import { SafeMarkdown } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
+import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
 export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<string, unknown>, 'webpage'>>) {
   const data = readKind(raw, 'webpage');
+  const updateNodeData = useBoardStore((state) => state.updateNodeData);
   const [url, setUrl] = useState(data?.url ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -69,6 +71,8 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
       title={data.title?.trim() || '웹페이지'}
       minWidth={260}
       minHeight={180}
+      fontSize={data ? readNodeFontSize(data) : undefined}
+      onFontSizeChange={data ? (next) => void updateNodeData(id, withNodeFontSize(data, next)) : undefined}
       menuItems={[
         {
           label: '링크 열기',
@@ -139,7 +143,7 @@ export function WebpageNode({ id, data: raw, selected }: NodeProps<Node<Record<s
           {resolved ? '다시 불러오기' : '불러오기'}
         </button>
       </div>
-      <div className="nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-3 pb-3">
+      <div className="nodrag nowheel nopan overscroll-contain min-h-0 flex-1 overflow-auto px-3 pb-3">
         {error ? <p style={{ color: 'var(--bs-muted)', fontSize: 12 }}>{error}</p> : null}
         {data.markdown ? (
           <div className="bs-prose">

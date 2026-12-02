@@ -640,6 +640,7 @@ mod tests {
                 parent_id: None,
                 style: None,
                 data: NodeData::Page(PageNodeData {
+                    font_size: None,
                     page_id: page_id.to_owned(),
                     title: title.map(str::to_owned),
                 }),

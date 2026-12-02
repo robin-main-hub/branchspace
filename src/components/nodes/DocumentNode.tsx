@@ -10,6 +10,7 @@ import { extractPdfTextAndPages, runLocalOcr } from '../../lib/document-extract'
 import { useBoardStore } from '../../store/board-store';
 import { SafeMarkdown } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
+import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
 
 const icon = { strokeWidth: 1.75, size: 14 } as const;
 
@@ -465,9 +466,11 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
       title={data.meta.displayName || '첨부 파일'}
       minWidth={296}
       minHeight={320}
+      fontSize={data ? readNodeFontSize(data) : undefined}
+      onFontSizeChange={data ? (next) => void updateNodeData(id, withNodeFontSize(data, next)) : undefined}
       onTitleChange={(title) => void updateNodeData(id, { ...data, meta: { ...data.meta, displayName: title } })}
     >
-      <div className="nowheel nopan overscroll-contain flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-3 pb-3">
+      <div className="nodrag nowheel nopan overscroll-contain flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-3 pb-3">
         {showCanvas ? <canvas ref={canvasRef} className="w-full rounded-lg" /> : <canvas ref={canvasRef} className="hidden" />}
         {showBadge ? (
           <div className="flex min-h-48 flex-1 flex-col items-center justify-center gap-3 text-center">
@@ -496,7 +499,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
           </div>
         ) : null}
         {sheet && grid ? (
-          <div className="overflow-auto">
+          <div className="nodrag nowheel nopan overscroll-contain overflow-auto">
             <table className="w-full border-collapse" style={{ fontSize: 12 }}>
               <thead>
                 <tr>

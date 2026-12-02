@@ -9,6 +9,7 @@ import { PageCardBody } from '../../modules/vellote/card/PageCardBody';
 import { MissingPageCard } from '../../modules/vellote/card/MissingPageCard';
 import { getRelatedCandidates } from '../../modules/vellote/canvas/expand-related';
 import { NodeShell, readKind } from './NodeShell';
+import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
 
 export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<string, unknown>, 'page'>>) {
   const data = readKind(raw, 'page');
@@ -17,6 +18,7 @@ export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
   const catalog = useModulesStore((state) => state.statusCatalog);
   const relevance = useModulesStore((state) => state.relevance);
   const document = useBoardStore((state) => state.document);
+  const updateNodeData = useBoardStore((state) => state.updateNodeData);
   const [removedStatus, setRemovedStatus] = useState<string | null>(null);
   useEffect(() => {
     if (!removedStatus) return;
@@ -36,6 +38,8 @@ export function PageNode({ id, data: raw, selected }: NodeProps<Node<Record<stri
 
   return (
     <NodeShell id={id} selected={selected} title={title} hideDuplicate openLabel="열기" minWidth={260} minHeight={180}
+      fontSize={data ? readNodeFontSize(data) : undefined}
+      onFontSizeChange={data ? (next) => void updateNodeData(id, withNodeFontSize(data, next)) : undefined}
       onOpen={open}
       onTitleChange={page ? (next) => {
         const state = useModulesStore.getState();

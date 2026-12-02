@@ -21,11 +21,13 @@ import type { BoardDocument, BoardEdge, BoardNode, BridgeRequest, BridgeResult, 
 import { api, type BoardSummary, type FileGrant } from '../../lib/api';
 import { personaIdFromNode } from '../../lib/chat-persona';
 import { collectAncestorEdgeIds } from '../../lib/context-plan';
+import { resolveChatModel } from '../../modules/chat/model-resolution';
 import { useBoardStore } from '../../store/board-store';
 import { resolvedTheme, useSettingsStore } from '../../store/settings-store';
 import { nodeTypes } from '../nodes';
 import { CustomEdge } from './CustomEdge';
 import { CanvasContextMenus } from './CanvasContextMenus';
+import { CanvasScrollbars } from './CanvasScrollbars';
 import { reportModuleError, useModulesStore } from '../../store/modules-store';
 import { CanvasFilterBar } from '../../modules/vellote/canvas/CanvasFilterBar';
 import { RelevanceEdge } from '../../modules/vellote/canvas/RelevanceEdge';
@@ -356,23 +358,7 @@ function modelForChat(
   groups: ReturnType<typeof useSettingsStore.getState>['modelGroups'],
   config: ReturnType<typeof useSettingsStore.getState>['config'],
 ): ModelConfig {
-  if (chat.providerId && chat.modelId) {
-    const displayName = groups
-      .find((group) => group.id === chat.providerId)
-      ?.models.find((model) => model.modelId === chat.modelId)?.displayName;
-    return {
-      providerId: chat.providerId,
-      modelId: chat.modelId,
-      ...(displayName ? { displayName } : {}),
-    };
-  }
-  return (
-    config.defaultChatModel ?? {
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-5',
-      displayName: 'Claude Sonnet 4.5',
-    }
-  );
+  return resolveChatModel(chat, groups, config);
 }
 
 async function importDroppedGrants(grants: FileGrant[]): Promise<void> {
@@ -1025,6 +1011,7 @@ function CanvasSurface() {
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="var(--bs-dot)" />
       </ReactFlow>
+      <CanvasScrollbars nodes={nodes} />
       {contextMenu && !settingsOpen && !replayOpen && !searchOpen ? (
         <CanvasContextMenus menu={contextMenu} top={menuTop} left={menuLeft} />
       ) : null}

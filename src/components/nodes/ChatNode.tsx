@@ -17,6 +17,7 @@ import {
 } from '../chat/FlushComposer';
 import { MessageItem, messageText } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
+import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
 import { pendingQueue, useModulesStore, reportModuleError } from '../../store/modules-store';
 import { PendingQueueBar } from '../../modules/chat/queue/PendingQueueBar';
 import { autoDrainHaltReason, queueScopeKey, type QueueItem, type LastTurnOutcome } from '../../modules/chat/queue/pending-queue';
@@ -684,7 +685,7 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
     <>
       <div
         ref={scrollerRef}
-        className="nowheel nopan overscroll-contain flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2"
+        className="nodrag nowheel nopan overscroll-contain flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-2"
         role="log"
         aria-live="polite"
       onScroll={(event) => {
@@ -864,6 +865,8 @@ function ChatBody({ id, data: raw, selected, embedded = false }: ChatBodyProps) 
       ]}
       minWidth={420}
       minHeight={380}
+      fontSize={data ? readNodeFontSize(data) : undefined}
+      onFontSizeChange={data ? (next) => void updateNodeData(id, withNodeFontSize(data, next)) : undefined}
       onTitleChange={(title) => void updateNodeData(id, { ...data, title })}
       headerExtra={
         <div className="bs-card-actions">

@@ -604,7 +604,7 @@ function MarkdownCode({ className, children, node }: MarkdownCodeProps) {
   const block = Boolean(language) || source.includes('\n') || (startLine !== undefined && endLine !== undefined && startLine !== endLine);
   if (!block) {
     return (
-      <code className="bs-mono" style={{ background: 'var(--bs-well)', borderRadius: 6, padding: '0 4px' }}>
+      <code className="bs-mono" style={{ background: 'var(--bs-well)', borderRadius: 6, padding: '0 4px', fontSize: 'calc(var(--bs-node-font-size, 13px) - 1px)' }}>
         {children}
       </code>
     );

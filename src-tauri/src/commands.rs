@@ -739,6 +739,35 @@ fn list_models(state: &state::AppState) -> Result<Vec<ModelGroup>, CoreError> {
         .iter()
         .map(static_group)
         .collect::<Vec<_>>();
+    if let Some(default_model) = &config.default_chat_model {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.id == default_model.provider_id)
+        {
+            let custom = config
+                .providers
+                .iter()
+                .any(|provider| provider.id == default_model.provider_id && provider.kind == ProviderKind::Custom);
+            if custom
+                && !group
+                    .models
+                    .iter()
+                    .any(|model| model.model_id == default_model.model_id)
+            {
+                group.models.insert(
+                    0,
+                    CatalogModel {
+                        provider_id: default_model.provider_id.clone(),
+                        model_id: default_model.model_id.clone(),
+                        display_name: default_model
+                            .display_name
+                            .clone()
+                            .unwrap_or_else(|| default_model.model_id.clone()),
+                    },
+                );
+            }
+        }
+    }
     groups.extend(cli_groups());
     Ok(groups)
 }
@@ -772,6 +801,15 @@ async fn refresh_models(
             .get(&provider_account(&provider.id))?
             .map(|value| value.expose_secret().to_owned())
             .unwrap_or_default();
+        let local = matches!(provider.kind, ProviderKind::Ollama | ProviderKind::Custom);
+        let has_base_url = provider
+            .base_url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty());
+        if (!local && secret.trim().is_empty()) || (local && !has_base_url && secret.trim().is_empty()) {
+            groups.push(static_group(provider));
+            continue;
+        }
         let models = providers::list_provider_models(provider, &secret)
             .await
             .unwrap_or_default();
@@ -853,27 +891,21 @@ fn catalog_for(kind: ProviderKind) -> &'static [(&'static str, &'static str)] {
         ProviderKind::Anthropic => &[
             ("claude-opus-5-5", "Claude Opus 5.5"),
             ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
-            ("claude-opus-4-5", "Claude Opus 4.5"),
-            ("claude-sonnet-4-5", "Claude Sonnet 4.5"),
-            ("claude-haiku-4-5", "Claude Haiku 4.5"),
+            ("claude-fable-5-2", "Claude Fable 5.2"),
         ],
         ProviderKind::OpenAi => &[
-            ("gpt-5.1", "GPT-5.1"),
-            ("gpt-5.1-mini", "GPT-5.1 mini"),
-            ("gpt-5.1-nano", "GPT-5.1 nano"),
-            ("gpt-5.4", "GPT-5.4"),
+            ("gpt-6.2-sol", "GPT-6.2 Sol"),
+            ("gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ("gpt-6-luna", "GPT-6 Luna"),
         ],
         ProviderKind::Google => &[
-            ("gemini-2.5-pro", "Gemini 2.5 Pro"),
-            ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            ("gemini-3.5-pro", "Gemini 3.5 Pro"),
+            ("gemini-3.5-flash", "Gemini 3.5 Flash"),
         ],
-        ProviderKind::XAi => &[
-            ("grok-4.7", "Grok 4.7"),
-            ("grok-4", "Grok 4"),
-            ("grok-4-fast", "Grok 4 Fast"),
-        ],
+        ProviderKind::XAi => &[("grok-4.7", "Grok 4.7")],
         ProviderKind::DeepSeek => &[
-            ("deepseek-chat", "DeepSeek Chat"),
+            ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
             ("deepseek-reasoner", "DeepSeek Reasoner"),
         ],
         ProviderKind::Groq => &[
@@ -885,8 +917,9 @@ fn catalog_for(kind: ProviderKind) -> &'static [(&'static str, &'static str)] {
             ("whisper-large-v3", "Whisper Large v3"),
         ],
         ProviderKind::OpenRouter => &[
-            ("openai/gpt-5.1", "GPT-5.1"),
-            ("anthropic/claude-sonnet-4-5", "Claude Sonnet 4.5"),
+            ("anthropic/claude-opus-5-5", "Claude Opus 5.5"),
+            ("openai/gpt-6.2-astra", "GPT-6.2 Astra"),
+            ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
         ],
         ProviderKind::Perplexity => &[("sonar", "Sonar"), ("sonar-pro", "Sonar Pro")],
         ProviderKind::Fal => &[
@@ -899,31 +932,140 @@ fn catalog_for(kind: ProviderKind) -> &'static [(&'static str, &'static str)] {
 }
 
 fn cli_groups() -> Vec<ModelGroup> {
+    let claude_models = vec![
+        catalog("claude-code", "claude-opus-5-5", "Claude Opus 5.5"),
+        catalog("claude-code", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        catalog("claude-code", "claude-fable-5-2", "Claude Fable 5.2"),
+    ];
+    let codex_models = codex_models()
+        .into_iter()
+        .map(|(model_id, display_name)| catalog("codex", &model_id, &display_name))
+        .collect::<Vec<_>>();
     vec![
         ModelGroup {
             id: "claude-code".to_owned(),
             label: "Claude Code".to_owned(),
             kind: ModelGroupKind::ClaudeCode,
-            models: vec![
-                catalog("claude-code", "claude-opus-4-5", "Claude Opus 4.5"),
-                catalog("claude-code", "claude-sonnet-4-5", "Claude Sonnet 4.5"),
-                catalog("claude-code", "claude-haiku-4-5", "Claude Haiku 4.5"),
-                catalog("claude-code", "claude-opus-5-5", "Claude Opus 5.5"),
-                catalog("claude-code", "claude-sonnet-5-5", "Claude Sonnet 5.5"),
-            ],
+            models: claude_models,
         },
         ModelGroup {
             id: "codex".to_owned(),
             label: "Codex".to_owned(),
             kind: ModelGroupKind::Codex,
-            models: vec![
-                catalog("codex", "gpt-5.3-codex", "GPT-5.3 Codex"),
-                catalog("codex", "gpt-5.2-codex", "GPT-5.2 Codex"),
-                catalog("codex", "gpt-5.1-codex", "GPT-5.1 Codex"),
-                catalog("codex", "gpt-5.1-codex-mini", "GPT-5.1 Codex mini"),
-            ],
+            models: codex_models,
         },
     ]
+}
+
+fn codex_models() -> Vec<(String, String)> {
+    codex_cache_paths()
+        .into_iter()
+        .find_map(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .map(|contents| parse_codex_models_cache(&contents))
+                .filter(|models| !models.is_empty())
+        })
+        .unwrap_or_else(|| {
+            [
+                ("gpt-6.2-sol", "GPT-6.2 Sol"),
+                ("gpt-6.2-astra", "GPT-6.2 Astra"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
+                ("gpt-6-luna", "GPT-6 Luna"),
+            ]
+            .into_iter()
+            .map(|(slug, name)| (slug.to_owned(), name.to_owned()))
+            .collect()
+        })
+}
+
+fn codex_cache_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(home) = std::env::var_os("CODEX_HOME") {
+        paths.push(PathBuf::from(home).join("models_cache.json"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.push(PathBuf::from(home).join(".codex").join("models_cache.json"));
+    }
+    paths
+}
+
+const CODEX_FAMILY_ORDER: &[&str] = &["sol", "astra", "terra", "luna"];
+
+fn parse_codex_slug(slug: &str) -> Option<(String, String, Vec<u64>)> {
+    let rest = slug.strip_prefix("gpt-")?;
+    let (version_part, family_part) = rest.rsplit_once('-')?;
+    if family_part.is_empty()
+        || !family_part
+            .chars()
+            .all(|character| character.is_ascii_lowercase())
+    {
+        return None;
+    }
+    if version_part.is_empty() {
+        return None;
+    }
+    let version = version_part
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if version.is_empty() {
+        return None;
+    }
+    Some((family_part.to_owned(), version_part.to_owned(), version))
+}
+
+fn codex_display_name(version_part: &str, family: &str) -> String {
+    let mut chars = family.chars();
+    let capitalized = match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    };
+    format!("GPT-{version_part} {capitalized}")
+}
+
+fn parse_codex_models_cache(contents: &str) -> Vec<(String, String)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(contents) else {
+        return Vec::new();
+    };
+    let Some(items) = value.get("models").and_then(|models| models.as_array()) else {
+        return Vec::new();
+    };
+    let mut best: std::collections::HashMap<String, (Vec<u64>, String, String)> =
+        std::collections::HashMap::new();
+    for item in items {
+        let Some(slug) = item.get("slug").and_then(|slug| slug.as_str()) else {
+            continue;
+        };
+        let slug = slug.trim().to_owned();
+        if slug.is_empty() || slug == "codex-auto-review" {
+            continue;
+        }
+        let Some((family, version_part, version)) = parse_codex_slug(&slug) else {
+            continue;
+        };
+        let replace = match best.get(&family) {
+            Some((current, _, _)) => version > *current,
+            None => true,
+        };
+        if replace {
+            best.insert(family, (version, version_part, slug));
+        }
+    }
+    let mut families: Vec<String> = best.keys().cloned().collect();
+    families.sort_by_key(|family| {
+        CODEX_FAMILY_ORDER
+            .iter()
+            .position(|known| known == family)
+            .unwrap_or(CODEX_FAMILY_ORDER.len() + family.bytes().fold(0usize, |a, b| a.wrapping_add(b as usize)))
+    });
+    families
+        .into_iter()
+        .filter_map(|family| {
+            let (_, version_part, slug) = best.remove(&family)?;
+            Some((slug, codex_display_name(&version_part, &family)))
+        })
+        .collect()
 }
 
 fn catalog(provider_id: &str, model_id: &str, display_name: &str) -> CatalogModel {
@@ -2085,6 +2227,7 @@ async fn save_quick_note(
         parent_id: None,
         style: None,
         data: NodeData::Note(NoteNodeData {
+            font_size: None,
             markdown: text.to_owned(),
             size: NoteSize::Portrait,
             version: 1,
@@ -2963,6 +3106,38 @@ mod tests {
     }
 
     #[test]
+    fn codex_models_cache_keeps_latest_per_family_in_order() {
+        let models = vec![
+            json!({"slug": "gpt-6.2-sol"}),
+            json!({"slug": "gpt-6.2-astra"}),
+            json!({"slug": "gpt-6.1-terra"}),
+            json!({"slug": "gpt-reserve"}),
+            json!({"slug": "gpt-6.1-sol"}),
+            json!({"slug": "gpt-6-astra"}),
+            json!({"slug": "gpt-6-sol"}),
+            json!({"slug": "gpt-6-luna"}),
+            json!({"slug": "gpt-5.6-sol"}),
+            json!({"slug": "gpt-5.6-terra"}),
+            json!({"slug": "gpt-5.6-luna"}),
+            json!({"slug": "codex-auto-review"}),
+        ];
+        let parsed = parse_codex_models_cache(&json!({ "models": models }).to_string());
+        let ids: Vec<&str> = parsed.iter().map(|(slug, _)| slug.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]
+        );
+        let names: Vec<&str> = parsed
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]
+        );
+    }
+
+    #[test]
     fn every_command_is_in_default_capability() {
         let capabilities: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
@@ -3008,6 +3183,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Note(branchspace_core::models::NoteNodeData {
+                font_size: None,
                 markdown: text,
                 size: branchspace_core::models::NoteSize::Portrait,
                 version: 1,
@@ -3415,6 +3591,7 @@ mod tests {
         let board_id = "board-doc";
         let node_id = "node-doc";
         let mut document = DocumentNodeData {
+            font_size: None,
             meta: branchspace_core::models::DocumentMeta {
                 display_name: "old".into(),
                 mime: None,
@@ -3502,6 +3679,7 @@ mod tests {
             parent_id: None,
             style: None,
             data: NodeData::Document(DocumentNodeData {
+                font_size: None,
                 meta: branchspace_core::models::DocumentMeta {
                     display_name: "old".into(),
                     mime: None,

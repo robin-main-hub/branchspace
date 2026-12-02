@@ -2846,6 +2846,7 @@ mod tests {
         node(
             id,
             NodeData::Chat(ChatNodeData {
+                font_size: None,
                 chat_mode: ChatMode::Chat,
                 context_mode: ContextMode::Smart,
                 messages: Vec::new(),
@@ -2867,6 +2868,7 @@ mod tests {
         node(
             id,
             NodeData::Note(NoteNodeData {
+                font_size: None,
                 markdown: markdown.to_owned(),
                 size: NoteSize::Portrait,
                 version: 1,
@@ -2955,6 +2957,7 @@ mod tests {
         document.nodes.push(node(
             "pdf",
             NodeData::Document(DocumentNodeData {
+                font_size: None,
                 meta: DocumentMeta {
                     display_name: "Brief.pdf".to_owned(),
                     mime: Some("application/pdf".to_owned()),
@@ -3001,6 +3004,7 @@ mod tests {
         document.nodes.push(node(
             "pdf",
             NodeData::Document(DocumentNodeData {
+                font_size: None,
                 meta: DocumentMeta {
                     display_name: "Brief.pdf".to_owned(),
                     mime: Some("application/pdf".to_owned()),
@@ -4409,7 +4413,7 @@ input.on("close", () => process.exit(0));"#
             nodes: vec![
                 note_node(
                     "note_secret",
-                    "# 프로젝트 비밀 메모\n검증 코드: BRANCH-EDGE-7749\n담당 프로젝트: 프로젝트 캔버스",
+                    "# 프로젝트 비밀 메모\n검증 코드: BRANCH-EDGE-7749\n담당 프로젝트: 지오라이트 캔버스",
                 ),
                 chat_node("chat_1"),
             ],

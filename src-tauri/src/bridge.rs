@@ -532,6 +532,7 @@ fn node_from_tool(input: &Value) -> Result<branchspace_core::models::BoardNode, 
         "chat" => (
             NodeType::Chat,
             NodeData::Chat(ChatNodeData {
+                font_size: None,
                 chat_mode: ChatMode::Chat,
                 context_mode: ContextMode::Smart,
                 messages: Vec::new(),
@@ -566,6 +567,7 @@ fn node_from_tool(input: &Value) -> Result<branchspace_core::models::BoardNode, 
         _ => (
             NodeType::Note,
             NodeData::Note(NoteNodeData {
+                font_size: None,
                 markdown: input
                     .get("markdown")
                     .and_then(|value| value.as_str())

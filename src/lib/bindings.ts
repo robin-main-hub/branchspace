@@ -19,7 +19,7 @@ export type ChatMessage = { id: string, role: MessageRole, parts: Array<MessageP
 
 export type ChatMode = "agent" | "chat" | "image" | "orchestrator";
 
-export type ChatNodeData = { chatMode: ChatMode, contextMode: ContextMode, messages: Array<ChatMessage>, isStreaming: boolean, title?: string, providerId?: string, modelId?: string, reasoningEffort?: ReasoningEffort, branchFromMessageId?: string, priorMode?: ChatMode, modeSwitched?: boolean, workspaceGrant?: FileGrantId, };
+export type ChatNodeData = { chatMode: ChatMode, contextMode: ContextMode, messages: Array<ChatMessage>, isStreaming: boolean, title?: string, providerId?: string, modelId?: string, reasoningEffort?: ReasoningEffort, branchFromMessageId?: string, priorMode?: ChatMode, modeSwitched?: boolean, workspaceGrant?: FileGrantId, fontSize?: number, };
 
 export type ChatStreamRequest = { boardId: string, nodeId: string, text: string, model: ModelConfig, chatMode: ChatMode, contextMode: ContextMode, baseRevision: number, reasoningEffort?: ReasoningEffort, personaId?: string, subagentDepth?: number, toolHints?: ChatToolHints, };
 
@@ -51,7 +51,7 @@ export type DeckNodeData = { title: string, memberOrder: Array<string>, expanded
 
 export type DocumentMeta = { displayName: string, mime?: string, extension?: string, storageName?: string, byteLen?: number, };
 
-export type DocumentNodeData = { meta: DocumentMeta, spreadsheet?: SpreadsheetPreview, text?: string, };
+export type DocumentNodeData = { meta: DocumentMeta, spreadsheet?: SpreadsheetPreview, text?: string, fontSize?: number, };
 
 export type EdgeStyle = "default" | "straight" | "step" | "smoothstep" | "simplebezier";
 
@@ -103,11 +103,11 @@ export type NodeStyle = { width?: number, height?: number, tint?: string, };
 
 export type NodeType = "chat" | "image" | "document" | "note" | "webpage" | "mediaPost" | "sketch" | "group" | "deck" | "page";
 
-export type NoteNodeData = { markdown: string, size: NoteSize, version: number, };
+export type NoteNodeData = { markdown: string, size: NoteSize, version: number, fontSize?: number, };
 
 export type NoteSize = "portrait" | "letter";
 
-export type PageNodeData = { pageId: string, title?: string, };
+export type PageNodeData = { pageId: string, title?: string, fontSize?: number, };
 
 export type PersonaPrompt = { id: string, name: string, prompt: string, };
 
@@ -169,6 +169,6 @@ export type ViewMode = "canvas" | "linear";
 
 export type Viewport = { x: number, y: number, zoom: number, };
 
-export type WebpageNodeData = { url: string, title?: string, excerpt?: string, markdown?: string, };
+export type WebpageNodeData = { url: string, title?: string, excerpt?: string, markdown?: string, fontSize?: number, };
 
 export type WireProtocol = "chatCompletions" | "responses";
