@@ -1094,6 +1094,18 @@ impl StorageManager {
         self.import_grant(board_id, grant, true)
     }
 
+    /// Persist reader/OCR extracted text for a node. Backs
+    /// `read_node_document_text`, so extracted text automatically feeds
+    /// downstream linked-window context.
+    pub fn write_node_document_text(
+        &self,
+        board_id: &str,
+        node_id: &str,
+        markdown: &str,
+    ) -> Result<(), CoreError> {
+        self.save_processed_markdown(board_id, node_id, markdown)
+    }
+
     pub fn save_processed_markdown(
         &self,
         board_id: &str,

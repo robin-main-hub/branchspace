@@ -8,6 +8,7 @@ import { api } from '../../lib/api';
 import { parseDelimited, serializeDelimited } from '../../lib/delimited';
 import { extractPdfTextAndPages, runLocalOcr } from '../../lib/document-extract';
 import { useBoardStore } from '../../store/board-store';
+import { ReaderPicker } from './ReaderPicker';
 import { SafeMarkdown } from '../chat/MessageItem';
 import { NodeShell, readKind } from './NodeShell';
 import { readNodeFontSize, withNodeFontSize } from '../../lib/node-font-size';
@@ -618,6 +619,7 @@ export function DocumentNode({ id, data: raw, selected }: NodeProps<Node<Record<
           }}
         />
       </div>
+      {data.meta.storageName ? <ReaderPicker boardId={boardId} nodeId={id} /> : null}
     </NodeShell>
   );
 }

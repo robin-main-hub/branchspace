@@ -26,6 +26,39 @@ const MODEL_PATTERN: &str = r"^[A-Za-z0-9._:/-]+$";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliAttachmentKind {
+    Image,
+    Pdf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliAttachment {
+    pub kind: CliAttachmentKind,
+    pub mime: String,
+    pub data_base64: String,
+    pub local_path: PathBuf,
+    pub label: String,
+}
+
+impl CliAttachment {
+    pub fn image(mime: String, data_base64: String, local_path: PathBuf, label: String) -> Self {
+        Self { kind: CliAttachmentKind::Image, mime, data_base64, local_path, label }
+    }
+    pub fn pdf(local_path: PathBuf, label: String) -> Self {
+        Self {
+            kind: CliAttachmentKind::Pdf,
+            mime: "application/pdf".to_owned(),
+            data_base64: String::new(),
+            local_path,
+            label,
+        }
+    }
+    pub fn is_image(&self) -> bool {
+        matches!(self.kind, CliAttachmentKind::Image)
+    }
+}
+
 pub struct CliRun {
     pub prompt: String,
     pub model_id: Option<String>,
@@ -43,6 +76,8 @@ pub struct CliRun {
     pub board_id: Option<String>,
     pub node_id: Option<String>,
     pub extra_mcp: Vec<PreparedMcpServer>,
+    pub attachments: Vec<CliAttachment>,
+    pub extra_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -463,6 +498,40 @@ fn append_nvm_bin_dirs(home: &Path, dirs: &mut Vec<PathBuf>, seen: &mut HashSet<
     }
 }
 
+/// ChatGPT.app bundles codex-cli 0.171.0+ (GPT-6.2 Sol/Astra, GPT-6.1 Terra,
+/// GPT-6 Luna), while the Homebrew codex cask can lag behind (0.154.0).
+/// These candidates stay ahead of `/opt/homebrew/bin/codex` so desktop
+/// refresh, `run_codex_app_server`, and live `model/list` RPC pick up the
+/// newest bundled binary whenever ChatGPT.app is installed. An explicit user
+/// `cli_path` override still wins: it is resolved before this search runs.
+#[cfg(unix)]
+pub fn chatgpt_codex_binary_candidates() -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from(
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    )];
+    if let Some(home) = home_dir() {
+        out.push(
+            home.join(
+                "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+            ),
+        );
+    }
+    out
+}
+
+#[cfg(unix)]
+pub fn chatgpt_codex_search_dirs() -> Vec<PathBuf> {
+    chatgpt_codex_binary_candidates()
+        .into_iter()
+        .filter_map(|binary| {
+            binary
+                .parent()
+                .map(|parent| parent.to_path_buf())
+                .filter(|dir| !dir.as_os_str().is_empty())
+        })
+        .collect()
+}
+
 #[cfg(unix)]
 fn append_caskroom_codex_dirs(dirs: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
     let root = Path::new("/opt/homebrew/Caskroom/codex");
@@ -495,6 +564,9 @@ pub fn enriched_cli_search_dirs() -> Vec<PathBuf> {
     }
     #[cfg(unix)]
     {
+        for dir in chatgpt_codex_search_dirs() {
+            push_unique_path(&mut dirs, &mut seen, dir);
+        }
         for candidate in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"] {
             push_unique_path(&mut dirs, &mut seen, PathBuf::from(candidate));
         }
@@ -556,7 +628,196 @@ pub fn enriched_path_env() -> String {
     }
 }
 
+pub const CODEX_FALLBACK_MODELS: [(&str, &str); 4] = [
+    ("gpt-6-astra", "GPT-6 Astra"),
+    ("gpt-5.6-sol", "GPT-5.6 Sol"),
+    ("gpt-5.6-terra", "GPT-5.6 Terra"),
+    ("gpt-5.6-luna", "GPT-5.6 Luna"),
+];
+
+pub fn codex_fallback_models() -> Vec<(String, String)> {
+    CODEX_FALLBACK_MODELS
+        .iter()
+        .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+        .collect()
+}
+
+const CODEX_LIVE_FAMILY_ORDER: &[&str] = &["sol", "astra", "terra", "luna"];
+
+fn live_slug_parts(slug: &str) -> Option<(String, String, Vec<u64>)> {
+    let rest = slug.strip_prefix("gpt-")?;
+    let (version_part, family_part) = rest.rsplit_once('-')?;
+    if family_part.is_empty()
+        || !family_part.chars().all(|ch| ch.is_ascii_lowercase())
+    {
+        return None;
+    }
+    let version = version_part
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if version.is_empty() {
+        return None;
+    }
+    Some((family_part.to_owned(), version_part.to_owned(), version))
+}
+
+fn live_display_name(version_part: &str, family: &str) -> String {
+    let mut chars = family.chars();
+    let capitalized = match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    };
+    format!("GPT-{version_part} {capitalized}")
+}
+
+/// Parse a codex `model/list` RPC payload. Reads `result.data[]` (falling
+/// back to `data[]` / `models[]`), skips `hidden: true`, and keeps the latest
+/// version per family in sol/astra/terra/luna order.
+pub fn parse_codex_model_list_response(value: &Value) -> Vec<(String, String)> {
+    let result = value.get("result").unwrap_or(value);
+    let items = result
+        .get("data")
+        .or_else(|| value.get("data"))
+        .or_else(|| result.get("models"))
+        .or_else(|| value.get("models"))
+        .and_then(|items| items.as_array());
+    let Some(items) = items else {
+        return Vec::new();
+    };
+    let mut best: std::collections::HashMap<String, (Vec<u64>, String, String)> =
+        std::collections::HashMap::new();
+    for item in items {
+        if item
+            .get("hidden")
+            .or_else(|| item.get("isHidden"))
+            .and_then(|hidden| hidden.as_bool())
+            == Some(true)
+        {
+            continue;
+        }
+        let slug = item
+            .get("slug")
+            .or_else(|| item.get("id"))
+            .or_else(|| item.get("model"))
+            .or_else(|| item.get("name"))
+            .and_then(|slug| slug.as_str())
+            .unwrap_or("")
+            .trim();
+        if slug.is_empty() || slug == "codex-auto-review" {
+            continue;
+        }
+        let Some((family, version_part, version)) = live_slug_parts(slug) else {
+            continue;
+        };
+        let replace = match best.get(&family) {
+            Some((current, _, _)) => version > *current,
+            None => true,
+        };
+        if replace {
+            best.insert(family, (version, version_part, slug.to_owned()));
+        }
+    }
+    let mut families: Vec<String> = best.keys().cloned().collect();
+    families.sort_by_key(|family| {
+        CODEX_LIVE_FAMILY_ORDER
+            .iter()
+            .position(|known| known == family)
+            .unwrap_or(CODEX_LIVE_FAMILY_ORDER.len() + family.len())
+    });
+    families
+        .into_iter()
+        .filter_map(|family| {
+            let (_, version_part, slug) = best.remove(&family)?;
+            Some((slug, live_display_name(&version_part, &family)))
+        })
+        .collect()
+}
+
+/// Query a local `codex app-server` for `initialize` -> `model/list` with a
+/// short timeout. Returns account-allowed models (latest per family).
+pub async fn fetch_codex_live_models(
+    binary: Option<&Path>,
+    timeout: Duration,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let program = match binary {
+        Some(path) => path.to_path_buf(),
+        None => resolve_cli_binary("codex").ok_or(CoreError::ProcessError)?,
+    };
+    let mut command = tokio::process::Command::new(&program);
+    command.args(["app-server"]);
+    configure_child_command(command.as_std_mut());
+    command.kill_on_drop(true);
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::null());
+    command.env_clear();
+    for (key, value) in build_sanitized_env(&[]) {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().map_err(|_| CoreError::ProcessError)?;
+    let mut stdin = child.stdin.take().ok_or(CoreError::ProcessError)?;
+    let stdout = child.stdout.take().ok_or(CoreError::ProcessError)?;
+    let outcome = tokio::time::timeout(timeout, async {
+        let mut reader = tokio::io::BufReader::new(stdout);
+        write_rpc(
+            &mut stdin,
+            1,
+            "initialize",
+            json!({"clientInfo": {"name": "branchspace", "version": "0.1.0"}, "capabilities": {}}),
+        )
+        .await?;
+        let _ = read_simple_response(&mut reader, 1).await?;
+        write_rpc(&mut stdin, 2, "model/list", json!({})).await?;
+        read_simple_response(&mut reader, 2).await
+    })
+    .await
+    .map_err(|_| CoreError::ProcessError)?;
+    let _ = child.kill().await;
+    let payload = outcome.map_err(|_| CoreError::ProcessError)?;
+    let models = parse_codex_model_list_response(&payload);
+    if models.is_empty() {
+        return Err(CoreError::ProcessError);
+    }
+    Ok(models)
+}
+
+async fn read_simple_response(
+    reader: &mut tokio::io::BufReader<ChildStdout>,
+    id: u64,
+) -> Result<Value, CoreError> {
+    use tokio::io::AsyncBufReadExt;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).await.map_err(|_| CoreError::ProcessError)?;
+        if n == 0 {
+            return Err(CoreError::ProcessError);
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line.trim_end()) else {
+            continue;
+        };
+        if value.get("method").is_some() && value.get("id").is_some() {
+            continue;
+        }
+        if json_id(&value) == Some(id) {
+            if value.get("error").is_some() {
+                return Err(CoreError::ProcessError);
+            }
+            return Ok(value);
+        }
+    }
+}
+
 pub fn resolve_cli_binary(name: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    if name == "codex" {
+        for candidate in chatgpt_codex_binary_candidates() {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
     let names = cli_binary_names(name);
     enriched_cli_search_dirs().into_iter().find_map(|dir| {
         names.iter().find_map(|candidate_name| {
@@ -697,6 +958,21 @@ pub fn claude_command_args_with_options(
         return Err(CoreError::ProcessError);
     }
     Ok(args)
+}
+
+pub fn claude_extra_dir_args(extra_dirs: &[PathBuf]) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for dir in extra_dirs {
+        let text = dir.display().to_string();
+        if text.trim().is_empty() || seen.iter().any(|seen_dir| seen_dir == &text) {
+            continue;
+        }
+        seen.push(text.clone());
+        out.push("--add-dir".to_owned());
+        out.push(text);
+    }
+    out
 }
 
 fn validate_claude_max_turns(max_turns: u32) -> Result<(), CoreError> {
@@ -951,7 +1227,8 @@ pub async fn run_claude_code_with_options(
         &run.extra_mcp,
     )?;
     let _cleanup = RemoveFile(config_path.clone());
-    let args = claude_command_args_with_options(&config_path, run.model_id.as_deref(), &options)?;
+    let mut args = claude_command_args_with_options(&config_path, run.model_id.as_deref(), &options)?;
+    args.extend(claude_extra_dir_args(&run.extra_dirs));
     let mut env = build_sanitized_env(&[("MCP_TOOL_TIMEOUT", "900000")]);
     env.retain(|(key, _)| key != "MCP_TOOL_TIMEOUT");
     env.push(("MCP_TOOL_TIMEOUT".to_owned(), "900000".to_owned()));
@@ -964,7 +1241,7 @@ pub async fn run_claude_code_with_options(
         pid: pgid,
         armed: true,
     };
-    let prompt = claude_prompt_line(&run.prompt)?;
+    let prompt = claude_prompt_line_with_attachments(&run.prompt, &run.attachments)?;
     let mut stdin = child.stdin.take().ok_or(CoreError::ProcessError)?;
     let write_result = stdin
         .write_all(&prompt)
@@ -1215,17 +1492,62 @@ fn prepared_mcp_json(server: &PreparedMcpServer) -> Option<Value> {
     }
 }
 
-fn claude_prompt_line(prompt: &str) -> Result<Vec<u8>, CoreError> {
-    let value = json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": [{"type": "text", "text": prompt}]
+pub fn claude_prompt_line(prompt: &str) -> Result<Vec<u8>, CoreError> {
+    claude_prompt_line_with_attachments(prompt, &[])
+}
+
+pub fn claude_prompt_line_with_attachments(
+    prompt: &str,
+    attachments: &[CliAttachment],
+) -> Result<Vec<u8>, CoreError> {
+    let images: Vec<&CliAttachment> =
+        attachments.iter().filter(|attachment| attachment.is_image()).collect();
+    let value = if images.is_empty() {
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "text", "text": prompt}]
+            }
+        })
+    } else {
+        let mut content = Vec::new();
+        for image in images {
+            content.push(json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.mime,
+                    "data": image.data_base64,
+                }
+            }));
         }
-    });
+        content.push(json!({"type": "text", "text": prompt}));
+        json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": content,
+            }
+        })
+    };
     let mut line = serde_json::to_vec(&value).map_err(|_| CoreError::SerializationError)?;
     line.push(b'\n');
     Ok(line)
+}
+
+pub fn codex_turn_input(prompt: &str, attachments: &[CliAttachment]) -> Value {
+    let mut input = Vec::new();
+    for attachment in attachments {
+        if attachment.is_image() {
+            input.push(json!({
+                "type": "localImage",
+                "path": attachment.local_path.to_string_lossy(),
+            }));
+        }
+    }
+    input.push(json!({"type": "text", "text": prompt}));
+    Value::Array(input)
 }
 
 async fn read_claude_stdout(
@@ -1422,7 +1744,7 @@ async fn drive_codex(
         .to_owned();
     let mut turn = json!({
         "threadId": thread_id,
-        "input": [{"type": "text", "text": run.prompt}],
+        "input": codex_turn_input(&run.prompt, &run.attachments),
     });
     if let Some(model_id) = run.model_id.as_deref() {
         turn["model"] = json!(model_id);
@@ -2148,6 +2470,108 @@ mod tests {
     }
 
     #[test]
+    fn claude_prompt_line_keeps_legacy_format_without_images() {
+        let bytes = claude_prompt_line("hello").expect("line");
+        let value: Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(
+            value,
+            json!({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "hello"}]
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn claude_prompt_line_with_images_builds_image_plus_text_array() {
+        let attachments = vec![CliAttachment::image(
+            "image/png".to_owned(),
+            "QUJD".to_owned(),
+            PathBuf::from("/tmp/red.png"),
+            "Red".to_owned(),
+        )];
+        let bytes =
+            claude_prompt_line_with_attachments("describe", &attachments).expect("line");
+        let value: Value = serde_json::from_slice(&bytes).expect("json");
+        let content = value
+            .pointer("/message/content")
+            .and_then(|content| content.as_array())
+            .expect("content array");
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], json!("image"));
+        assert_eq!(content[0]["source"]["type"], json!("base64"));
+        assert_eq!(content[0]["source"]["media_type"], json!("image/png"));
+        assert_eq!(content[0]["source"]["data"], json!("QUJD"));
+        assert_eq!(content[1], json!({"type": "text", "text": "describe"}));
+    }
+
+    #[test]
+    fn codex_turn_input_builds_local_image_plus_text_array() {
+        let attachments = vec![CliAttachment::image(
+            "image/png".to_owned(),
+            "QUJD".to_owned(),
+            PathBuf::from("/tmp/red.png"),
+            "Red".to_owned(),
+        )];
+        let input = codex_turn_input("describe", &attachments);
+        let items = input.as_array().expect("array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["type"], json!("localImage"));
+        assert_eq!(items[0]["path"], json!("/tmp/red.png"));
+        assert_eq!(items[1], json!({"type": "text", "text": "describe"}));
+        let empty = codex_turn_input("describe", &[]);
+        assert_eq!(empty, json!([{"type": "text", "text": "describe"}]));
+    }
+
+    #[test]
+    fn claude_extra_dirs_are_deduplicated() {
+        let args = claude_extra_dir_args(&[
+            PathBuf::from("/tmp/assets"),
+            PathBuf::from("/tmp/assets"),
+            PathBuf::from("/tmp/files"),
+        ]);
+        assert_eq!(
+            args,
+            vec![
+                "--add-dir".to_owned(),
+                "/tmp/assets".to_owned(),
+                "--add-dir".to_owned(),
+                "/tmp/files".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_model_list_parser_keeps_latest_per_family_and_skips_hidden() {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "data": [
+                    {"id": "gpt-5.6-sol", "hidden": false},
+                    {"id": "gpt-6-astra", "hidden": false},
+                    {"id": "gpt-6.2-sol", "hidden": false},
+                    {"id": "gpt-5.6-terra", "hidden": false},
+                    {"id": "gpt-5.6-luna", "hidden": true},
+                    {"id": "gpt-5.6-luna", "hidden": false},
+                    {"id": "codex-auto-review", "hidden": false},
+                    {"id": "gpt-reserve", "hidden": false},
+                ]
+            }
+        });
+        let parsed = parse_codex_model_list_response(&payload);
+        let ids: Vec<&str> = parsed.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["gpt-6.2-sol", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-luna"]
+        );
+        assert!(parsed.iter().all(|(_, name)| name.starts_with("GPT-")));
+    }
+
+    #[test]
     fn model_ids_and_sanitized_env() {
         assert!(validate_model_id("gpt-4o").is_ok());
         assert!(validate_model_id("claude-sonnet-4-5").is_ok());
@@ -2336,6 +2760,8 @@ mod tests {
                 board_id: None,
                 node_id: None,
                 extra_mcp: Vec::new(),
+                attachments: Vec::new(),
+                extra_dirs: Vec::new(),
             },
             ClaudeCodeOptions {
                 permission_mode: ClaudePermissionMode::Plan,
@@ -2401,6 +2827,8 @@ done
                 board_id: Some("board-1".into()),
                 node_id: Some("node-1".into()),
                 extra_mcp: Vec::new(),
+                attachments: Vec::new(),
+                extra_dirs: Vec::new(),
             },
             CodexOptions {
                 approval_policy: CodexApprovalPolicy::Never,
@@ -2605,6 +3033,57 @@ done
         assert!(label.is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn chatgpt_codex_binary_prefers_bundled_app_over_homebrew() {
+        let candidates = chatgpt_codex_binary_candidates();
+        assert!(
+            candidates.len() >= 2,
+            "expected system + user ChatGPT.app candidates"
+        );
+        assert_eq!(
+            candidates[0],
+            PathBuf::from(
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+            )
+        );
+        assert!(
+            candidates[1].ends_with(
+                "Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+            ),
+            "second candidate must be the user Applications copy"
+        );
+        let dirs = enriched_cli_search_dirs();
+        // PATH entries are pushed first (deduped), so the entries we add
+        // ourselves start right after them. The ChatGPT.app dir must head
+        // that suffix, ahead of the Homebrew fallbacks.
+        let mut seen = HashSet::new();
+        let mut path_unique_len = 0;
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path) {
+                if dir.as_os_str().is_empty() {
+                    continue;
+                }
+                if seen.insert(dir) {
+                    path_unique_len += 1;
+                }
+            }
+        }
+        let chatgpt_dir = chatgpt_codex_search_dirs()
+            .into_iter()
+            .next()
+            .expect("expected a ChatGPT.app codex dir");
+        assert_eq!(
+            dirs.get(path_unique_len),
+            Some(&chatgpt_dir),
+            "ChatGPT.app codex dir must head the non-PATH suffix, before Homebrew"
+        );
+        assert!(
+            dirs.contains(&PathBuf::from("/opt/homebrew/bin")),
+            "enriched dirs must still contain /opt/homebrew/bin as fallback"
+        );
+    }
+
     #[test]
     fn resolve_cli_binary_with_override_prefers_existing_file() {
         let path =
@@ -2651,6 +3130,8 @@ done
             board_id: None,
             node_id: None,
             extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
         })
         .await
         .expect("claude");
@@ -2746,6 +3227,8 @@ done
             board_id: Some("board-1".into()),
             node_id: Some("node-1".into()),
             extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
         })
         .await
         .expect("codex");
@@ -2794,6 +3277,8 @@ done
             board_id: Some("board-1".into()),
             node_id: Some("node-1".into()),
             extra_mcp: Vec::new(),
+            attachments: Vec::new(),
+            extra_dirs: Vec::new(),
         }
     }
 

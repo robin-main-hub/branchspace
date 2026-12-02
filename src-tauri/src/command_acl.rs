@@ -60,6 +60,7 @@ pub const TAURI_COMMANDS: &[&str] = &[
     "open_external_url",
     "reveal_node_file",
     "open_node_file",
+    "node_extract_with_reader",
     "save_text_export",
     "export_node_asset",
     "approvals_list_pending",

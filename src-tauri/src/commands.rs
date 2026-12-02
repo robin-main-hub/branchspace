@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
 };
 
+use branchspace_core::cli_agents;
 use branchspace_core::error::{CoreError, CoreErrorPayload};
 use branchspace_core::extractors::{self, WebpageExtract};
 use branchspace_core::models::{
@@ -815,6 +816,12 @@ async fn refresh_models(
             .unwrap_or_default();
         groups.push(group_from_live(provider, models));
     }
+    if matches!(provider_id, None | Some("codex")) {
+        // Refresh live Codex models in the background of a manual refresh;
+        // a 4s RPC failure simply keeps the cached/fallback list.
+        let live = refresh_codex_live_models().await;
+        let _ = live;
+    }
     match provider_id {
         None => groups.extend(cli_groups()),
         Some("claude-code") => {
@@ -957,7 +964,62 @@ fn cli_groups() -> Vec<ModelGroup> {
     ]
 }
 
+type CodexLiveEntry = (Vec<(String, String)>, std::time::Instant);
+
+static CODEX_LIVE_CACHE: std::sync::OnceLock<std::sync::Mutex<CodexLiveEntry>> =
+    std::sync::OnceLock::new();
+
+const CODEX_LIVE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+pub fn codex_live_models_cached() -> Option<Vec<(String, String)>> {
+    CODEX_LIVE_CACHE
+        .get()
+        .and_then(|guard| guard.lock().ok())
+        .and_then(|entry| {
+            if entry.1.elapsed() < CODEX_LIVE_TTL {
+                Some(entry.0.clone())
+            } else {
+                None
+            }
+        })
+}
+
+pub fn store_codex_live_models(models: Vec<(String, String)>) {
+    let guard = CODEX_LIVE_CACHE.get_or_init(|| std::sync::Mutex::new((Vec::new(), std::time::Instant::now() - CODEX_LIVE_TTL * 2)));
+    if let Ok(mut entry) = guard.lock() {
+        *entry = (models, std::time::Instant::now());
+    }
+}
+
+/// Query the local `codex app-server` `model/list` RPC with a short timeout
+/// and cache the account-allowed models in memory. Falls back to the
+/// built-in list when the RPC is unreachable.
+pub async fn refresh_codex_live_models() -> Vec<(String, String)> {
+    let binary = branchspace_core::cli_agents::resolve_cli_binary("codex");
+    let fetched = match binary {
+        Some(program) => {
+            branchspace_core::cli_agents::fetch_codex_live_models(
+                Some(program.as_path()),
+                std::time::Duration::from_secs(4),
+            )
+            .await
+            .ok()
+        }
+        None => None,
+    };
+    match fetched {
+        Some(models) if !models.is_empty() => {
+            store_codex_live_models(models.clone());
+            models
+        }
+        _ => codex_models(),
+    }
+}
+
 fn codex_models() -> Vec<(String, String)> {
+    if let Some(live) = codex_live_models_cached() {
+        return live;
+    }
     codex_cache_paths()
         .into_iter()
         .find_map(|path| {
@@ -967,15 +1029,7 @@ fn codex_models() -> Vec<(String, String)> {
                 .filter(|models| !models.is_empty())
         })
         .unwrap_or_else(|| {
-            [
-                ("gpt-6.2-sol", "GPT-6.2 Sol"),
-                ("gpt-6.2-astra", "GPT-6.2 Astra"),
-                ("gpt-6.1-terra", "GPT-6.1 Terra"),
-                ("gpt-6-luna", "GPT-6 Luna"),
-            ]
-            .into_iter()
-            .map(|(slug, name)| (slug.to_owned(), name.to_owned()))
-            .collect()
+            branchspace_core::cli_agents::codex_fallback_models()
         })
 }
 
@@ -1380,6 +1434,7 @@ pub(crate) async fn import_node_files(
     let document = import_files(&state, &board_id, &node_id, &grant_ids, base_revision)
         .await
         .map_err(|error| error.payload())?;
+    maybe_kick_pdf_os_ocr(&state, &board_id, &node_id, &document);
     state.sync.trigger_auto_push(
         app,
         Arc::clone(&state.storage),
@@ -1387,6 +1442,76 @@ pub(crate) async fn import_node_files(
         board_id,
     );
     Ok(document)
+}
+
+/// Fire-and-forget OS OCR for freshly imported PDFs with no extracted text.
+/// Never blocks the import; a timeout bounds the background run and failures
+/// are silently dropped (the reader command remains available on demand).
+fn maybe_kick_pdf_os_ocr(
+    state: &state::AppState,
+    board_id: &str,
+    node_id: &str,
+    document: &BoardDocument,
+) {
+    let node = document
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id);
+    let Some(node) = node else {
+        return;
+    };
+    let NodeData::Document(document_node) = &node.data else {
+        return;
+    };
+    if document_node.text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+        return;
+    }
+    if state
+        .storage
+        .read_node_document_text(board_id, node_id)
+        .is_ok_and(|cached| !cached.trim().is_empty())
+    {
+        return;
+    }
+    let is_pdf = document_node
+        .meta
+        .extension
+        .as_deref()
+        .map(|extension| extension.trim_start_matches('.'))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        || document_node
+            .meta
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"));
+    if !is_pdf {
+        return;
+    }
+    let storage_name = match document_node.meta.storage_name.clone() {
+        Some(name) if !name.is_empty() => name,
+        _ => return,
+    };
+    let storage = Arc::clone(&state.storage);
+    let board_id = board_id.to_owned();
+    let node_id = node_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let path = match storage.resolve_board_asset_path(&board_id, "files", &storage_name) {
+            Ok(path) => path,
+            Err(_) => return,
+        };
+        let ocr = tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            crate::ocr::extract_with_os_ocr(&path, true),
+        )
+        .await;
+        let Ok(Ok(text)) = ocr else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let _ = storage.write_node_document_text(&board_id, &node_id, &text);
+    });
 }
 
 async fn import_files(
@@ -3089,6 +3214,370 @@ pub(crate) fn startup_shortcut_target(shortcut: &str) -> Option<&str> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeReaderResult {
+    pub text: String,
+    pub byte_len: usize,
+    pub reader_label: String,
+    pub cached: bool,
+}
+
+const READER_IMAGE_MAX_BYTES: usize = 5 * 1024 * 1024;
+const READER_PDF_MAX_BYTES: usize = 12 * 1024 * 1024;
+
+fn reader_extraction_prompt(display_name: &str, is_pdf: bool) -> String {
+    let kind = if is_pdf { "PDF document" } else { "image" };
+    format!(
+        "Extract all text, tables, numbers, and key visual/structural details from this {kind} ('{display_name}') in clean Korean/original-language Markdown so downstream AI agents can read it accurately without re-parsing the file. Preserve reading order and table structure."
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn node_extract_with_reader(
+    state: State<'_, state::AppState>,
+    board_id: String,
+    node_id: String,
+    reader_mode: String,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+) -> Result<NodeReaderResult, CoreErrorPayload> {
+    ok(extract_with_reader(
+        &state,
+        &board_id,
+        &node_id,
+        &reader_mode,
+        provider_id.as_deref(),
+        model_id.as_deref(),
+    )
+    .await)
+}
+
+async fn extract_with_reader(
+    state: &state::AppState,
+    board_id: &str,
+    node_id: &str,
+    reader_mode: &str,
+    provider_id: Option<&str>,
+    model_id: Option<&str>,
+) -> Result<NodeReaderResult, CoreError> {
+    validate_entity_id(board_id)?;
+    validate_entity_id(node_id)?;
+    let board = state.storage.load_board(board_id).await?;
+    let node = board
+        .nodes
+        .iter()
+        .find(|node| node.id == node_id)
+        .ok_or(CoreError::InvalidId)?;
+    let (folder, storage_name, display_name, is_pdf, mime) = match &node.data {
+        NodeData::Document(document) => {
+            let storage_name = document
+                .meta
+                .storage_name
+                .clone()
+                .filter(|name| !name.is_empty())
+                .ok_or(CoreError::InvalidId)?;
+            let is_pdf = document
+                .meta
+                .extension
+                .as_deref()
+                .map(|extension| extension.trim_start_matches('.'))
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+                || document
+                    .meta
+                    .mime
+                    .as_deref()
+                    .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"));
+            (
+                "files",
+                storage_name,
+                document.meta.display_name.clone(),
+                is_pdf,
+                document
+                    .meta
+                    .mime
+                    .clone()
+                    .unwrap_or_else(|| "application/pdf".to_owned()),
+            )
+        }
+        NodeData::Image(image) => {
+            let storage_name = image
+                .storage_name
+                .clone()
+                .filter(|name| !name.is_empty() && !name.starts_with("data:"))
+                .ok_or(CoreError::InvalidId)?;
+            let mime = storage_name
+                .rsplit('.')
+                .next()
+                .map(str::to_ascii_lowercase)
+                .and_then(|ext| match ext.as_str() {
+                    "png" => Some("image/png".to_owned()),
+                    "jpg" | "jpeg" => Some("image/jpeg".to_owned()),
+                    "gif" => Some("image/gif".to_owned()),
+                    "webp" => Some("image/webp".to_owned()),
+                    _ => None,
+                })
+                .ok_or(CoreError::InvalidId)?;
+            (
+                "images",
+                storage_name,
+                image.alt.clone().unwrap_or_else(|| "image".to_owned()),
+                false,
+                mime,
+            )
+        }
+        _ => return Err(CoreError::InvalidId),
+    };
+    if let Ok(cached) = state
+        .storage
+        .read_node_document_text(board_id, node_id)
+    {
+        if !cached.trim().is_empty() {
+            return Ok(NodeReaderResult {
+                byte_len: cached.len(),
+                text: cached,
+                reader_label: "cache".to_owned(),
+                cached: true,
+            });
+        }
+    }
+    let asset_path = state
+        .storage
+        .resolve_board_asset_path(board_id, folder, &storage_name)?;
+    let (reader_label, text) = match reader_mode {
+        "os-ocr" => (
+            "os-ocr".to_owned(),
+            crate::ocr::extract_with_os_ocr(&asset_path, is_pdf).await?,
+        ),
+        "ai" => {
+            let provider_id = provider_id.ok_or(CoreError::ProviderError)?;
+            let model_id = model_id.ok_or(CoreError::ProviderError)?;
+            let prompt = reader_extraction_prompt(&display_name, is_pdf);
+            let text = run_reader_ai(
+                state,
+                ReaderAiInput {
+                    board_id,
+                    node_id,
+                    asset_path: &asset_path,
+                    display_name: &display_name,
+                    mime: &mime,
+                    is_pdf,
+                    provider_id,
+                    model_id,
+                    prompt: &prompt,
+                },
+            )
+            .await?;
+            (format!("ai:{provider_id}/{model_id}"), text)
+        }
+        _ => return Err(CoreError::InvalidId),
+    };
+    if text.trim().is_empty() {
+        return Err(CoreError::ProcessError);
+    }
+    state
+        .storage
+        .write_node_document_text(board_id, node_id, &text)?;
+    Ok(NodeReaderResult {
+        byte_len: text.len(),
+        text,
+        reader_label,
+        cached: false,
+    })
+}
+
+struct ReaderAiInput<'a> {
+    board_id: &'a str,
+    node_id: &'a str,
+    asset_path: &'a std::path::Path,
+    display_name: &'a str,
+    mime: &'a str,
+    is_pdf: bool,
+    provider_id: &'a str,
+    model_id: &'a str,
+    prompt: &'a str,
+}
+
+async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Result<String, CoreError> {
+    let ReaderAiInput {
+        board_id,
+        node_id,
+        asset_path,
+        display_name,
+        mime,
+        is_pdf,
+        provider_id,
+        model_id,
+        prompt,
+    } = input;
+    let bytes = tokio::fs::read(asset_path).await.map_err(|_| CoreError::IoError)?;
+    if provider_id == "claude-code" || provider_id == "codex" {
+        let cap = if is_pdf {
+            READER_PDF_MAX_BYTES
+        } else {
+            READER_IMAGE_MAX_BYTES
+        };
+        if bytes.len() > cap {
+            return Err(CoreError::ProcessError);
+        }
+        let mut attachments = Vec::new();
+        let mut extra_dirs = Vec::new();
+        if let Some(parent) = asset_path.parent() {
+            extra_dirs.push(parent.to_path_buf());
+        }
+        if !is_pdf {
+            attachments.push(cli_agents::CliAttachment::image(
+                mime.to_owned(),
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
+                asset_path.to_path_buf(),
+                display_name.to_owned(),
+            ));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let kind = if provider_id == "claude-code" {
+            branchspace_core::models::CliAgentKind::ClaudeCode
+        } else {
+            branchspace_core::models::CliAgentKind::Codex
+        };
+        let approvals = std::sync::Arc::clone(&state.approvals);
+        let workspace = state
+            .storage
+            .resolve_node_workspace(board_id, node_id, None)
+            .unwrap_or_else(|_| state.storage.config_root().to_path_buf());
+        let run = cli_agents::CliRun {
+            prompt: prompt.to_owned(),
+            model_id: Some(model_id.to_owned()),
+            board_mcp_url: format!("http://{}/mcp/board", state.board_mcp.addr()),
+            board_mcp_token: uuid::Uuid::new_v4().to_string(),
+            turn_id: uuid::Uuid::new_v4().to_string(),
+            events: tx,
+            cancel: cancel_rx,
+            cancel_notify: notify,
+            binary: None,
+            approvals,
+            mcp_config_dir: Some(state.storage.config_root().to_path_buf()),
+            workspace_dir: Some(workspace),
+            reaper: Some(state.reaper.clone()),
+            board_id: Some(board_id.to_owned()),
+            node_id: Some(node_id.to_owned()),
+            extra_mcp: Vec::new(),
+            attachments,
+            extra_dirs,
+        };
+        let config = crate::state::load_public_config_for(state).ok();
+        let run_result = match kind {
+            branchspace_core::models::CliAgentKind::ClaudeCode => match config
+                .as_ref()
+                .and_then(|config| config.claude_code_options.clone())
+            {
+                Some(options) => {
+                    cli_agents::run_claude_code_with_options(run, options).await
+                }
+                None => cli_agents::run_claude_code(run).await,
+            },
+            branchspace_core::models::CliAgentKind::Codex => match config
+                .as_ref()
+                .and_then(|config| config.codex_options.clone())
+            {
+                Some(options) => {
+                    cli_agents::run_codex_app_server_with_options(run, options).await
+                }
+                None => cli_agents::run_codex_app_server(run).await,
+            },
+        };
+        drop(run_result);
+        let mut text = String::new();
+        while let Some(event) = rx.recv().await {
+            match event {
+                branchspace_core::models::StreamEvent::TextDelta { text: delta } => {
+                    text.push_str(&delta);
+                }
+                branchspace_core::models::StreamEvent::Done { .. } => break,
+                branchspace_core::models::StreamEvent::Error { message } => {
+                    if text.trim().is_empty() {
+                        return Err(CoreError::ProcessError);
+                    }
+                    let _ = message;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if text.trim().is_empty() {
+            return Err(CoreError::ProcessError);
+        }
+        return Ok(text);
+    }
+    let config = crate::state::load_public_config_for(state)?;
+    let provider = config
+        .providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .cloned()
+        .ok_or(CoreError::ProviderError)?;
+    let secret = state
+        .secrets
+        .get(&provider_account(&provider.id))?
+        .map(|value| value.expose_secret().to_owned())
+        .unwrap_or_default();
+    let cap = if is_pdf {
+        READER_PDF_MAX_BYTES
+    } else {
+        READER_IMAGE_MAX_BYTES
+    };
+    if bytes.len() > cap {
+        return Err(CoreError::ProcessError);
+    }
+    let message = branchspace_core::providers::ProviderMessage {
+        role: "user".to_owned(),
+        content: prompt.to_owned(),
+        attachments: vec![branchspace_core::providers::ChatAttachment {
+            label: display_name.to_owned(),
+            mime_type: mime.to_owned(),
+            bytes,
+        }],
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let control = branchspace_core::providers::StreamControl {
+        cancel: cancel_rx,
+        notify: std::sync::Arc::new(tokio::sync::Notify::new()),
+        reasoning_effort: None,
+    };
+    let provider_clone = provider.clone();
+    let secret_clone = secret.clone();
+    let model_owned = model_id.to_owned();
+    let producer = tokio::spawn(async move {
+        branchspace_core::providers::stream_chat(
+            &provider_clone,
+            &secret_clone,
+            &model_owned,
+            std::slice::from_ref(&message),
+            tx,
+            control,
+        )
+        .await
+    });
+    let mut text = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            branchspace_core::models::StreamEvent::TextDelta { text: delta } => {
+                text.push_str(&delta);
+            }
+            branchspace_core::models::StreamEvent::Done { .. } => break,
+            branchspace_core::models::StreamEvent::Error { .. } => break,
+            _ => {}
+        }
+    }
+    let _ = producer.await;
+    if text.trim().is_empty() {
+        return Err(CoreError::ProcessError);
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3200,11 +3689,11 @@ mod tests {
     #[test]
     fn command_names_cover_the_api_surface() {
         let command_names = crate::command_acl::COMMAND_NAMES;
-        assert_eq!(command_names.len(), 101);
+        assert_eq!(command_names.len(), 102);
         let mut unique = command_names.to_vec();
         unique.sort_unstable();
         unique.dedup();
-        assert_eq!(unique.len(), 101);
+        assert_eq!(unique.len(), 102);
         let source = include_str!("lib.rs");
         let registered = source
             .lines()
@@ -3213,7 +3702,7 @@ mod tests {
                 trimmed.starts_with("commands::") || trimmed.starts_with("module_commands::")
             })
             .count();
-        assert_eq!(registered, 101);
+        assert_eq!(registered, 102);
         for name in command_names {
             assert!(
                 source.contains(&format!("commands::{name}"))

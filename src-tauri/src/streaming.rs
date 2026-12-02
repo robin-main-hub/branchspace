@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use branchspace_core::board_mcp::BoardSession;
 use branchspace_core::cli_agents::{
     run_claude_code, run_claude_code_with_options, run_codex_app_server,
-    run_codex_app_server_with_options, CliRun, PreparedMcpServer,
+    run_codex_app_server_with_options, CliAttachment, CliRun, PreparedMcpServer,
 };
-use branchspace_core::context::render_board_context_md;
+use branchspace_core::context::render_board_context_md_prioritized;
 use branchspace_core::error::CoreError;
 use branchspace_core::mcp_client::{self, RemoteMcp, StdioMcpPool};
 use branchspace_core::models::{
@@ -234,10 +235,15 @@ impl ChatAssetReader for &AppState {
     }
 }
 
+pub const CLI_ATTACHMENT_MAX_IMAGES: usize = 4;
+pub const CLI_ATTACHMENT_MAX_BYTES: usize = 5 * 1024 * 1024;
+
 fn cli_attachment_skips(
     board: &branchspace_core::models::BoardDocument,
     source_ids: &[String],
 ) -> CollectedAttachments {
+    // Images are now delivered to CLI agents via CliAttachment blocks; only
+    // report nodes that can never be delivered (empty storage names).
     let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
         .nodes
         .iter()
@@ -253,50 +259,24 @@ fn cli_attachment_skips(
                 if image
                     .storage_name
                     .as_deref()
-                    .is_some_and(|name| !name.is_empty())
+                    .is_none_or(|name| name.is_empty())
                 {
                     skipped.push((
                         image.alt.clone().unwrap_or_else(|| "image".to_owned()),
-                        "CLI agent providers do not support direct binary attachments".to_owned(),
+                        "image has no stored file to send".to_owned(),
                     ));
                 }
             }
-            NodeData::Sketch(sketch) => {
+            NodeData::Sketch(sketch)
                 if sketch
                     .storage_name
                     .as_deref()
-                    .is_some_and(|name| !name.is_empty())
-                {
-                    skipped.push((
-                        format!("[sketch: {} strokes]", sketch.strokes.len()),
-                        "CLI agent providers do not support direct binary attachments".to_owned(),
-                    ));
-                }
-            }
-            NodeData::Document(document) => {
-                let is_pdf = document
-                    .meta
-                    .extension
-                    .as_deref()
-                    .map(|extension| extension.trim_start_matches('.'))
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-                    || document
-                        .meta
-                        .mime
-                        .as_deref()
-                        .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"));
-                if is_pdf
-                    && document
-                        .meta
-                        .storage_name
-                        .as_deref()
-                        .is_some_and(|name| !name.is_empty())
-                {
-                    skipped.push((
-                        document.meta.display_name.clone(),
-                        "CLI agent providers do not support direct binary attachments".to_owned(),
-                    ));
-                }
+                    .is_none_or(|name| name.is_empty()) =>
+            {
+                skipped.push((
+                    format!("[sketch: {} strokes]", sketch.strokes.len()),
+                    "sketch has no stored file to send".to_owned(),
+                ));
             }
             _ => {}
         }
@@ -305,6 +285,285 @@ fn cli_attachment_skips(
         attachments: Vec::new(),
         skipped,
     }
+}
+
+fn node_is_pdf(document: &branchspace_core::models::DocumentNodeData) -> bool {
+    document
+        .meta
+        .extension
+        .as_deref()
+        .map(|extension| extension.trim_start_matches('.'))
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+        || document
+            .meta
+            .mime
+            .as_deref()
+            .is_some_and(|mime| mime.to_ascii_lowercase().contains("pdf"))
+}
+
+fn board_asset_dir(
+    state: &AppState,
+    board_id: &str,
+    folder: &str,
+) -> Option<PathBuf> {
+    let root = state.storage.data_root();
+    let rel = std::path::Path::new("boards").join(board_id).join(folder);
+    let full = root.join(&rel);
+    full.is_dir().then_some(full)
+}
+
+fn push_cli_image(
+    images: &mut Vec<CliAttachment>,
+    skipped: &mut Vec<(String, String)>,
+    label: String,
+    mime: String,
+    bytes: Vec<u8>,
+    local_path: PathBuf,
+    asset_dirs: &mut Vec<PathBuf>,
+) {
+    if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
+        skipped.push((
+            label,
+            format!(
+                "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
+            ),
+        ));
+        return;
+    }
+    if bytes.len() > CLI_ATTACHMENT_MAX_BYTES {
+        skipped.push((
+            label,
+            "image not sent: exceeds CLI attachment size cap.".to_owned(),
+        ));
+        return;
+    }
+    if let Some(parent) = local_path.parent() {
+        let dir = parent.to_path_buf();
+        if !asset_dirs.iter().any(|seen| seen == &dir) {
+            asset_dirs.push(dir);
+        }
+    }
+    images.push(CliAttachment::image(
+        mime,
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            &bytes,
+        ),
+        local_path,
+        label,
+    ));
+}
+
+async fn load_cli_image_bytes(
+    state: &AppState,
+    board_id: &str,
+    folder: &str,
+    storage_name: &str,
+) -> Option<(Vec<u8>, String, PathBuf)> {
+    if let Some((_mime, _bytes)) = data_url_bytes(storage_name) {
+        return None;
+    }
+    let mime = stored_image_mime(storage_name)?;
+    let path = state
+        .storage
+        .resolve_board_asset_path(board_id, folder, storage_name)
+        .ok()?;
+    let bytes = tokio::fs::read(&path).await.ok()?;
+    if bytes.len() > CLI_ATTACHMENT_MAX_BYTES {
+        return None;
+    }
+    Some((bytes, mime, path))
+}
+
+fn collect_embedded_chat_images(
+    chat: &ChatNodeData,
+    out: &mut Vec<(String, String)>,
+) {
+    for message in &chat.messages {
+        if message.is_streaming {
+            continue;
+        }
+        for part in &message.parts {
+            if let MessagePart::Image { storage_name, alt } = part {
+                if storage_name.trim().is_empty() || storage_name.starts_with("data:") {
+                    continue;
+                }
+                let label = alt.clone().unwrap_or_else(|| "chat image".to_owned());
+                if !out.iter().any(|(name, _)| name == storage_name) {
+                    out.push((storage_name.clone(), label));
+                }
+            }
+        }
+    }
+}
+
+/// Collect CLI image/PDF attachments from the multi-hop ancestor + mention
+/// list plus embedded `MessagePart::Image`s in the target chat and ancestor
+/// chats (closest/newest first, capped at 4 images). PDFs contribute their
+/// extracted text (already in `files_map` / `<node>`) plus a path reference
+/// note; raw PDF bytes are never placed in image blocks.
+pub async fn collect_cli_attachments(
+    state: &AppState,
+    board: &branchspace_core::models::BoardDocument,
+    node_id: &str,
+    source_ids: &[String],
+    files_map: &HashMap<String, String>,
+) -> (Vec<CliAttachment>, Vec<PathBuf>, Vec<(String, String)>, Vec<String>) {
+    let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut images: Vec<CliAttachment> = Vec::new();
+    let mut asset_dirs: Vec<PathBuf> = Vec::new();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    let mut pdf_notes: Vec<String> = Vec::new();
+
+    // Embedded chat images first: target chat newest-first, then ancestors
+    // closest-first, respecting the same 4-image cap.
+    let mut embedded: Vec<(String, String)> = Vec::new();
+    if let Some(target) = nodes_by_id.get(node_id) {
+        if let NodeData::Chat(chat) = &target.data {
+            let mut own: Vec<(String, String)> = Vec::new();
+            collect_embedded_chat_images(chat, &mut own);
+            own.reverse();
+            embedded.extend(own);
+        }
+    }
+    let hops: HashMap<String, usize> = ancestor_hops(board, node_id).into_iter().collect();
+    let mut ancestor_chats: Vec<(&String, usize)> =
+        hops.iter().map(|(id, hop)| (id, *hop)).collect();
+    ancestor_chats.sort_by_key(|(_, hop)| *hop);
+    for (ancestor_id, _) in ancestor_chats {
+        if let Some(node) = nodes_by_id.get(ancestor_id.as_str()) {
+            if let NodeData::Chat(chat) = &node.data {
+                let mut mine: Vec<(String, String)> = Vec::new();
+                collect_embedded_chat_images(chat, &mut mine);
+                mine.reverse();
+                for entry in mine {
+                    if !embedded.iter().any(|(name, _)| name == &entry.0) {
+                        embedded.push(entry);
+                    }
+                }
+            }
+        }
+    }
+    for (storage_name, label) in embedded {
+        if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
+            skipped.push((
+                label,
+                format!(
+                    "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
+                ),
+            ));
+            continue;
+        }
+        match load_cli_image_bytes(state, &board.id, "images", &storage_name).await {
+            Some((bytes, mime, path)) => {
+                push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+            }
+            None => skipped.push((label, "chat image could not be read".to_owned())),
+        }
+    }
+
+    for source_id in source_ids {
+        if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
+            break;
+        }
+        let Some(node) = nodes_by_id.get(source_id.as_str()) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Image(image) => {
+                let storage_name = image.storage_name.as_deref().unwrap_or_default();
+                let label = image.alt.clone().unwrap_or_else(|| "image".to_owned());
+                if storage_name.is_empty() {
+                    skipped.push((label, "image has no stored file to send".to_owned()));
+                    continue;
+                }
+                if images.iter().any(|att| att.label == label && att.local_path.ends_with(storage_name)) {
+                    continue;
+                }
+                match load_cli_image_bytes(state, &board.id, "images", storage_name).await {
+                    Some((bytes, mime, path)) => {
+                        push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+                    }
+                    None => skipped.push((
+                        label,
+                        "image could not be read or exceeds the CLI size cap.".to_owned(),
+                    )),
+                }
+            }
+            NodeData::Sketch(sketch) => {
+                let Some(storage_name) = sketch.storage_name.as_deref() else {
+                    continue;
+                };
+                if storage_name.is_empty() {
+                    continue;
+                }
+                let label = format!("[sketch: {} strokes]", sketch.strokes.len());
+                match load_cli_image_bytes(state, &board.id, "images", storage_name).await {
+                    Some((bytes, mime, path)) => {
+                        push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+                    }
+                    None => skipped.push((
+                        label,
+                        "sketch could not be read or exceeds the CLI size cap.".to_owned(),
+                    )),
+                }
+            }
+            NodeData::Document(document) if node_is_pdf(document) => {
+                if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
+                    continue;
+                }
+                if let Some(storage_name) = document.meta.storage_name.as_deref() {
+                    if let Ok(path) =
+                        state.storage.resolve_board_asset_path(&board.id, "files", storage_name)
+                    {
+                        if let Some(parent) = path.parent() {
+                            let dir = parent.to_path_buf();
+                            if !asset_dirs.iter().any(|seen| seen == &dir) {
+                                asset_dirs.push(dir);
+                            }
+                        }
+                        let has_text = files_map
+                            .get(&node.id)
+                            .is_some_and(|text| !text.trim().is_empty())
+                            || document.text.as_deref().is_some_and(|text| !text.trim().is_empty());
+                        let note = if has_text {
+                            format!(
+                                "PDF '{}' extracted text is in <node> context; original file: {}",
+                                document.meta.display_name,
+                                path.display()
+                            )
+                        } else {
+                            format!(
+                                "PDF '{}' has no extracted text yet; original file: {}",
+                                document.meta.display_name,
+                                path.display()
+                            )
+                        };
+                        pdf_notes.push(note);
+                    } else {
+                        skipped.push((
+                            document.meta.display_name.clone(),
+                            "PDF file could not be read".to_owned(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Fall back to the board asset dirs so --add-dir always covers images/files.
+    for folder in ["images", "files"] {
+        if let Some(dir) = board_asset_dir(state, &board.id, folder) {
+            if !asset_dirs.iter().any(|seen| seen == &dir) {
+                asset_dirs.push(dir);
+            }
+        }
+    }
+    (images, asset_dirs, skipped, pdf_notes)
 }
 
 async fn collect_chat_attachments(
@@ -472,7 +731,7 @@ pub fn mention_node_ids(text: &str) -> Vec<String> {
     ids
 }
 
-pub fn ancestor_ids(board: &branchspace_core::models::BoardDocument, target: &str) -> Vec<String> {
+fn incoming_map(board: &branchspace_core::models::BoardDocument) -> HashMap<&str, Vec<&str>> {
     let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in &board.edges {
         incoming
@@ -483,14 +742,68 @@ pub fn ancestor_ids(board: &branchspace_core::models::BoardDocument, target: &st
     for sources in incoming.values_mut() {
         sources.sort_unstable();
     }
-    let mut ordered = Vec::new();
-    let mut seen = HashSet::new();
-    walk_ancestors(&incoming, target, target, &mut seen, &mut ordered);
+    incoming
+}
+
+fn node_is_isolated(board: &branchspace_core::models::BoardDocument, id: &str) -> bool {
+    board.nodes.iter().any(|node| {
+        node.id == id
+            && matches!(
+                &node.data,
+                NodeData::Chat(chat) if chat.context_mode == ContextMode::Isolated
+            )
+    })
+}
+
+pub fn ancestor_ids(board: &branchspace_core::models::BoardDocument, target: &str) -> Vec<String> {
+    ancestor_hops(board, target)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// BFS hop distances from target following the same isolated-stop rule:
+/// an isolated chat ancestor is included but its own parents are not walked.
+pub fn ancestor_hops(
+    board: &branchspace_core::models::BoardDocument,
+    target: &str,
+) -> Vec<(String, usize)> {
+    use std::collections::VecDeque;
+    let incoming = incoming_map(board);
+    let mut dist: HashMap<String, usize> = HashMap::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    dist.insert(target.to_owned(), 0);
+    queue.push_back(target.to_owned());
+    while let Some(current) = queue.pop_front() {
+        let current_dist = dist[&current];
+        // Stop expanding past an isolated ancestor (but the target itself
+        // always expands even if the target is isolated).
+        if current != target && node_is_isolated(board, &current) {
+            continue;
+        }
+        let mut sources: Vec<&str> = incoming.get(current.as_str()).cloned().unwrap_or_default();
+        sources.sort_unstable();
+        for source in sources {
+            if dist.contains_key(source) {
+                continue;
+            }
+            dist.insert(source.to_owned(), current_dist + 1);
+            queue.push_back(source.to_owned());
+        }
+    }
+    // Deterministic oldest-ancestor -> closest-parent order: DFS post-order.
+    let mut ordered: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    walk_ancestors(&incoming, board, target, target, &mut seen, &mut ordered);
     ordered
+        .into_iter()
+        .filter_map(|id| dist.get(&id).map(|hop| (id, *hop)))
+        .collect()
 }
 
 fn walk_ancestors(
     incoming: &HashMap<&str, Vec<&str>>,
+    board: &branchspace_core::models::BoardDocument,
     target: &str,
     current: &str,
     seen: &mut HashSet<String>,
@@ -499,9 +812,13 @@ fn walk_ancestors(
     if !seen.insert(current.to_owned()) {
         return;
     }
-    if let Some(sources) = incoming.get(current) {
-        for source in sources {
-            walk_ancestors(incoming, target, source, seen, ordered);
+    // An isolated ancestor is included but its own parents are not walked.
+    let stop_here = current != target && node_is_isolated(board, current);
+    if !stop_here {
+        if let Some(sources) = incoming.get(current) {
+            for source in sources {
+                walk_ancestors(incoming, board, target, source, seen, ordered);
+            }
         }
     }
     if current != target {
@@ -539,14 +856,38 @@ pub fn build_provider_messages(
             selected_ids.push(id);
         }
     }
+    // Branch dedup (P1-2): a branched child copies its direct parent chat's
+    // messages into its own history, so exclude direct 1-hop parent chat
+    // bodies while keeping their ancestors (2+ hop), non-chat linked nodes,
+    // and file attachments.
+    let mut excluded_direct_parents: HashSet<String> = HashSet::new();
+    if let Some(target) = nodes_by_id.get(node_id) {
+        if let NodeData::Chat(chat) = &target.data {
+            if chat.branch_from_message_id.is_some() {
+                for edge in &board.edges {
+                    if edge.target == node_id {
+                        if let Some(source) = nodes_by_id.get(edge.source.as_str()) {
+                            if matches!(source.data, NodeData::Chat(_)) {
+                                excluded_direct_parents.insert(source.id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Hop distances for closest-parent-first budget priority.
+    let hop_by_id: HashMap<String, usize> =
+        ancestor_hops(board, node_id).into_iter().collect();
     let selected: Vec<_> = selected_ids
         .iter()
+        .filter(|id| !excluded_direct_parents.contains(*id))
         .filter_map(|id| nodes_by_id.get(id.as_str()).copied())
         .cloned()
         .collect();
     let mut context_board = board.clone();
     context_board.nodes = selected;
-    let rendered = render_board_context_md(&context_board, files);
+    let rendered = render_board_context_md_prioritized(&context_board, files, &hop_by_id);
     let mut system = String::new();
     if let Some(persona) = persona.filter(|text| !text.trim().is_empty()) {
         system.push_str(persona);
@@ -1275,16 +1616,24 @@ pub async fn chat_stream(
     ));
     let cli = cli_kind(&model.provider_id);
     let provider = provider_for_model(&config, &model.provider_id)?;
+    let cli_source_ids = selected_attachment_node_ids(
+        &board,
+        &request.node_id,
+        &request.text,
+        request.context_mode,
+    );
+    let (cli_images, cli_extra_dirs, cli_skips, cli_pdf_notes) = if cli.is_some() {
+        collect_cli_attachments(state, &board, &request.node_id, &cli_source_ids, &files).await
+    } else {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    };
     let collected_attachments = if cli.is_some() {
-        cli_attachment_skips(
-            &board,
-            &selected_attachment_node_ids(
-                &board,
-                &request.node_id,
-                &request.text,
-                request.context_mode,
-            ),
-        )
+        let mut skipped = cli_attachment_skips(&board, &cli_source_ids).skipped;
+        skipped.extend(cli_skips);
+        CollectedAttachments {
+            attachments: Vec::new(),
+            skipped,
+        }
     } else {
         let provider = provider.as_ref().ok_or(CoreError::ProviderError)?;
         collect_chat_attachments(
@@ -1308,7 +1657,7 @@ pub async fn chat_stream(
         });
     }
     let attachments = collected_attachments.attachments;
-    let messages = build_provider_messages_with_attachments(
+    let mut messages = build_provider_messages_with_attachments(
         &board,
         &request.node_id,
         &request.text,
@@ -1318,6 +1667,12 @@ pub async fn chat_stream(
         request.tool_hints.as_ref(),
         &attachments,
     );
+    if !cli_pdf_notes.is_empty() {
+        if let Some(last) = messages.last_mut() {
+            last.content.push_str("\n\n[Linked PDF files]\n");
+            last.content.push_str(&cli_pdf_notes.join("\n"));
+        }
+    }
     let existing_assistant_id = chat
         .messages
         .last()
@@ -1372,6 +1727,8 @@ pub async fn chat_stream(
             &request,
             &model,
             &messages,
+            cli_images,
+            cli_extra_dirs,
             kind,
             &turn_id,
             cancel_rx,
@@ -2143,6 +2500,8 @@ async fn run_cli_turn(
     request: &ChatStreamRequest,
     model: &ModelConfig,
     messages: &[ProviderMessage],
+    cli_attachments: Vec<CliAttachment>,
+    cli_extra_dirs: Vec<PathBuf>,
     kind: CliAgentKind,
     turn_id: &str,
     cancel_rx: watch::Receiver<bool>,
@@ -2194,6 +2553,8 @@ async fn run_cli_turn(
         board_id: Some(request.board_id.clone()),
         node_id: Some(request.node_id.clone()),
         extra_mcp,
+        attachments: cli_attachments,
+        extra_dirs: cli_extra_dirs,
     };
     let cli_config = state.storage.load_config().ok();
     let claude_options = cli_config
@@ -2970,21 +3331,13 @@ mod tests {
                 extra: serde_json::Map::new(),
             }),
         ));
-        let expected = "CLI agent providers do not support direct binary attachments".to_owned();
+        // Images/PDFs with stored files are now delivered via CliAttachment;
+        // only empty-storage nodes are reported as skips.
         for provider_id in ["claude-code", "codex"] {
             assert!(cli_kind(provider_id).is_some());
             let skipped = cli_attachment_skips(&document, &["image".to_owned(), "pdf".to_owned()]);
-            assert_eq!(
-                skipped.skipped,
-                vec![
-                    ("Diagram".to_owned(), expected.clone()),
-                    ("Brief.pdf".to_owned(), expected.clone())
-                ]
-            );
-            assert!(skipped
-                .skipped
-                .iter()
-                .all(|(_, reason)| reason == &expected));
+            assert!(skipped.skipped.is_empty());
+            assert!(skipped.attachments.is_empty());
         }
     }
 
@@ -3351,6 +3704,167 @@ mod tests {
         let isolated_system = &isolated[0].content;
         assert!(!isolated_system.contains("note-a"));
         assert!(isolated_system.contains("note-c"));
+    }
+
+    fn chain_chat(id: &str, mode: ContextMode, title: &str, body: &str) -> BoardNode {
+        node(
+            id,
+            NodeData::Chat(ChatNodeData {
+                font_size: None,
+                chat_mode: ChatMode::Chat,
+                context_mode: mode,
+                messages: vec![ChatMessage {
+                    id: format!("{id}-m1"),
+                    role: MessageRole::User,
+                    parts: vec![MessagePart::Text {
+                        text: body.to_owned(),
+                    }],
+                    created_at: 1,
+                    is_streaming: false,
+                    parent_message_id: None,
+                }],
+                is_streaming: false,
+                title: Some(title.to_owned()),
+                provider_id: None,
+                model_id: None,
+                reasoning_effort: None,
+                branch_from_message_id: None,
+                prior_mode: None,
+                mode_switched: None,
+                workspace_grant: None,
+                extra: serde_json::Map::new(),
+            }),
+        )
+    }
+
+    fn chain_edge(id: &str, source: &str, target: &str) -> BoardEdge {
+        BoardEdge {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            source_handle: None,
+            target_handle: None,
+            label: None,
+        }
+    }
+
+    fn chain_board(b_mode: ContextMode) -> BoardDocument {
+        BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chain_chat("a", ContextMode::Smart, "Alpha", "alpha-body"),
+                chain_chat("b", b_mode, "Beta", "beta-body"),
+                chain_chat("c", ContextMode::Smart, "Gamma", "gamma-body"),
+            ],
+            edges: vec![
+                chain_edge("e1", "a", "b"),
+                chain_edge("e2", "b", "c"),
+            ],
+        }
+    }
+
+    #[test]
+    fn multi_hop_chat_history_propagates_in_order() {
+        let document = chain_board(ContextMode::Smart);
+        assert_eq!(ancestor_ids(&document, "c"), vec!["a".to_owned(), "b".to_owned()]);
+        let hops: HashMap<String, usize> = ancestor_hops(&document, "c").into_iter().collect();
+        assert_eq!(hops.get("a"), Some(&2));
+        assert_eq!(hops.get("b"), Some(&1));
+        let messages = build_provider_messages(
+            &document,
+            "c",
+            "go",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let system = &messages[0].content;
+        assert!(system.contains("alpha-body"));
+        assert!(system.contains("beta-body"));
+        let pos_a = system.find("alpha-body").unwrap();
+        let pos_b = system.find("beta-body").unwrap();
+        assert!(pos_a < pos_b);
+        assert!(system.contains("hop=\"1\""));
+        assert!(system.contains("hop=\"2\""));
+    }
+
+    #[test]
+    fn isolated_boundary_stops_grandparent_but_keeps_isolated_node() {
+        let document = chain_board(ContextMode::Isolated);
+        assert_eq!(ancestor_ids(&document, "c"), vec!["b".to_owned()]);
+        let messages = build_provider_messages(
+            &document,
+            "c",
+            "go",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let system = &messages[0].content;
+        assert!(system.contains("beta-body"));
+        assert!(!system.contains("alpha-body"));
+    }
+
+    #[test]
+    fn branch_dedup_excludes_direct_parent_chat_but_keeps_ancestors_and_files() {
+        let mut document = BoardDocument {
+            id: "board".to_owned(),
+            name: "Board".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 1,
+            nodes: vec![
+                chain_chat("g", ContextMode::Smart, "Grand", "grand-body"),
+                chain_chat("p", ContextMode::Smart, "Parent", "parent-body-copied"),
+                note_node("pdf-note", "pdf extracted text here"),
+            ],
+            edges: vec![chain_edge("e1", "g", "p")],
+        };
+        let mut child = chain_chat("c", ContextMode::Smart, "Child", "child-body");
+        if let NodeData::Chat(chat) = &mut child.data {
+            chat.branch_from_message_id = Some("p-m1".to_owned());
+        }
+        document.nodes.push(child);
+        document.nodes.push(note_node("side", "sidecar note"));
+        document.edges.push(chain_edge("e2", "p", "c"));
+        document.edges.push(chain_edge("e3", "side", "c"));
+        document.edges.push(chain_edge("e4", "pdf-note", "c"));
+        let messages = build_provider_messages(
+            &document,
+            "c",
+            "go",
+            ContextMode::Smart,
+            None,
+            &HashMap::new(),
+            None,
+        );
+        let system = &messages[0].content;
+        assert!(!system.contains("parent-body-copied"), "direct parent chat must be deduped");
+        assert!(system.contains("grand-body"), "2-hop ancestor must stay");
+        assert!(system.contains("sidecar note"), "non-chat linked node must stay");
+        assert!(system.contains("pdf extracted text here") || system.contains("pdf-note"));
     }
 
     #[test]

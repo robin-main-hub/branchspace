@@ -399,6 +399,12 @@
           "markdownDescription": "Enables the models_refresh command without any pre-configured scope."
         },
         {
+          "description": "Enables the node_extract_with_reader command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-node-extract-with-reader",
+          "markdownDescription": "Enables the node_extract_with_reader command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_external_url command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-external-url",
@@ -1003,6 +1009,12 @@
           "type": "string",
           "const": "deny-models-refresh",
           "markdownDescription": "Denies the models_refresh command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the node_extract_with_reader command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-node-extract-with-reader",
+          "markdownDescription": "Denies the node_extract_with_reader command without any pre-configured scope."
         },
         {
           "description": "Denies the open_external_url command without any pre-configured scope.",

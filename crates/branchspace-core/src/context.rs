@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::models::{BoardDocument, MessagePart, NodeData, NodeType};
 
@@ -20,28 +20,99 @@ pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
     out
 }
 
+/// Tail truncation for chat histories: preserve the LATEST messages at the end.
+pub fn truncate_tail_utf8_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut start = text.len().saturating_sub(max_bytes);
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let removed = start;
+    let mut out = String::with_capacity(text.len() - start + 48);
+    out.push_str(&format!("[truncated {removed} earlier bytes]\n"));
+    out.push_str(&text[start..]);
+    out
+}
+
 pub fn render_board_context_md(
     board: &BoardDocument,
     files_map: &HashMap<String, String>,
 ) -> String {
+    render_board_context_md_prioritized(board, files_map, &HashMap::new())
+}
+
+/// Budget-aware render: per-doc cap first, then allocate the TOTAL_BYTE_CAP
+/// budget starting from the CLOSEST hop so near parents survive over distant
+/// ancestors. Nodes are emitted in original board order.
+pub fn render_board_context_md_prioritized(
+    board: &BoardDocument,
+    files_map: &HashMap<String, String>,
+    hop_by_id: &HashMap<String, usize>,
+) -> String {
+    struct Prepared {
+        index: usize,
+        hop: usize,
+        rendered: String,
+    }
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(board.nodes.len());
+    for (index, node) in board.nodes.iter().enumerate() {
+        let is_chat = matches!(node.data, NodeData::Chat(_));
+        let body = node_body(node.id.as_str(), &node.data, files_map);
+        let capped = if is_chat {
+            truncate_tail_utf8_bytes(&body, DOC_BYTE_CAP)
+        } else {
+            truncate_utf8_bytes(&body, DOC_BYTE_CAP)
+        };
+        let type_name = node_type_name(node.node_type);
+        let mut rendered = String::new();
+        rendered.push_str("<node");
+        push_attr(&mut rendered, "id", &node.id);
+        push_attr(&mut rendered, "type", type_name);
+        if let Some(name) = node_display_name(&node.data) {
+            if !name.trim().is_empty() {
+                push_attr(&mut rendered, "name", &name);
+            }
+        }
+        if let Some(hop) = hop_by_id.get(node.id.as_str()) {
+            push_attr(&mut rendered, "hop", &hop.to_string());
+        }
+        rendered.push_str(">\n");
+        rendered.push_str(&cdata(&capped));
+        rendered.push_str("\n</node>\n");
+        let hop = hop_by_id.get(node.id.as_str()).copied().unwrap_or(usize::MAX);
+        prepared.push(Prepared {
+            index,
+            hop,
+            rendered,
+        });
+    }
+    // Closest hop first for budget allocation; stable by original index.
+    let mut priority: Vec<usize> = (0..prepared.len()).collect();
+    priority.sort_by_key(|pos| (prepared[*pos].hop, prepared[*pos].index));
+    let mut kept: HashSet<usize> = HashSet::new();
+    // Reserve room for the <board> wrapper.
+    let header_len = 64usize;
+    let footer_len = "</board>\n".len();
+    let mut used = header_len + footer_len;
+    for pos in priority {
+        let need = prepared[pos].rendered.len();
+        if used + need <= TOTAL_BYTE_CAP || kept.is_empty() {
+            // Always keep at least the single closest node even if oversized.
+            kept.insert(pos);
+            used += need;
+        }
+    }
     let mut out = String::new();
     out.push_str("<board");
     push_attr(&mut out, "id", &board.id);
     push_attr(&mut out, "name", &board.name);
     out.push_str(&format!(" revision=\"{}\">\n", board.revision));
-    for node in &board.nodes {
-        let body = node_body(node.id.as_str(), &node.data, files_map);
-        let body = truncate_utf8_bytes(&body, DOC_BYTE_CAP);
-        let type_name = node_type_name(node.node_type);
-        out.push_str("<node");
-        push_attr(&mut out, "id", &node.id);
-        push_attr(&mut out, "type", type_name);
-        out.push_str(">\n");
-        out.push_str(&cdata(&body));
-        out.push_str("\n</node>\n");
-        if out.len() > TOTAL_BYTE_CAP {
-            break;
-        }
+    let mut order: Vec<usize> = kept.into_iter().collect();
+    order.sort_unstable();
+    for pos in order {
+        out.push_str(&prepared[pos].rendered);
     }
     out.push_str("</board>\n");
     if out.len() > TOTAL_BYTE_CAP {
@@ -51,7 +122,30 @@ pub fn render_board_context_md(
     }
 }
 
-fn node_body(node_id: &str, data: &NodeData, files_map: &HashMap<String, String>) -> String {
+fn node_display_name(data: &NodeData) -> Option<String> {
+    match data {
+        NodeData::Document(document) => Some(document.meta.display_name.clone()),
+        NodeData::Image(image) => image
+            .alt
+            .clone()
+            .filter(|alt| !alt.trim().is_empty() && !is_data_url(alt))
+            .or_else(|| {
+                image
+                    .storage_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty() && !is_data_url(name))
+            }),
+        NodeData::Chat(chat) => chat.title.clone(),
+        _ => None,
+    }
+}
+
+fn is_data_url(value: &str) -> bool {
+    let trimmed = value.trim_start();
+    trimmed.starts_with("data:") || trimmed.starts_with("data:image")
+}
+
+pub fn node_body(node_id: &str, data: &NodeData, files_map: &HashMap<String, String>) -> String {
     if let Some(text) = files_map.get(node_id) {
         return text.clone();
     }
@@ -74,13 +168,21 @@ fn node_body(node_id: &str, data: &NodeData, files_map: &HashMap<String, String>
                 });
                 for part in &message.parts {
                     match part {
-                        MessagePart::Text { text: part_text }
-                        | MessagePart::Reasoning { text: part_text } => {
+                        MessagePart::Text { text: part_text } => {
                             text.push_str(part_text);
                         }
-                        MessagePart::Image { alt, .. } => {
+                        MessagePart::Reasoning { .. } => {
+                            // Skip reasoning in ancestor context to save budget;
+                            // self-history already replays visible text only.
+                        }
+                        MessagePart::Image { storage_name, alt } => {
+                            if is_data_url(storage_name) {
+                                continue;
+                            }
                             if let Some(alt) = alt {
-                                text.push_str(alt);
+                                if !is_data_url(alt) {
+                                    text.push_str(alt);
+                                }
                             }
                         }
                         MessagePart::Tool { invocation } => {
@@ -109,16 +211,21 @@ fn node_body(node_id: &str, data: &NodeData, files_map: &HashMap<String, String>
             .or_else(|| post.title.clone())
             .unwrap_or_else(|| post.url.clone()),
         NodeData::Image(image) => {
-            let filename = image.storage_name.clone().unwrap_or_default();
-            let fallback = if filename.is_empty() {
+            let storage = image.storage_name.clone().unwrap_or_default();
+            let storage = if is_data_url(&storage) {
+                String::new()
+            } else {
+                storage
+            };
+            let fallback = if storage.is_empty() {
                 "unnamed image".to_owned()
             } else {
-                format!("image {filename}")
+                format!("image {storage}")
             };
             image
                 .alt
                 .clone()
-                .filter(|alt| !alt.trim().is_empty())
+                .filter(|alt| !alt.trim().is_empty() && !is_data_url(alt))
                 .unwrap_or(fallback)
         }
         NodeData::Sketch(sketch) => {
@@ -141,7 +248,7 @@ fn node_type_name(node_type: NodeType) -> &'static str {
         NodeType::Document => "document",
         NodeType::Note => "note",
         NodeType::Webpage => "webpage",
-        NodeType::MediaPost => "mediaPost",
+        NodeType::MediaPost => "mediapost",
         NodeType::Sketch => "sketch",
         NodeType::Group => "group",
         NodeType::Deck => "deck",
@@ -201,7 +308,7 @@ mod tests {
             last_viewport: Viewport {
                 x: 0.0,
                 y: 0.0,
-                zoom: 1.0,
+                zoom: 0.0,
             },
             last_active_node_id: None,
             created_at: 1,
@@ -331,5 +438,122 @@ mod tests {
         let rendered = render_board_context_md(&board, &HashMap::new());
         assert!(rendered.contains("[truncated") || rendered.len() <= TOTAL_BYTE_CAP + 64);
         assert!(rendered.len() < DOC_BYTE_CAP * 3);
+    }
+
+    #[test]
+    fn tail_truncation_keeps_latest_chat_text() {
+        let body = "first-line\nsecond-line\nthird-line latest conclusion";
+        let cut = truncate_tail_utf8_bytes(body, 20);
+        assert!(cut.starts_with("[truncated "));
+        assert!(cut.contains("latest conclusion"));
+        assert!(!cut.contains("first-line"));
+    }
+
+    #[test]
+    fn reasoning_is_excluded_from_chat_body() {
+        use crate::models::{ChatMessage, ChatMode, ChatNodeData, ContextMode, MessageRole};
+        let chat = NodeData::Chat(ChatNodeData {
+            chat_mode: ChatMode::Chat,
+            context_mode: ContextMode::Smart,
+            messages: vec![ChatMessage {
+                id: "m1".to_owned(),
+                role: MessageRole::Assistant,
+                parts: vec![
+                    MessagePart::Reasoning {
+                        text: "secret-chain".to_owned(),
+                    },
+                    MessagePart::Text {
+                        text: "visible-answer".to_owned(),
+                    },
+                ],
+                created_at: 1,
+                is_streaming: false,
+                parent_message_id: None,
+            }],
+            is_streaming: false,
+            title: None,
+            provider_id: None,
+            model_id: None,
+            reasoning_effort: None,
+            branch_from_message_id: None,
+            prior_mode: None,
+            mode_switched: None,
+            workspace_grant: None,
+            font_size: None,
+            extra: serde_json::Map::new(),
+        });
+        let body = node_body("c1", &chat, &HashMap::new());
+        assert!(body.contains("visible-answer"));
+        assert!(!body.contains("secret-chain"));
+    }
+
+    #[test]
+    fn data_url_alt_never_leaks_into_context() {
+        let image = NodeData::Image(crate::models::ImageNodeData {
+            alt: Some("data:image/png;base64,iVBORw0KGgo=".to_owned()),
+            storage_name: Some("data:image/png;base64,iVBORw0KGgo=".to_owned()),
+            generation: None,
+            extra: serde_json::Map::new(),
+        });
+        let body = node_body("img", &image, &HashMap::new());
+        assert!(!body.contains("base64"));
+        assert_eq!(body, "unnamed image");
+    }
+
+    #[test]
+    fn closest_hop_wins_total_budget() {
+        use crate::models::{DocumentMeta, DocumentNodeData};
+        let make_doc = |id: &str, name: &str, len: usize| BoardNode {
+            id: id.to_owned(),
+            node_type: NodeType::Document,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Document(DocumentNodeData {
+                meta: DocumentMeta {
+                    display_name: name.to_owned(),
+                    mime: Some("application/pdf".to_owned()),
+                    extension: Some("pdf".to_owned()),
+                    storage_name: None,
+                    byte_len: None,
+                },
+                spreadsheet: None,
+                text: Some("x".repeat(len)),
+                font_size: None,
+                extra: serde_json::Map::new(),
+            }),
+        };
+        let board = BoardDocument {
+            id: "b".to_owned(),
+            name: "b".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 2,
+            nodes: vec![
+                make_doc("a", "A.pdf", 40_000),
+                make_doc("b", "B.pdf", 10_000),
+                make_doc("c", "C.pdf", 40_000),
+            ],
+            edges: Vec::new(),
+        };
+        let mut hops = HashMap::new();
+        hops.insert("a".to_owned(), 2usize);
+        hops.insert("b".to_owned(), 1usize);
+        hops.insert("c".to_owned(), 3usize);
+        let rendered =
+            render_board_context_md_prioritized(&board, &HashMap::new(), &hops);
+        assert!(rendered.contains("B.pdf"));
+        assert!(rendered.contains("hop=\"1\""));
+        assert!(rendered.contains("name=\"A.pdf\"") || rendered.contains("name=\"B.pdf\""));
     }
 }

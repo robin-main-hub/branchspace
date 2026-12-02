@@ -1183,6 +1183,29 @@ export const exportNodeAsset = async (boardId: string, nodeId: string, suggested
   return await invoke<string | null>('export_node_asset', ipc({ boardId, nodeId, suggestedName }));
 };
 
+export type ReaderMode = 'os-ocr' | 'ai';
+
+export type NodeReaderResult = { text: string; byteLen: number; readerLabel: string; cached: boolean };
+
+export type NodeExtractWithReaderParams = {
+  boardId: string;
+  nodeId: string;
+  readerMode: ReaderMode;
+  providerId?: string;
+  modelId?: string;
+};
+
+/**
+ * Extract a document/image node's text with the chosen reader. Desktop runs
+ * the `node_extract_with_reader` command and caches Markdown in hidden board
+ * document storage; the browser preview mirrors it with a local placeholder.
+ */
+export const nodeExtractWithReader = (params: NodeExtractWithReaderParams): Promise<NodeReaderResult> =>
+  call('node_extract_with_reader', params, () => {
+    const text = 'Browser preview: text extraction runs in the desktop app.';
+    return { text, byteLen: new TextEncoder().encode(text).length, readerLabel: 'preview', cached: false };
+  });
+
 export function stageApproval(approval: PendingApproval): void {
   if (isTauriRuntime()) return;
   if (db().approvals.some((item) => item.approvalId === approval.approvalId)) return;
@@ -2364,6 +2387,7 @@ export const api = {
   openNodeFile,
   saveTextExport,
   exportNodeAsset,
+  nodeExtractWithReader,
   stageApproval,
   approvalsListPending,
   approvalsResolve,

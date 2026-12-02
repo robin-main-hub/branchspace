@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-extract-with-reader"
+description = "Enables the node_extract_with_reader command without any pre-configured scope."
+commands.allow = ["node_extract_with_reader"]
+
+[[permission]]
+identifier = "deny-node-extract-with-reader"
+description = "Denies the node_extract_with_reader command without any pre-configured scope."
+commands.deny = ["node_extract_with_reader"]

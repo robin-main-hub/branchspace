@@ -1348,12 +1348,13 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       const node = makeNode('chat', { x: source.position.x + width + BRANCH_GAP, y: source.position.y }, { width: BRANCH_WIDTH, height: NODE_SIZE.chat.height });
       const settings = source.data.kind === 'chat' ? chatSettings(source.data) : { chatMode: 'agent' as const, contextMode: 'smart' as const };
       const messages = source.data.kind === 'chat' ? sliceTranscript(source.data.messages, branchFromMessageId) : [];
+      const copiedFromMessageId = branchFromMessageId ?? messages[messages.length - 1]?.id;
       node.data = {
         kind: 'chat',
         ...settings,
         messages,
         isStreaming: false,
-        ...(branchFromMessageId ? { branchFromMessageId } : {}),
+        ...(copiedFromMessageId ? { branchFromMessageId: copiedFromMessageId } : {}),
       };
       draft.nodes.push(node);
       draft.edges.push({ id: newId('e'), source: source.id, target: node.id });

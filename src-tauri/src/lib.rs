@@ -8,6 +8,7 @@ pub(crate) mod command_acl {
 }
 mod commands;
 mod module_commands;
+pub(crate) mod ocr;
 mod page_bridge;
 mod state;
 mod streaming;
@@ -137,6 +138,7 @@ pub fn run() {
             commands::open_external_url,
             commands::reveal_node_file,
             commands::open_node_file,
+            commands::node_extract_with_reader,
             commands::save_text_export,
             commands::export_node_asset,
             commands::approvals_list_pending,

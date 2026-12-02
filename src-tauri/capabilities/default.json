@@ -65,6 +65,7 @@
     "allow-open-external-url",
     "allow-reveal-node-file",
     "allow-open-node-file",
+    "allow-node-extract-with-reader",
     "allow-save-text-export",
     "allow-export-node-asset",
     "allow-approvals-list-pending",

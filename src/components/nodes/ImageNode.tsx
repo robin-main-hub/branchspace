@@ -7,6 +7,7 @@ import { api, type ModelGroup } from '../../lib/api';
 import { isImeConfirm } from '../../lib/ime';
 import { useBoardStore } from '../../store/board-store';
 import { useSettingsStore } from '../../store/settings-store';
+import { ReaderPicker } from './ReaderPicker';
 import {
   imageModelOptions as sharedImageModelOptions,
   isImageCapableModel,
@@ -583,6 +584,7 @@ export function ImageNode({ id, data: raw, selected }: NodeProps<Node<Record<str
             document.body,
           )
         : null}
+      {data.storageName ? <ReaderPicker boardId={boardId} nodeId={id} /> : null}
     </NodeShell>
   );
 }
