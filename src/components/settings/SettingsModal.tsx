@@ -144,7 +144,8 @@ export type AppConfigWithCliOptions = AppConfig & {
   codexOptions?: CodexOptions | null;
 };
 
-export const DEFAULT_CLAUDE_CODE_OPTIONS: ClaudeCodeOptions = { permissionMode: 'default', maxTurns: 25, cliPath: null };
+export const MAX_CLAUDE_MAX_TURNS = 10000;
+export const DEFAULT_CLAUDE_CODE_OPTIONS: ClaudeCodeOptions = { permissionMode: 'default', maxTurns: 100, cliPath: null };
 export const DEFAULT_CODEX_OPTIONS: CodexOptions = { approvalPolicy: 'on-request', sandboxMode: 'workspace-write', cliPath: null };
 
 export interface CliDangerSelection {
@@ -163,7 +164,7 @@ export function isDangerousCliSelection(selection: CliDangerSelection): boolean 
 
 export function normalizeClaudeMaxTurns(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_CLAUDE_CODE_OPTIONS.maxTurns;
-  return Math.min(100, Math.max(1, Math.round(value)));
+  return Math.min(MAX_CLAUDE_MAX_TURNS, Math.max(0, Math.round(value)));
 }
 
 function PaneTitle({ title, action }: { title: string; action?: ReactNode }) {
@@ -541,8 +542,12 @@ function SubscriptionPane() {
           </select>
         </label>
         <label className="block">
-          <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>최대 턴 수 (1-100)</span>
-          <input aria-label="Claude Code 최대 턴 수" type="number" min={1} max={100} step={1} className={fieldClass} style={fieldStyle} value={claude.maxTurns} onChange={(event) => setClaude({ ...claude, maxTurns: Number(event.target.value) })} />
+          <span className="mb-1 flex items-center gap-2" style={{ color: 'var(--bs-secondary)' }}>
+            턴당 단계 한도
+            {claude.maxTurns === 0 ? <span className="text-xs opacity-70">무제한</span> : null}
+          </span>
+          <input aria-label="Claude Code 턴당 단계 한도" type="number" min={0} max={MAX_CLAUDE_MAX_TURNS} step={1} className={fieldClass} style={fieldStyle} value={claude.maxTurns} onChange={(event) => setClaude({ ...claude, maxTurns: event.target.value === '' ? 0 : Number(event.target.value) })} />
+          <span className="mt-1 block text-xs" style={{ color: 'var(--bs-secondary)' }}>턴당 최대 단계 수로, 기본값은 100입니다(0은 무제한). 변경 사항은 다음 턴부터 적용됩니다. 한도를 높이면 소요 시간과 구독 사용량이 크게 늘어날 수 있습니다.</span>
         </label>
         <label className="block">
           <span className="mb-1 block" style={{ color: 'var(--bs-secondary)' }}>CLI 실행 경로 (선택)</span>

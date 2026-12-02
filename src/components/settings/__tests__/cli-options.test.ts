@@ -86,10 +86,12 @@ describe('CLI option safety', () => {
       }),
     ).toBe(false);
   });
-  it('clamps max turns to the 1..100 contract', () => {
-    expect(normalizeClaudeMaxTurns(7)).toBe(7);
-    expect(normalizeClaudeMaxTurns(0)).toBe(1);
-    expect(normalizeClaudeMaxTurns(500)).toBe(100);
+  it('clamps max turns to the 0..10000 contract', () => {
+    expect(normalizeClaudeMaxTurns(0)).toBe(0);
+    expect(normalizeClaudeMaxTurns(-7)).toBe(0);
+    expect(normalizeClaudeMaxTurns(100)).toBe(100);
+    expect(normalizeClaudeMaxTurns(500)).toBe(500);
+    expect(normalizeClaudeMaxTurns(10_001)).toBe(10_000);
     expect(normalizeClaudeMaxTurns(Number.NaN)).toBe(DEFAULT_CLAUDE_CODE_OPTIONS.maxTurns);
   });
 });

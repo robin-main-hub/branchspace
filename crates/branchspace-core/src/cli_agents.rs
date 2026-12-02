@@ -429,6 +429,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+#[cfg(unix)]
 fn version_sort_key(version: &str) -> Vec<u64> {
     version
         .split(|ch: char| !ch.is_ascii_digit())
@@ -436,6 +437,7 @@ fn version_sort_key(version: &str) -> Vec<u64> {
         .collect()
 }
 
+#[cfg(unix)]
 fn append_nvm_bin_dirs(home: &Path, dirs: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
     let root = home.join(".nvm").join("versions").join("node");
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -677,11 +679,13 @@ pub fn claude_command_args_with_options(
         "mcp__branchspace_board__approval_prompt".to_owned(),
         "--permission-mode".to_owned(),
         claude_permission_mode_arg(options.permission_mode).to_owned(),
-        "--max-turns".to_owned(),
-        options.max_turns.to_string(),
-        "--setting-sources".to_owned(),
-        String::new(),
     ];
+    if options.max_turns > 0 {
+        args.push("--max-turns".to_owned());
+        args.push(options.max_turns.to_string());
+    }
+    args.push("--setting-sources".to_owned());
+    args.push(String::new());
     if let Some(model_id) = model_id {
         args.push("--model".to_owned());
         args.push(model_id.to_owned());
@@ -2227,16 +2231,30 @@ mod tests {
         };
         let args = claude_command_args_with_options(path, None, &plan).expect("plan args");
         assert!(args.join(" ").contains("--permission-mode plan"));
-        let too_few = ClaudeCodeOptions {
+        assert!(args.join(" ").contains("--max-turns 1"));
+        let unlimited = ClaudeCodeOptions {
             max_turns: 0,
             ..ClaudeCodeOptions::default()
         };
-        assert!(claude_command_args_with_options(path, None, &too_few).is_err());
+        let args = claude_command_args_with_options(path, None, &unlimited).expect("unlimited args");
+        assert!(!args.join(" ").contains("--max-turns"));
+        for max_turns in [100, 500, 10_000] {
+            let options = ClaudeCodeOptions {
+                max_turns,
+                ..ClaudeCodeOptions::default()
+            };
+            let args = claude_command_args_with_options(path, None, &options)
+                .expect("bounded args");
+            assert!(args.join(" ").contains(&format!("--max-turns {max_turns}")));
+        }
         let too_many = ClaudeCodeOptions {
-            max_turns: 101,
+            max_turns: 10_001,
             ..ClaudeCodeOptions::default()
         };
-        assert!(claude_command_args_with_options(path, None, &too_many).is_err());
+        assert_eq!(
+            claude_command_args_with_options(path, None, &too_many),
+            Err(CoreError::ProcessError)
+        );
 
         let codex = CodexOptions {
             approval_policy: CodexApprovalPolicy::Untrusted,

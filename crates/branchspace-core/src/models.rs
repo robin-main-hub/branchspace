@@ -803,9 +803,9 @@ pub enum CodexSandboxMode {
     DangerFullAccess,
 }
 
-pub const DEFAULT_CLAUDE_MAX_TURNS: u32 = 25;
-pub const MIN_CLAUDE_MAX_TURNS: u32 = 1;
-pub const MAX_CLAUDE_MAX_TURNS: u32 = 100;
+pub const DEFAULT_CLAUDE_MAX_TURNS: u32 = 100;
+pub const MIN_CLAUDE_MAX_TURNS: u32 = 0;
+pub const MAX_CLAUDE_MAX_TURNS: u32 = 10_000;
 
 fn default_claude_max_turns() -> u32 {
     DEFAULT_CLAUDE_MAX_TURNS
