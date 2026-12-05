@@ -43,7 +43,13 @@ pub struct CliAttachment {
 
 impl CliAttachment {
     pub fn image(mime: String, data_base64: String, local_path: PathBuf, label: String) -> Self {
-        Self { kind: CliAttachmentKind::Image, mime, data_base64, local_path, label }
+        Self {
+            kind: CliAttachmentKind::Image,
+            mime,
+            data_base64,
+            local_path,
+            label,
+        }
     }
     pub fn pdf(local_path: PathBuf, label: String) -> Self {
         Self {
@@ -648,9 +654,7 @@ const CODEX_LIVE_FAMILY_ORDER: &[&str] = &["sol", "astra", "terra", "luna"];
 fn live_slug_parts(slug: &str) -> Option<(String, String, Vec<u64>)> {
     let rest = slug.strip_prefix("gpt-")?;
     let (version_part, family_part) = rest.rsplit_once('-')?;
-    if family_part.is_empty()
-        || !family_part.chars().all(|ch| ch.is_ascii_lowercase())
-    {
+    if family_part.is_empty() || !family_part.chars().all(|ch| ch.is_ascii_lowercase()) {
         return None;
     }
     let version = version_part
@@ -791,7 +795,10 @@ async fn read_simple_response(
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).await.map_err(|_| CoreError::ProcessError)?;
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|_| CoreError::ProcessError)?;
         if n == 0 {
             return Err(CoreError::ProcessError);
         }
@@ -1322,8 +1329,7 @@ pub async fn run_claude_code_with_options(
                 if !outcome.saw_error {
                     let _ = events_for_error
                         .send(StreamEvent::Error {
-                            message: "Claude Code did not return a successful result."
-                                .to_owned(),
+                            message: "Claude Code did not return a successful result.".to_owned(),
                         })
                         .await;
                 }
@@ -1574,8 +1580,10 @@ pub fn claude_prompt_line_with_attachments(
     prompt: &str,
     attachments: &[CliAttachment],
 ) -> Result<Vec<u8>, CoreError> {
-    let images: Vec<&CliAttachment> =
-        attachments.iter().filter(|attachment| attachment.is_image()).collect();
+    let images: Vec<&CliAttachment> = attachments
+        .iter()
+        .filter(|attachment| attachment.is_image())
+        .collect();
     let value = if images.is_empty() {
         json!({
             "type": "user",
@@ -1711,9 +1719,7 @@ pub fn parse_claude_stream_line(line: &str, saw_stream_text: &mut bool) -> Vec<S
                 match event.get("type").and_then(|item| item.as_str()) {
                     Some("message_start") => *saw_stream_text = false,
                     Some("content_block_delta")
-                        if event
-                            .pointer("/delta/type")
-                            .and_then(|item| item.as_str())
+                        if event.pointer("/delta/type").and_then(|item| item.as_str())
                             == Some("text_delta") =>
                     {
                         *saw_stream_text = true;
@@ -2098,15 +2104,13 @@ fn codex_stream_events(
         let turn_error = params
             .pointer("/turn/error/message")
             .and_then(Value::as_str);
-        let finish = status
-            .map(str::to_owned)
-            .or_else(|| {
-                params
-                    .get("finishReason")
-                    .or_else(|| params.get("finish_reason"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
+        let finish = status.map(str::to_owned).or_else(|| {
+            params
+                .get("finishReason")
+                .or_else(|| params.get("finish_reason"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
         let failed = status.is_some_and(|status| {
             status.eq_ignore_ascii_case("failed") || status.eq_ignore_ascii_case("interrupted")
         }) || params
@@ -2783,8 +2787,7 @@ mod tests {
             PathBuf::from("/tmp/red.png"),
             "Red".to_owned(),
         )];
-        let bytes =
-            claude_prompt_line_with_attachments("describe", &attachments).expect("line");
+        let bytes = claude_prompt_line_with_attachments("describe", &attachments).expect("line");
         let value: Value = serde_json::from_slice(&bytes).expect("json");
         let content = value
             .pointer("/message/content")
@@ -2856,7 +2859,12 @@ mod tests {
         let ids: Vec<&str> = parsed.iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["gpt-6.2-sol", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-luna"]
+            vec![
+                "gpt-6.2-sol",
+                "gpt-6-astra",
+                "gpt-5.6-terra",
+                "gpt-5.6-luna"
+            ]
         );
         assert!(parsed.iter().all(|(_, name)| name.starts_with("GPT-")));
     }
@@ -3031,7 +3039,14 @@ mod tests {
                 }
             }
         }
-        assert_eq!(text, vec!["Hello".to_owned(), " World".to_owned(), "fallback".to_owned()]);
+        assert_eq!(
+            text,
+            vec![
+                "Hello".to_owned(),
+                " World".to_owned(),
+                "fallback".to_owned()
+            ]
+        );
         let (events, outcome) = codex_stream_events(
             "turn/completed",
             &json!({"threadId": "thread", "turn": {"id": "turn_1", "status": "completed", "error": null}}),
@@ -3102,7 +3117,8 @@ mod tests {
     fn claude_assistant_only_stream_emits_text_blocks() {
         let mut saw_stream_text = false;
         let events = parse_claude_stream_line(
-            &json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}).to_string(),
+            &json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}})
+                .to_string(),
             &mut saw_stream_text,
         );
         assert_eq!(
@@ -3152,15 +3168,16 @@ mod tests {
             max_turns: 0,
             ..ClaudeCodeOptions::default()
         };
-        let args = claude_command_args_with_options(path, None, &unlimited).expect("unlimited args");
+        let args =
+            claude_command_args_with_options(path, None, &unlimited).expect("unlimited args");
         assert!(!args.join(" ").contains("--max-turns"));
         for max_turns in [100, 500, 10_000] {
             let options = ClaudeCodeOptions {
                 max_turns,
                 ..ClaudeCodeOptions::default()
             };
-            let args = claude_command_args_with_options(path, None, &options)
-                .expect("bounded args");
+            let args =
+                claude_command_args_with_options(path, None, &options).expect("bounded args");
             assert!(args.join(" ").contains(&format!("--max-turns {max_turns}")));
         }
         let too_many = ClaudeCodeOptions {
@@ -3254,7 +3271,7 @@ mod tests {
                 extra_mcp: Vec::new(),
                 attachments: Vec::new(),
                 extra_dirs: Vec::new(),
-            reader_only: false,
+                reader_only: false,
             },
             ClaudeCodeOptions {
                 permission_mode: ClaudePermissionMode::Plan,
@@ -3322,7 +3339,7 @@ done
                 extra_mcp: Vec::new(),
                 attachments: Vec::new(),
                 extra_dirs: Vec::new(),
-            reader_only: false,
+                reader_only: false,
             },
             CodexOptions {
                 approval_policy: CodexApprovalPolicy::Never,

@@ -24,10 +24,7 @@ pub async fn extract_with_os_ocr(asset_path: &Path, is_pdf: bool) -> Result<Stri
         .map_err(|_| CoreError::ProcessError)?
 }
 
-async fn extract_with_os_ocr_inner(
-    asset_path: &Path,
-    is_pdf: bool,
-) -> Result<String, CoreError> {
+async fn extract_with_os_ocr_inner(asset_path: &Path, is_pdf: bool) -> Result<String, CoreError> {
     #[cfg(target_os = "macos")]
     {
         return extract_macos(asset_path, is_pdf).await;
@@ -109,10 +106,8 @@ async fn extract_windows(asset_path: &Path, is_pdf: bool) -> Result<String, Core
     } else {
         include_str!("ocr_windows_image.ps1")
     };
-    let script_path = std::env::temp_dir().join(format!(
-        "branchspace-ocr-{}.ps1",
-        uuid::Uuid::new_v4()
-    ));
+    let script_path =
+        std::env::temp_dir().join(format!("branchspace-ocr-{}.ps1", uuid::Uuid::new_v4()));
     if std::fs::write(&script_path, script).is_err() {
         return Err(CoreError::ProcessError);
     }
@@ -151,7 +146,10 @@ mod tests {
 
     #[test]
     fn strips_windows_verbatim_prefixes() {
-        assert_eq!(strip_verbatim_path(r"\\?\C:\boards\a.png"), r"C:\boards\a.png");
+        assert_eq!(
+            strip_verbatim_path(r"\\?\C:\boards\a.png"),
+            r"C:\boards\a.png"
+        );
         assert_eq!(
             strip_verbatim_path(r"\\?\UNC\server\share\a.png"),
             r"\\server\share\a.png"
@@ -182,7 +180,10 @@ mod tests {
     #[tokio::test]
     async fn os_ocr_smoke_or_graceful() {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!("branchspace-ocr-smoke-{}.png", uuid::Uuid::new_v4()));
+        let path = dir.join(format!(
+            "branchspace-ocr-smoke-{}.png",
+            uuid::Uuid::new_v4()
+        ));
         // 1x1 white PNG.
         let png: &[u8] = &[
             0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',

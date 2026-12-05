@@ -159,12 +159,7 @@ fn take_tail_bytes(text: &str, max_bytes: usize) -> &str {
     &text[start..]
 }
 
-fn fit_prepared_node(
-    header: &str,
-    body: &str,
-    is_chat: bool,
-    max_bytes: usize,
-) -> Option<String> {
+fn fit_prepared_node(header: &str, body: &str, is_chat: bool, max_bytes: usize) -> Option<String> {
     let suffix = "\n</node>\n";
     let marker = "\n... [truncated to fit context budget]";
     let reserved = header.len() + suffix.len() + marker.len() + "<![CDATA[]]>".len();
@@ -626,8 +621,7 @@ mod tests {
         hops.insert("a".to_owned(), 2usize);
         hops.insert("b".to_owned(), 1usize);
         hops.insert("c".to_owned(), 3usize);
-        let rendered =
-            render_board_context_md_prioritized(&board, &HashMap::new(), &hops);
+        let rendered = render_board_context_md_prioritized(&board, &HashMap::new(), &hops);
         assert!(rendered.len() <= TOTAL_BYTE_CAP);
         assert!(rendered.contains("B-HEAD"));
         assert!(rendered.contains("B-END"));

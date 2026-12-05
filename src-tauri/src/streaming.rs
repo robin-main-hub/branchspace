@@ -351,9 +351,7 @@ fn push_cli_image(
     if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
         skipped.push((
             label,
-            format!(
-                "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
-            ),
+            format!("image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."),
         ));
         return;
     }
@@ -372,10 +370,7 @@ fn push_cli_image(
     }
     images.push(CliAttachment::image(
         mime,
-        base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            &bytes,
-        ),
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
         local_path,
         label,
     ));
@@ -402,10 +397,7 @@ async fn load_cli_image_bytes(
     Some((bytes, mime, path))
 }
 
-fn collect_embedded_chat_images(
-    chat: &ChatNodeData,
-    out: &mut Vec<(String, String)>,
-) {
+fn collect_embedded_chat_images(chat: &ChatNodeData, out: &mut Vec<(String, String)>) {
     for message in &chat.messages {
         if message.is_streaming {
             continue;
@@ -478,7 +470,12 @@ async fn collect_cli_attachments(
     source_ids: &[String],
     context_mode: ContextMode,
     files_map: &HashMap<String, String>,
-) -> (Vec<CliAttachment>, Vec<PathBuf>, Vec<(String, String)>, Vec<String>) {
+) -> (
+    Vec<CliAttachment>,
+    Vec<PathBuf>,
+    Vec<(String, String)>,
+    Vec<String>,
+) {
     let nodes_by_id: HashMap<&str, &branchspace_core::models::BoardNode> = board
         .nodes
         .iter()
@@ -500,7 +497,10 @@ async fn collect_cli_attachments(
                 if storage_name.is_empty() {
                     continue;
                 }
-                if images.iter().any(|att| att.label == label && att.local_path.ends_with(storage_name)) {
+                if images
+                    .iter()
+                    .any(|att| att.label == label && att.local_path.ends_with(storage_name))
+                {
                     continue;
                 }
                 match state
@@ -508,7 +508,15 @@ async fn collect_cli_attachments(
                     .await
                 {
                     Some((bytes, mime, path)) => {
-                        push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+                        push_cli_image(
+                            &mut images,
+                            &mut skipped,
+                            label,
+                            mime,
+                            bytes,
+                            path,
+                            &mut asset_dirs,
+                        );
                     }
                     None => skipped.push((
                         label,
@@ -529,7 +537,15 @@ async fn collect_cli_attachments(
                     .await
                 {
                     Some((bytes, mime, path)) => {
-                        push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+                        push_cli_image(
+                            &mut images,
+                            &mut skipped,
+                            label,
+                            mime,
+                            bytes,
+                            path,
+                            &mut asset_dirs,
+                        );
                     }
                     None => skipped.push((
                         label,
@@ -551,7 +567,10 @@ async fn collect_cli_attachments(
                         let has_text = files_map
                             .get(&node.id)
                             .is_some_and(|text| !text.trim().is_empty())
-                            || document.text.as_deref().is_some_and(|text| !text.trim().is_empty());
+                            || document
+                                .text
+                                .as_deref()
+                                .is_some_and(|text| !text.trim().is_empty());
                         let note = if has_text {
                             format!(
                                 "PDF '{}' extracted text is in <node> context; original file: {}",
@@ -585,9 +604,7 @@ async fn collect_cli_attachments(
         if images.len() >= CLI_ATTACHMENT_MAX_IMAGES {
             skipped.push((
                 label,
-                format!(
-                    "image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."
-                ),
+                format!("image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image CLI limit."),
             ));
             continue;
         }
@@ -602,7 +619,15 @@ async fn collect_cli_attachments(
             .await
         {
             Some((bytes, mime, path)) => {
-                push_cli_image(&mut images, &mut skipped, label, mime, bytes, path, &mut asset_dirs);
+                push_cli_image(
+                    &mut images,
+                    &mut skipped,
+                    label,
+                    mime,
+                    bytes,
+                    path,
+                    &mut asset_dirs,
+                );
             }
             None => skipped.push((label, "chat image could not be read".to_owned())),
         }
@@ -795,9 +820,7 @@ async fn collect_chat_attachments(
         if image_count >= CLI_ATTACHMENT_MAX_IMAGES {
             skipped.push((
                 label,
-                format!(
-                    "Image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image limit."
-                ),
+                format!("Image not sent: over the {CLI_ATTACHMENT_MAX_IMAGES}-image limit."),
             ));
             continue;
         }
@@ -1015,8 +1038,7 @@ pub fn build_provider_messages(
     }
     // Hop distances for closest-parent-first budget priority. Explicitly
     // @mentioned nodes always rank first even when they are distant ancestors.
-    let mut hop_by_id: HashMap<String, usize> =
-        ancestor_hops(board, node_id).into_iter().collect();
+    let mut hop_by_id: HashMap<String, usize> = ancestor_hops(board, node_id).into_iter().collect();
     for mentioned in &mention_ids {
         hop_by_id.insert(mentioned.clone(), 0);
     }
@@ -3817,17 +3839,16 @@ mod tests {
                     extra: serde_json::Map::new(),
                 }),
             ));
-            let collected =
-                collect_chat_attachments(
-                    &reader,
-                    &document,
-                    kind,
-                    model_id,
-                    "chat",
-                    &["image".to_owned()],
-                    ContextMode::Smart,
-                )
-                .await;
+            let collected = collect_chat_attachments(
+                &reader,
+                &document,
+                kind,
+                model_id,
+                "chat",
+                &["image".to_owned()],
+                ContextMode::Smart,
+            )
+            .await;
             let recorded: Vec<StreamEvent> = collected
                 .skipped
                 .iter()
@@ -3991,10 +4012,7 @@ mod tests {
             .iter()
             .map(|attachment| attachment.label.as_str())
             .collect();
-        assert_eq!(
-            labels,
-            vec!["Brief.pdf", "Linked image", "Old 3", "Old 2"]
-        );
+        assert_eq!(labels, vec!["Brief.pdf", "Linked image", "Old 3", "Old 2"]);
         assert!(!labels.contains(&"Old 0"));
     }
 
@@ -4318,17 +4336,17 @@ mod tests {
                 chain_chat("b", b_mode, "Beta", "beta-body"),
                 chain_chat("c", ContextMode::Smart, "Gamma", "gamma-body"),
             ],
-            edges: vec![
-                chain_edge("e1", "a", "b"),
-                chain_edge("e2", "b", "c"),
-            ],
+            edges: vec![chain_edge("e1", "a", "b"), chain_edge("e2", "b", "c")],
         }
     }
 
     #[test]
     fn multi_hop_chat_history_propagates_in_order() {
         let document = chain_board(ContextMode::Smart);
-        assert_eq!(ancestor_ids(&document, "c"), vec!["a".to_owned(), "b".to_owned()]);
+        assert_eq!(
+            ancestor_ids(&document, "c"),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
         let hops: HashMap<String, usize> = ancestor_hops(&document, "c").into_iter().collect();
         assert_eq!(hops.get("a"), Some(&2));
         assert_eq!(hops.get("b"), Some(&1));
@@ -4427,13 +4445,19 @@ mod tests {
             None,
         );
         let system = &messages[0].content;
-        assert!(!system.contains("parent-body-copied"), "direct parent chat must be deduped");
+        assert!(
+            !system.contains("parent-body-copied"),
+            "direct parent chat must be deduped"
+        );
         assert!(
             system.contains("other-parent-body"),
             "linked non-branch parent chat must stay"
         );
         assert!(system.contains("grand-body"), "2-hop ancestor must stay");
-        assert!(system.contains("sidecar note"), "non-chat linked node must stay");
+        assert!(
+            system.contains("sidecar note"),
+            "non-chat linked node must stay"
+        );
         assert!(system.contains("pdf extracted text here") || system.contains("pdf-note"));
 
         let mentioned = build_provider_messages(
@@ -4468,7 +4492,12 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             nodes: vec![
-                chain_chat("p", ContextMode::Smart, "Advisor parent", "advisor-parent-body"),
+                chain_chat(
+                    "p",
+                    ContextMode::Smart,
+                    "Advisor parent",
+                    "advisor-parent-body",
+                ),
                 node(
                     "preset",
                     NodeData::Chat(ChatNodeData {

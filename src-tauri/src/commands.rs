@@ -745,10 +745,9 @@ fn list_models(state: &state::AppState) -> Result<Vec<ModelGroup>, CoreError> {
             .iter_mut()
             .find(|group| group.id == default_model.provider_id)
         {
-            let custom = config
-                .providers
-                .iter()
-                .any(|provider| provider.id == default_model.provider_id && provider.kind == ProviderKind::Custom);
+            let custom = config.providers.iter().any(|provider| {
+                provider.id == default_model.provider_id && provider.kind == ProviderKind::Custom
+            });
             if custom
                 && !group
                     .models
@@ -807,7 +806,9 @@ async fn refresh_models(
             .base_url
             .as_deref()
             .is_some_and(|url| !url.trim().is_empty());
-        if (!local && secret.trim().is_empty()) || (local && !has_base_url && secret.trim().is_empty()) {
+        if (!local && secret.trim().is_empty())
+            || (local && !has_base_url && secret.trim().is_empty())
+        {
             groups.push(static_group(provider));
             continue;
         }
@@ -974,9 +975,7 @@ struct CodexLiveEntry {
     stored_at: std::time::Instant,
 }
 
-static CODEX_LIVE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<Option<CodexLiveEntry>>,
-> =
+static CODEX_LIVE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<CodexLiveEntry>>> =
     std::sync::OnceLock::new();
 
 const CODEX_LIVE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
@@ -1021,14 +1020,12 @@ fn fresh_codex_live_entry(
 pub async fn refresh_codex_live_models(cli_path: Option<&str>) -> Vec<(String, String)> {
     let binary = branchspace_core::cli_agents::resolve_agent_binary(None, cli_path, "codex").ok();
     let fetched = match binary {
-        Some(program) => {
-            branchspace_core::cli_agents::fetch_codex_live_models(
-                Some(program.as_path()),
-                std::time::Duration::from_secs(4),
-            )
-            .await
-            .ok()
-        }
+        Some(program) => branchspace_core::cli_agents::fetch_codex_live_models(
+            Some(program.as_path()),
+            std::time::Duration::from_secs(4),
+        )
+        .await
+        .ok(),
         None => None,
     };
     match fetched {
@@ -1052,9 +1049,7 @@ fn codex_models() -> Vec<(String, String)> {
                 .map(|contents| parse_codex_models_cache(&contents))
                 .filter(|models| !models.is_empty())
         })
-        .unwrap_or_else(|| {
-            branchspace_core::cli_agents::codex_fallback_models()
-        })
+        .unwrap_or_else(|| branchspace_core::cli_agents::codex_fallback_models())
 }
 
 fn codex_cache_paths() -> Vec<PathBuf> {
@@ -1135,7 +1130,12 @@ fn parse_codex_models_cache(contents: &str) -> Vec<(String, String)> {
         CODEX_FAMILY_ORDER
             .iter()
             .position(|known| known == family)
-            .unwrap_or(CODEX_FAMILY_ORDER.len() + family.bytes().fold(0usize, |a, b| a.wrapping_add(b as usize)))
+            .unwrap_or(
+                CODEX_FAMILY_ORDER.len()
+                    + family
+                        .bytes()
+                        .fold(0usize, |a, b| a.wrapping_add(b as usize)),
+            )
     });
     families
         .into_iter()
@@ -1477,17 +1477,18 @@ fn maybe_kick_pdf_os_ocr(
     node_id: &str,
     document: &BoardDocument,
 ) {
-    let node = document
-        .nodes
-        .iter()
-        .find(|node| node.id == node_id);
+    let node = document.nodes.iter().find(|node| node.id == node_id);
     let Some(node) = node else {
         return;
     };
     let NodeData::Document(document_node) = &node.data else {
         return;
     };
-    if document_node.text.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+    if document_node
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+    {
         return;
     }
     if state
@@ -3426,12 +3427,7 @@ async fn extract_with_reader(
                 .read_node_document_text(board_id, node_id)
                 .ok()
                 .filter(|text| !text.trim().is_empty())
-                .or_else(|| {
-                    document
-                        .text
-                        .clone()
-                        .filter(|text| !text.trim().is_empty())
-                })
+                .or_else(|| document.text.clone().filter(|text| !text.trim().is_empty()))
                 .ok_or(CoreError::InvalidId)?;
             return Ok(NodeReaderResult {
                 byte_len: native.len(),
@@ -3512,18 +3508,16 @@ async fn extract_with_reader(
     state
         .storage
         .save_processed_markdown(board_id, node_id, &text)?;
-    state
-        .storage
-        .save_processed_reader_metadata(
-            board_id,
-            node_id,
-            &ProcessedReaderMetadata {
-                storage_name,
-                reader_mode: reader_mode.to_owned(),
-                provider_id: requested_provider_id.map(str::to_owned),
-                model_id: requested_model_id.map(str::to_owned),
-            },
-        )?;
+    state.storage.save_processed_reader_metadata(
+        board_id,
+        node_id,
+        &ProcessedReaderMetadata {
+            storage_name,
+            reader_mode: reader_mode.to_owned(),
+            provider_id: requested_provider_id.map(str::to_owned),
+            model_id: requested_model_id.map(str::to_owned),
+        },
+    )?;
     Ok(NodeReaderResult {
         byte_len: text.len(),
         text,
@@ -3557,7 +3551,10 @@ struct ReaderAiInput<'a> {
     prompt: &'a str,
 }
 
-async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Result<String, CoreError> {
+async fn run_reader_ai(
+    state: &state::AppState,
+    input: ReaderAiInput<'_>,
+) -> Result<String, CoreError> {
     let ReaderAiInput {
         board_id,
         node_id,
@@ -3569,7 +3566,9 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
         model_id,
         prompt,
     } = input;
-    let bytes = tokio::fs::read(asset_path).await.map_err(|_| CoreError::IoError)?;
+    let bytes = tokio::fs::read(asset_path)
+        .await
+        .map_err(|_| CoreError::IoError)?;
     if provider_id == "claude-code" || provider_id == "codex" {
         let cap = if is_pdf {
             READER_PDF_MAX_BYTES
@@ -3601,11 +3600,7 @@ async fn run_reader_ai(state: &state::AppState, input: ReaderAiInput<'_>) -> Res
             branchspace_core::models::CliAgentKind::Codex
         };
         let approvals = std::sync::Arc::clone(&state.approvals);
-        let workspace = if matches!(
-            kind,
-            branchspace_core::models::CliAgentKind::Codex
-        ) && is_pdf
-        {
+        let workspace = if matches!(kind, branchspace_core::models::CliAgentKind::Codex) && is_pdf {
             asset_path
                 .parent()
                 .map(Path::to_path_buf)
@@ -3927,15 +3922,22 @@ mod tests {
         let ids: Vec<&str> = parsed.iter().map(|(slug, _)| slug.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6-luna"]
+            vec![
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-terra",
+                "gpt-6-luna"
+            ]
         );
-        let names: Vec<&str> = parsed
-            .iter()
-            .map(|(_, name)| name.as_str())
-            .collect();
+        let names: Vec<&str> = parsed.iter().map(|(_, name)| name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]
+            vec![
+                "GPT-6.2 Sol",
+                "GPT-6.2 Astra",
+                "GPT-6.1 Terra",
+                "GPT-6 Luna"
+            ]
         );
     }
 

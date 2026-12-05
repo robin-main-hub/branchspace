@@ -904,9 +904,7 @@ mod tests {
         .expect("respond");
 
         task.await.expect("join").expect("updated");
-        assert!(storage
-            .read_node_document_text(&saved.id, "image")
-            .is_err());
+        assert!(storage.read_node_document_text(&saved.id, "image").is_err());
         assert_eq!(
             storage
                 .read_processed_reader_metadata(&saved.id, "image")

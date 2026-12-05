@@ -1443,11 +1443,7 @@ pub fn curated_model_ids(kind: ProviderKind) -> &'static [&'static str] {
             "gpt-6.1-terra",
             "gpt-6-luna",
         ],
-        ProviderKind::Anthropic => &[
-            "claude-opus-5-5",
-            "claude-sonnet-5-5",
-            "claude-fable-5-2",
-        ],
+        ProviderKind::Anthropic => &["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2"],
         ProviderKind::Google => &["gemini-3.5-pro", "gemini-3.5-flash"],
         ProviderKind::XAi => &["grok-4.7"],
         ProviderKind::OpenRouter => &[
