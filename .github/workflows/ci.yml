@@ -45,6 +45,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install Linux system libraries
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
