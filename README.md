@@ -1,6 +1,8 @@
 # BranchSpace
 
 <p align="left">
+  <a href="https://github.com/robin-main-hub/branchspace/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/robin-main-hub/branchspace/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-green.svg" /></a>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-Workspace-000000?logo=rust&logoColor=white" />
   <img alt="Tauri v2" src="https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white" />
   <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111111" />
@@ -130,6 +132,13 @@ Expose `127.0.0.1:47840` over a private tailnet/VPN HTTPS proxy (for example `ta
 
 ## Documentation
 
+- [xAI (Grok) Workflow Guide](docs/XAI_GROK_GUIDE.md)
 - [Product & Architecture Spec](docs/SPEC.md)
 - [IPC & Security Contract](docs/CONTRACT.md)
 - [Design Ledger](docs/DESIGN_LEDGER.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+
+## License
+
+Released under the [MIT License](LICENSE).
