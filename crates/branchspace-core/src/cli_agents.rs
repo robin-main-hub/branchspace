@@ -2330,6 +2330,7 @@ fn process_start_time(_pid: u32) -> Option<String> {
     None
 }
 
+#[allow(clippy::needless_bool)]
 fn identity_confirmed(entry: &TrackedProcess) -> bool {
     if !process_alive(entry.pid) || !comm_matches(entry.pid, &entry.comm) {
         return false;
