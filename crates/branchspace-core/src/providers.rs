@@ -499,7 +499,7 @@ async fn stream_openai(
         "stream": true,
         "stream_options": {"include_usage": true},
     });
-    apply_reasoning_effort(&mut body, kind, control.reasoning_effort);
+    apply_reasoning_effort(&mut body, kind, model_id, control.reasoning_effort);
     let response = open_stream(&url, kind, secret, body, &events).await?;
     read_sse(response, secret, events, control, parse_openai_chunk).await
 }
@@ -543,7 +543,12 @@ async fn stream_anthropic(
     if !system.is_empty() {
         body["system"] = json!(system);
     }
-    apply_reasoning_effort(&mut body, ProviderKind::Anthropic, control.reasoning_effort);
+    apply_reasoning_effort(
+        &mut body,
+        ProviderKind::Anthropic,
+        model_id,
+        control.reasoning_effort,
+    );
     let response = open_stream(&url, ProviderKind::Anthropic, secret, body, &events).await?;
     read_sse(response, secret, events, control, parse_anthropic_chunk).await
 }
@@ -581,14 +586,52 @@ async fn stream_google(
     if !system.is_empty() {
         body["systemInstruction"] = json!({"parts": [{"text": system}]});
     }
-    apply_reasoning_effort(&mut body, ProviderKind::Google, control.reasoning_effort);
+    apply_reasoning_effort(
+        &mut body,
+        ProviderKind::Google,
+        model_id,
+        control.reasoning_effort,
+    );
     let response = open_stream(&url, ProviderKind::Google, secret, body, &events).await?;
     read_sse(response, secret, events, control, parse_google_chunk).await
+}
+
+fn xai_model_matches_prefix(model_lower: &str, prefix: &str) -> bool {
+    model_lower
+        .strip_prefix(prefix)
+        .is_some_and(|rest| !rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+}
+
+pub fn xai_reasoning_effort(model_id: &str, effort: ReasoningEffort) -> &'static str {
+    let lower = model_id.trim().to_ascii_lowercase();
+    if xai_model_matches_prefix(&lower, "grok-4.3") {
+        return match effort {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::Max => "medium",
+        };
+    }
+    if xai_model_matches_prefix(&lower, "grok-4.6")
+        || xai_model_matches_prefix(&lower, "grok-4.7")
+        || xai_model_matches_prefix(&lower, "grok-4.20-multi-agent")
+    {
+        return match effort {
+            ReasoningEffort::Low => "low",
+            ReasoningEffort::Medium => "medium",
+            ReasoningEffort::High => "high",
+            ReasoningEffort::Max => "xhigh",
+        };
+    }
+    match effort {
+        ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High | ReasoningEffort::Max => "high",
+    }
 }
 
 pub fn apply_reasoning_effort(
     body: &mut Value,
     kind: ProviderKind,
+    model_id: &str,
     effort: Option<ReasoningEffort>,
 ) {
     let Some(effort) = effort else {
@@ -621,8 +664,10 @@ pub fn apply_reasoning_effort(
             body["generationConfig"] = json!({"thinkingConfig": {"thinkingBudget": google_budget}});
         }
         ProviderKind::Fal => {}
+        ProviderKind::XAi => {
+            body["reasoning_effort"] = json!(xai_reasoning_effort(model_id, effort));
+        }
         ProviderKind::OpenAi
-        | ProviderKind::XAi
         | ProviderKind::OpenRouter
         | ProviderKind::DeepSeek
         | ProviderKind::Groq
@@ -1668,6 +1713,7 @@ async fn stream_responses_tools(
     let url = format!("{base}/responses");
     let (instructions, input) = responses_input(items);
     let body = responses_request_body(
+        kind,
         model_id,
         &instructions,
         input,
@@ -1691,6 +1737,7 @@ async fn stream_responses_tools(
 }
 
 fn responses_request_body(
+    kind: ProviderKind,
     model_id: &str,
     instructions: &str,
     input: Vec<Value>,
@@ -1708,10 +1755,14 @@ fn responses_request_body(
         body["tools"] = json!(responses_tool_defs(tools));
     }
     if let Some(effort) = effort {
-        let label = match effort {
-            ReasoningEffort::Low => "low",
-            ReasoningEffort::Medium => "medium",
-            ReasoningEffort::High | ReasoningEffort::Max => "high",
+        let label = if kind == ProviderKind::XAi {
+            xai_reasoning_effort(model_id, effort)
+        } else {
+            match effort {
+                ReasoningEffort::Low => "low",
+                ReasoningEffort::Medium => "medium",
+                ReasoningEffort::High | ReasoningEffort::Max => "high",
+            }
         };
         body["reasoning"] = json!({"effort": label});
     }
@@ -1891,7 +1942,7 @@ async fn stream_openai_tools(
         body["tools"] = json!(openai_tool_defs(tools));
         body["tool_choice"] = json!("auto");
     }
-    apply_reasoning_effort(&mut body, kind, control.reasoning_effort);
+    apply_reasoning_effort(&mut body, kind, model_id, control.reasoning_effort);
     let response = match open_sse_detailed(&url, kind, secret, body).await {
         Ok(response) => response,
         Err(OpenFailure::Rejected { status, .. })
@@ -1943,7 +1994,12 @@ async fn stream_anthropic_tools(
     if !tools.is_empty() {
         body["tools"] = json!(anthropic_tool_defs(tools));
     }
-    apply_reasoning_effort(&mut body, ProviderKind::Anthropic, control.reasoning_effort);
+    apply_reasoning_effort(
+        &mut body,
+        ProviderKind::Anthropic,
+        model_id,
+        control.reasoning_effort,
+    );
     let response = match open_sse_detailed(&url, ProviderKind::Anthropic, secret, body).await {
         Ok(response) => response,
         Err(OpenFailure::Rejected { status, .. })
@@ -2000,7 +2056,12 @@ async fn stream_google_tools(
             "functionDeclarations": google_tool_defs(tools),
         }]);
     }
-    apply_reasoning_effort(&mut body, ProviderKind::Google, control.reasoning_effort);
+    apply_reasoning_effort(
+        &mut body,
+        ProviderKind::Google,
+        model_id,
+        control.reasoning_effort,
+    );
     let response = match open_sse_detailed(&url, ProviderKind::Google, secret, body).await {
         Ok(response) => response,
         Err(OpenFailure::Rejected { status, .. })
@@ -3549,6 +3610,7 @@ mod tests {
         apply_reasoning_effort(
             &mut openai,
             ProviderKind::OpenAi,
+            "gpt-5.1",
             Some(ReasoningEffort::High),
         );
         assert_eq!(openai["reasoning_effort"], json!("high"));
@@ -3556,6 +3618,7 @@ mod tests {
         apply_reasoning_effort(
             &mut anthropic,
             ProviderKind::Anthropic,
+            "claude-sonnet-4-5",
             Some(ReasoningEffort::Low),
         );
         assert_eq!(anthropic["thinking"]["budget_tokens"], json!(2048));
@@ -3564,6 +3627,7 @@ mod tests {
         apply_reasoning_effort(
             &mut google,
             ProviderKind::Google,
+            "gemini-2.5-pro",
             Some(ReasoningEffort::Max),
         );
         assert_eq!(
@@ -3571,11 +3635,16 @@ mod tests {
             json!(16000)
         );
         let mut plain = json!({});
-        apply_reasoning_effort(&mut plain, ProviderKind::DeepSeek, None);
+        apply_reasoning_effort(
+            &mut plain,
+            ProviderKind::DeepSeek,
+            "deepseek-reasoner",
+            None,
+        );
         assert!(plain.get("reasoning_effort").is_none());
         for kind in [ProviderKind::Groq, ProviderKind::Custom] {
             let mut body = json!({});
-            apply_reasoning_effort(&mut body, kind, Some(ReasoningEffort::Max));
+            apply_reasoning_effort(&mut body, kind, "model", Some(ReasoningEffort::Max));
             assert_eq!(body["reasoning_effort"], json!("high"));
         }
     }
@@ -3590,7 +3659,12 @@ mod tests {
         ];
         for (effort, budget, max_tokens) in cases {
             let mut body = json!({"max_tokens": 4096});
-            apply_reasoning_effort(&mut body, ProviderKind::Anthropic, Some(effort));
+            apply_reasoning_effort(
+                &mut body,
+                ProviderKind::Anthropic,
+                "claude-sonnet-4-5",
+                Some(effort),
+            );
             let spent = body["thinking"]["budget_tokens"].as_i64().expect("budget");
             let limit = body["max_tokens"].as_i64().expect("max");
             assert_eq!(spent, budget);
@@ -3599,7 +3673,12 @@ mod tests {
             assert_eq!(limit - spent, 4096);
         }
         let mut idle = json!({"max_tokens": 4096});
-        apply_reasoning_effort(&mut idle, ProviderKind::Anthropic, None);
+        apply_reasoning_effort(
+            &mut idle,
+            ProviderKind::Anthropic,
+            "claude-sonnet-4-5",
+            None,
+        );
         assert_eq!(idle["max_tokens"], json!(4096));
         assert!(idle.get("thinking").is_none());
     }
@@ -3608,15 +3687,77 @@ mod tests {
     fn openai_compatible_max_reasoning_effort_is_high() {
         for kind in [
             ProviderKind::OpenAi,
-            ProviderKind::XAi,
             ProviderKind::OpenRouter,
             ProviderKind::DeepSeek,
         ] {
             let mut body = json!({});
-            apply_reasoning_effort(&mut body, kind, Some(ReasoningEffort::Max));
+            apply_reasoning_effort(&mut body, kind, "model", Some(ReasoningEffort::Max));
             assert_eq!(body["reasoning_effort"], json!("high"));
             assert_ne!(body["reasoning_effort"], json!("max"));
         }
+    }
+
+    #[test]
+    fn xai_reasoning_effort_follows_documented_model_tiers() {
+        for (effort, expected) in [
+            (ReasoningEffort::Low, "low"),
+            (ReasoningEffort::Medium, "medium"),
+            (ReasoningEffort::High, "high"),
+            (ReasoningEffort::Max, "xhigh"),
+        ] {
+            let mut body = json!({});
+            apply_reasoning_effort(&mut body, ProviderKind::XAi, "grok-4.7", Some(effort));
+            assert_eq!(body["reasoning_effort"], json!(expected));
+        }
+
+        for (model_id, effort, expected) in [
+            ("grok-4.6", ReasoningEffort::Max, "xhigh"),
+            ("grok-4.5", ReasoningEffort::Max, "high"),
+            ("grok-4.3", ReasoningEffort::Low, "low"),
+            ("grok-4.3", ReasoningEffort::High, "medium"),
+            ("grok-4.3", ReasoningEffort::Max, "medium"),
+            ("grok-4.30", ReasoningEffort::Max, "high"),
+            ("grok-4.20-multi-agent", ReasoningEffort::Max, "xhigh"),
+            ("grok-3-mini", ReasoningEffort::Max, "high"),
+        ] {
+            let mut body = json!({});
+            apply_reasoning_effort(&mut body, ProviderKind::XAi, model_id, Some(effort));
+            assert_eq!(
+                body["reasoning_effort"],
+                json!(expected),
+                "model={model_id}"
+            );
+        }
+
+        for kind in [ProviderKind::Custom, ProviderKind::OpenRouter] {
+            let mut body = json!({});
+            apply_reasoning_effort(&mut body, kind, "grok-4.7", Some(ReasoningEffort::Max));
+            assert_eq!(body["reasoning_effort"], json!("high"));
+        }
+
+        let mut none_body = json!({});
+        apply_reasoning_effort(&mut none_body, ProviderKind::XAi, "grok-4.7", None);
+        assert!(none_body.get("reasoning_effort").is_none());
+
+        let xai_resp = responses_request_body(
+            ProviderKind::XAi,
+            "grok-4.7",
+            "",
+            Vec::new(),
+            &[],
+            Some(ReasoningEffort::Max),
+        );
+        assert_eq!(xai_resp["reasoning"]["effort"], json!("xhigh"));
+
+        let openai_resp = responses_request_body(
+            ProviderKind::OpenAi,
+            "gpt-5.1",
+            "",
+            Vec::new(),
+            &[],
+            Some(ReasoningEffort::Max),
+        );
+        assert_eq!(openai_resp["reasoning"]["effort"], json!("high"));
     }
 
     fn control() -> (watch::Sender<bool>, StreamControl) {
