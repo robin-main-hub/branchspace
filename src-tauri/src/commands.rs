@@ -1049,7 +1049,7 @@ fn codex_models() -> Vec<(String, String)> {
                 .map(|contents| parse_codex_models_cache(&contents))
                 .filter(|models| !models.is_empty())
         })
-        .unwrap_or_else(|| branchspace_core::cli_agents::codex_fallback_models())
+        .unwrap_or_else(branchspace_core::cli_agents::codex_fallback_models)
 }
 
 fn codex_cache_paths() -> Vec<PathBuf> {
@@ -2998,6 +2998,21 @@ fn share_relay(state: &state::AppState) -> Result<(SyncConfig, String), CoreErro
     Ok((cfg, token))
 }
 
+fn text_export_payload(extension: &str, body: String) -> (Vec<u8>, u32) {
+    if extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown") {
+        let (redacted, count) = branchspace_core::share::redact_export_secrets(&body);
+        return (redacted.into_bytes(), count);
+    }
+    let mut bytes = body.into_bytes();
+    if extension.eq_ignore_ascii_case("csv") && !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let mut with_bom = Vec::with_capacity(bytes.len() + 3);
+        with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        with_bom.extend_from_slice(&bytes);
+        bytes = with_bom;
+    }
+    (bytes, 0)
+}
+
 #[tauri::command]
 pub(crate) async fn save_text_export(
     app: AppHandle,
@@ -3022,19 +3037,16 @@ pub(crate) async fn save_text_export(
     else {
         return Ok(None);
     };
-    let mut bytes = body.into_bytes();
-    if extension.eq_ignore_ascii_case("csv") && !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        let mut with_bom = Vec::with_capacity(bytes.len() + 3);
-        with_bom.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        with_bom.extend_from_slice(&bytes);
-        bytes = with_bom;
-    }
+    let (bytes, redacted_secrets) = text_export_payload(&extension, body);
     write_private_file(&path, &bytes).map_err(|error| error.payload())?;
     let saved_name = file_basename(&path).map_err(|error| error.payload())?;
     Ok(Some(ShareExportResult {
         file_name: saved_name,
         byte_len: bytes.len(),
-        audit: ShareAssetAudit::default(),
+        audit: ShareAssetAudit {
+            redacted_secrets,
+            ..ShareAssetAudit::default()
+        },
     }))
 }
 

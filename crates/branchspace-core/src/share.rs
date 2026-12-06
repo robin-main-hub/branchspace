@@ -969,6 +969,8 @@ fn secret_regex() -> Option<&'static Regex> {
             r"gh[opsu]_[A-Za-z0-9]{20,}|",
             r"AKIA[0-9A-Z]{16}|",
             r"xai-[A-Za-z0-9_-]{20,}|",
+            r"gsk_[A-Za-z0-9]{20,}|",
+            r"pplx-[A-Za-z0-9]{20,}|",
             r"hf_[A-Za-z0-9]{20,}|",
             r"sk_live_[A-Za-z0-9]{16,}|",
             r"sk_test_[A-Za-z0-9]{16,}|",
@@ -983,6 +985,12 @@ fn secret_regex() -> Option<&'static Regex> {
         .ok()
     })
     .as_ref()
+}
+
+pub fn redact_export_secrets(input: &str) -> (String, u32) {
+    let mut count = 0u32;
+    let redacted = replace_counted(input, secret_regex(), "[redacted]", &mut count);
+    (redacted, count)
 }
 
 fn redact_local_paths(input: &str, counter: &mut u32) -> String {
@@ -2496,5 +2504,32 @@ mod tests {
             .iter()
             .all(|entry| !format!("{:?}", entry.event).contains("Page(")));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn export_secret_redaction_covers_supported_provider_key_shapes() {
+        let xai = format!("xai-{}", "a1B2".repeat(7));
+        let anthropic = format!("sk-ant-api03-{}", "c3D4".repeat(7));
+        let openai = format!("sk-proj-{}", "e5F6".repeat(7));
+        let groq = format!("gsk_{}", "g7H8".repeat(7));
+        let perplexity = format!("pplx-{}", "i9J0".repeat(7));
+        let google = format!("AIza{}", "k1L2".repeat(9));
+        let keys = [&xai, &anthropic, &openai, &groq, &perplexity, &google];
+
+        let markdown = format!(
+            "# Export\n\n- xai: {xai}\n- anthropic: {anthropic}\n- openai: {openai}\n- groq: {groq}\n- perplexity: {perplexity}\n- google: {google}\n\nSummary remains intact."
+        );
+        let (redacted, count) = redact_export_secrets(&markdown);
+        assert_eq!(count, 6);
+        for key in keys {
+            assert!(!redacted.contains(key.as_str()), "key leaked: {key}");
+        }
+        assert!(redacted.contains("# Export"));
+        assert!(redacted.contains("Summary remains intact."));
+
+        let benign = "sk-short xai-team task-list";
+        let (unchanged, zero) = redact_export_secrets(benign);
+        assert_eq!(zero, 0);
+        assert_eq!(unchanged, benign);
     }
 }
