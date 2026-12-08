@@ -8,6 +8,7 @@ pub mod context;
 pub mod error;
 pub mod extractors;
 pub mod history;
+pub mod json_canvas;
 pub mod mcp_client;
 pub mod models;
 pub mod providers;
