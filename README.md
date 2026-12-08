@@ -31,8 +31,8 @@ BranchSpace breaks out of linear chat threads. Connect notes, PDFs, spreadsheets
   - Versioned Markdown pages with 50-revision bounded history, time-slider restore, and derived backlinks.
   - Typed tables with instant **Table <-> Kanban** switching and CSV export.
   - Command palette (`Cmd/Ctrl+K`) with Korean choseong search, per-board Pending Queue with auto-drain, and Advisor/Committee multi-agent presets.
-- **1-Click Sharing & Export**
-  - Export boards to standalone HTML, `.branchspace` bundles, or clean Markdown (with optional AI summary and automatic share redaction).
+- **1-Click Sharing & Open-Standard Export**
+  - Export boards to standalone HTML, `.branchspace` bundles, **JSON Canvas Spec 1.0 (`.canvas`, Obsidian-compatible)**, or clean Markdown (with optional AI summary and automatic secret redaction).
 - **Self-Hosted Multi-Device Sync (`branchspace-relay`)**
   - Revision-checked board sync with tombstones, conflict preservation, immutable per-revision payloads, and live SSE notifications.
 
@@ -62,7 +62,7 @@ flowchart LR
 
 | Path | Role |
 | --- | --- |
-| `crates/branchspace-core` | Board storage, DAG context builder, provider/SSE streaming, MCP client, sync engine, and share redaction |
+| `crates/branchspace-core` | Board storage, DAG context builder, provider/SSE streaming, MCP client, JSON Canvas 1.0 import/export, sync engine, and share redaction |
 | `crates/branchspace-vellote` | Versioned pages, typed tables/kanban, derived backlinks, and integer amount parser |
 | `crates/branchspace-relay` | Standalone self-hosted sync & share relay server |
 | `src-tauri` | Tauri v2 desktop runtime, ACL-checked IPC commands, and OS secret storage |
