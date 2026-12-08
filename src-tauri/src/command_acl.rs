@@ -100,6 +100,8 @@ pub const TAURI_COMMANDS: &[&str] = &[
     "share_status",
     "share_export_html",
     "share_export_bundle",
+    "share_export_json_canvas",
+    "share_import_json_canvas",
     "share_remix_from_url",
     "share_remix_from_file",
 ];

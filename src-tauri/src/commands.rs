@@ -2919,6 +2919,92 @@ pub(crate) async fn share_export_bundle(
 }
 
 #[tauri::command]
+pub(crate) async fn share_export_json_canvas(
+    app: AppHandle,
+    state: State<'_, state::AppState>,
+    board_id: String,
+    choices: ShareChoices,
+) -> Result<Option<ShareExportResult>, CoreErrorPayload> {
+    let mut board = state
+        .storage
+        .load_board(&board_id)
+        .await
+        .map_err(|error| error.payload())?;
+    if !choices.hidden_node_ids.is_empty() {
+        let mut hidden: std::collections::HashSet<&str> =
+            choices.hidden_node_ids.iter().map(String::as_str).collect();
+        loop {
+            let before = hidden.len();
+            let more: Vec<&str> = board
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.parent_id
+                        .as_deref()
+                        .is_some_and(|parent| hidden.contains(parent))
+                })
+                .map(|node| node.id.as_str())
+                .collect();
+            hidden.extend(more);
+            if hidden.len() == before {
+                break;
+            }
+        }
+        let hidden_owned: std::collections::HashSet<String> =
+            hidden.into_iter().map(str::to_owned).collect();
+        board
+            .nodes
+            .retain(|node| !hidden_owned.contains(node.id.as_str()));
+        board.edges.retain(|edge| {
+            !hidden_owned.contains(edge.source.as_str())
+                && !hidden_owned.contains(edge.target.as_str())
+        });
+    }
+    let (json, redacted_secrets) = branchspace_core::json_canvas::export_json_canvas_json(&board)
+        .map_err(|error| error.payload())?;
+    let title = choices.title.trim();
+    let stem = if title.is_empty() {
+        safe_export_stem(&board.name)
+    } else {
+        safe_export_stem(title)
+    };
+    save_export(
+        &app,
+        &format!("{stem}.canvas"),
+        "JSON Canvas",
+        &["canvas"],
+        json.as_bytes(),
+        ShareAssetAudit {
+            redacted_secrets,
+            ..ShareAssetAudit::default()
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn share_import_json_canvas(
+    state: State<'_, state::AppState>,
+    raw_json: String,
+    board_name: String,
+) -> Result<BoardDocument, CoreErrorPayload> {
+    let mut imported = branchspace_core::json_canvas::import_json_canvas(&raw_json, &board_name)
+        .map_err(|error| error.payload())?;
+    let created = state
+        .storage
+        .create_board(&imported.name, None)
+        .map_err(|error| error.payload())?;
+    imported.id = created.id;
+    imported.revision = created.revision;
+    imported.created_at = created.created_at;
+    state
+        .storage
+        .save_board(created.revision, imported)
+        .await
+        .map_err(|error| error.payload())
+}
+
+#[tauri::command]
 pub(crate) async fn share_remix_from_url(
     state: State<'_, state::AppState>,
     url: String,
@@ -4067,6 +4153,8 @@ mod tests {
             "share_status",
             "share_export_html",
             "share_export_bundle",
+            "share_export_json_canvas",
+            "share_import_json_canvas",
             "share_remix_from_url",
             "share_remix_from_file",
         ] {

@@ -178,6 +178,8 @@ pub fn run() {
             commands::share_status,
             commands::share_export_html,
             commands::share_export_bundle,
+            commands::share_export_json_canvas,
+            commands::share_import_json_canvas,
             commands::share_remix_from_url,
             commands::share_remix_from_file,
         ])
