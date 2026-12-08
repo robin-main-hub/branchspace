@@ -8,6 +8,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import 'katex/dist/katex.min.css';
 import type { ChatMessage, MessagePart, ToolInvocationView } from '../../lib/bindings';
+import { GenUiBlock } from '../../modules/chat/genui/GenUiBlock';
 import { api } from '../../lib/api';
 import { escapeApprovalPreview, sanitizeMarkdownUrl, sanitizeSvg } from '../../lib/sanitize';
 import { isImeConfirm } from '../../lib/ime';
@@ -610,6 +611,7 @@ function MarkdownCode({ className, children, node }: MarkdownCodeProps) {
     );
   }
   if (language === 'mermaid') return <MermaidBlock source={source} />;
+  if (language === 'genui' || language === 'openui') return <GenUiBlock source={source} />;
   return <CodeBlock language={language ?? 'text'} source={source} />;
 }
 
