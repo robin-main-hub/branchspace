@@ -824,6 +824,26 @@ async fn report_open_failure(
     CoreError::ProviderError
 }
 
+const MAX_TRANSIENT_OPEN_RETRIES: usize = 2;
+const TRANSIENT_RETRY_BASE_MS: u64 = 250;
+const MAX_TRANSIENT_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+fn is_transient_open_status(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504 | 529)
+}
+
+fn transient_retry_delay(attempt: usize, retry_after_header: Option<&str>) -> Duration {
+    if let Some(secs) = retry_after_header
+        .map(str::trim)
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        return Duration::from_secs(secs).min(MAX_TRANSIENT_RETRY_DELAY);
+    }
+    let shift = u32::try_from(attempt.min(4)).unwrap_or(4);
+    let backoff_ms = TRANSIENT_RETRY_BASE_MS.saturating_mul(1u64 << shift);
+    Duration::from_millis(backoff_ms).min(MAX_TRANSIENT_RETRY_DELAY)
+}
+
 async fn open_sse_detailed(
     url: &str,
     kind: ProviderKind,
@@ -831,18 +851,31 @@ async fn open_sse_detailed(
     body: Value,
 ) -> Result<reqwest::Response, OpenFailure> {
     let client = build_provider_client().map_err(|_| OpenFailure::Other)?;
-    let response = authorized_request(client.post(url), url, kind, secret)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| {
-            let _ = provider_error_message(err, &[secret]);
-            OpenFailure::Other
-        })?;
-    if !response.status().is_success() {
+    for attempt in 0..=MAX_TRANSIENT_OPEN_RETRIES {
+        let response = authorized_request(client.post(url), url, kind, secret)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| {
+                let _ = provider_error_message(err, &[secret]);
+                OpenFailure::Other
+            })?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
         let status = response.status().as_u16();
+        if is_transient_open_status(status) && attempt < MAX_TRANSIENT_OPEN_RETRIES {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok());
+            let delay = transient_retry_delay(attempt, retry_after);
+            drop(response);
+            tokio::time::sleep(delay).await;
+            continue;
+        }
         let text = read_provider_body_lossy(response).await;
         let detail = provider_status_message(status, &text, secret);
         record_provider_failure(detail.clone());
@@ -851,7 +884,7 @@ async fn open_sse_detailed(
         }
         return Err(OpenFailure::Status { detail });
     }
-    Ok(response)
+    Err(OpenFailure::Other)
 }
 
 fn should_retry_without_tools(
@@ -5797,6 +5830,95 @@ mod tests {
         assert!(state.terminal_failure);
         assert_eq!(state.failure_detail.as_deref(), Some("xai rate limit"));
         assert!(finish_round(state, Wire::OpenAi, false).is_err());
+    }
+
+    #[test]
+    fn transient_retry_policy_respects_status_and_retry_after() {
+        for status in [429_u16, 502, 503, 504, 529] {
+            assert!(is_transient_open_status(status), "status={status}");
+        }
+        for status in [400_u16, 401, 403, 404, 422, 500] {
+            assert!(!is_transient_open_status(status), "status={status}");
+        }
+        assert_eq!(transient_retry_delay(0, Some("0")), Duration::from_secs(0));
+        assert_eq!(
+            transient_retry_delay(0, Some(" 2 ")),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            transient_retry_delay(0, Some("120")),
+            MAX_TRANSIENT_RETRY_DELAY
+        );
+        assert_eq!(
+            transient_retry_delay(0, None),
+            Duration::from_millis(TRANSIENT_RETRY_BASE_MS)
+        );
+        assert_eq!(
+            transient_retry_delay(1, Some("invalid")),
+            Duration::from_millis(TRANSIENT_RETRY_BASE_MS * 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn transient_429_with_retry_after_recovers_on_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let counter = Arc::clone(&counter);
+                async move {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "0"), ("content-type", "application/json")],
+                            r#"{"error":{"message":"rate limit"}}"#.to_owned(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            [("retry-after", "0"), ("content-type", "text/event-stream")],
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"hello after retry\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n".to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let provider = ProviderConfig {
+            id: "xai-retry-test".to_owned(),
+            kind: ProviderKind::Custom,
+            display_name: "Retry Test".to_owned(),
+            base_url: Some(format!("http://{addr}/v1")),
+            wire_protocol: None,
+            enabled: true,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        let (_cancel_tx, ctrl) = control();
+        let messages = vec![ProviderMessage {
+            role: "user".to_owned(),
+            content: "hi".to_owned(),
+            attachments: Vec::new(),
+        }];
+        let result = stream_chat(&provider, "test-secret", "grok-4.7", &messages, tx, ctrl).await;
+        assert!(result.is_ok(), "expected retry recovery, got {result:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let mut collected = String::new();
+        while let Some(event) = rx.recv().await {
+            if let StreamEvent::TextDelta { text } = event {
+                collected.push_str(&text);
+            }
+        }
+        assert_eq!(collected, "hello after retry");
+        server.abort();
     }
 
     fn openai_mcp_script() -> String {
