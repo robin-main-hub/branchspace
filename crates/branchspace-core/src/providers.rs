@@ -914,6 +914,11 @@ where
                     let mut parsed = Vec::new();
                     parse(&payload, &mut parsed, &mut finish);
                     for event in parsed {
+                        if let StreamEvent::Error { message } = event {
+                            let redacted = security::redact_secret(&message, &[secret]);
+                            let _ = events.send(StreamEvent::Error { message: redacted }).await;
+                            return Err(CoreError::ProviderError);
+                        }
                         if matches!(event, StreamEvent::Done { .. }) {
                             saw_done = true;
                         }
@@ -931,6 +936,11 @@ where
             let mut parsed = Vec::new();
             parse(&payload, &mut parsed, &mut finish);
             for event in parsed {
+                if let StreamEvent::Error { message } = event {
+                    let redacted = security::redact_secret(&message, &[secret]);
+                    let _ = events.send(StreamEvent::Error { message: redacted }).await;
+                    return Err(CoreError::ProviderError);
+                }
                 if matches!(event, StreamEvent::Done { .. }) {
                     saw_done = true;
                 }
@@ -958,6 +968,24 @@ where
     Ok(())
 }
 
+fn openai_stream_error_message(value: &Value) -> Option<String> {
+    let error = value.get("error")?;
+    if error.is_null() {
+        return None;
+    }
+    let raw = error
+        .as_str()
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .or_else(|| error.get("type").and_then(Value::as_str))
+        .unwrap_or("provider stream error");
+    let sanitized = sanitize_error_snippet(raw);
+    Some(if sanitized.is_empty() {
+        "provider stream error".to_owned()
+    } else {
+        sanitized
+    })
+}
+
 fn parse_openai_chunk(payload: &str, out: &mut Vec<StreamEvent>, finish: &mut Option<String>) {
     if payload == "[DONE]" {
         out.push(StreamEvent::Done {
@@ -968,6 +996,10 @@ fn parse_openai_chunk(payload: &str, out: &mut Vec<StreamEvent>, finish: &mut Op
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return;
     };
+    if let Some(message) = openai_stream_error_message(&value) {
+        out.push(StreamEvent::Error { message });
+        return;
+    }
     if let Some(usage) = value.get("usage") {
         if let Some(event) = usage_event(usage, "prompt_tokens", "completion_tokens") {
             out.push(event);
@@ -2795,6 +2827,10 @@ fn ingest_openai(payload: &str, out: &mut Vec<StreamEvent>, state: &mut RoundSta
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return;
     };
+    if let Some(message) = openai_stream_error_message(&value) {
+        note_responses_error(state, &message);
+        return;
+    }
     if let Some(usage) = value.get("usage") {
         if let Some(event) = usage_event(usage, "prompt_tokens", "completion_tokens") {
             out.push(event);
@@ -5707,6 +5743,60 @@ mod tests {
             state.failure_detail.as_deref(),
             Some("plain responses failure")
         );
+    }
+
+    #[test]
+    fn openai_mid_stream_error_fails_closed_even_before_done() {
+        let mut parsed = Vec::new();
+        let mut finish = None;
+        parse_openai_chunk(
+            r#"{"error":{"message":"rate limit exceeded","type":"rate_limit_error"}}"#,
+            &mut parsed,
+            &mut finish,
+        );
+        assert!(matches!(
+            parsed.as_slice(),
+            [StreamEvent::Error { message }] if message == "rate limit exceeded"
+        ));
+
+        let mut string_err = Vec::new();
+        parse_openai_chunk(
+            r#"{"error":"upstream overloaded"}"#,
+            &mut string_err,
+            &mut finish,
+        );
+        assert!(matches!(
+            string_err.as_slice(),
+            [StreamEvent::Error { message }] if message == "upstream overloaded"
+        ));
+
+        let mut benign = Vec::new();
+        parse_openai_chunk(
+            r#"{"error":null,"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}"#,
+            &mut benign,
+            &mut finish,
+        );
+        assert!(matches!(
+            benign.as_slice(),
+            [StreamEvent::TextDelta { text }] if text == "hello"
+        ));
+
+        let mut state = fresh_round(0);
+        let mut out = Vec::new();
+        ingest_openai(
+            r#"{"choices":[{"delta":{"content":"partial "},"finish_reason":null}]}"#,
+            &mut out,
+            &mut state,
+        );
+        ingest_openai(
+            r#"{"error":{"message":"xai rate limit"}}"#,
+            &mut out,
+            &mut state,
+        );
+        ingest_openai("[DONE]", &mut out, &mut state);
+        assert!(state.terminal_failure);
+        assert_eq!(state.failure_detail.as_deref(), Some("xai rate limit"));
+        assert!(finish_round(state, Wire::OpenAi, false).is_err());
     }
 
     fn openai_mcp_script() -> String {
