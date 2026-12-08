@@ -25,8 +25,8 @@ BranchSpace breaks out of linear chat threads. Connect notes, PDFs, spreadsheets
 - **Multi-Provider AI, MCP & Local CLI Agents**
   - Native support for **xAI (Grok)**, Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Perplexity, Fal AI, Ollama, and custom OpenAI-compatible endpoints (`/v1/chat/completions` and `/v1/responses`).
   - Built-in **MCP** tool client and local CLI agent integration, with BYOK API keys stored in OS native secret storage.
-- **Rich Documents & Built-in OCR**
-  - TipTap v3 rich text editing, KaTeX math, Mermaid diagrams, PDF viewing (`pdfjs-dist`), built-in OS OCR & `tesseract.js`, and an AI reader picker.
+- **Rich Documents, Generative UI & Built-in OCR**
+  - TipTap v3 rich text editing, KaTeX math, Mermaid diagrams, OpenUI-inspired streaming **Generative UI** blocks (`genui` / `openui` fenced widgets for metrics, bar charts, tables, progress bars, and callouts), PDF viewing (`pdfjs-dist`), built-in OS OCR & `tesseract.js`, and an AI reader picker.
 - **Modular Workspace Extensions (`branchspace-vellote`)**
   - Versioned Markdown pages with 50-revision bounded history, time-slider restore, and derived backlinks.
   - Typed tables with instant **Table <-> Kanban** switching and CSV export.
@@ -133,6 +133,7 @@ Expose `127.0.0.1:47840` over a private tailnet/VPN HTTPS proxy (for example `ta
 ## Documentation
 
 - [xAI (Grok) Workflow Guide](docs/XAI_GROK_GUIDE.md)
+- [Design System (`DESIGN.md`)](DESIGN.md)
 - [Product & Architecture Spec](docs/SPEC.md)
 - [IPC & Security Contract](docs/CONTRACT.md)
 - [Design Ledger](docs/DESIGN_LEDGER.md)
