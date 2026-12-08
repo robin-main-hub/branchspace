@@ -95,4 +95,29 @@ describe('buildBoardMarkdown', () => {
     expect(result).toContain('이 기기에 없는 문서');
     expect(result).not.toContain('완료:');
   });
+  it('redacts supported provider key shapes without touching benign tokens', () => {
+    const keys = [
+      `xai-${'a1B2'.repeat(7)}`,
+      `sk-ant-api03-${'c3D4'.repeat(7)}`,
+      `sk-proj-${'e5F6'.repeat(7)}`,
+      `gsk_${'g7H8'.repeat(7)}`,
+      `pplx-${'i9J0'.repeat(7)}`,
+      `AIza${'k1L2'.repeat(9)}`,
+      `github_pat_${'m3N4'.repeat(7)}`,
+    ];
+    const document = board([
+      node('n_keys', {
+        kind: 'note',
+        markdown: `Keys:\n${keys.join('\n')}\nBenign: sk-short xai-team task-list`,
+        size: 'portrait',
+        version: 1,
+      }),
+    ]);
+    const result = buildBoardMarkdown(document);
+    for (const key of keys) {
+      expect(result).not.toContain(key);
+    }
+    expect(result).toContain('[redacted]');
+    expect(result).toContain('Benign: sk-short xai-team task-list');
+  });
 });

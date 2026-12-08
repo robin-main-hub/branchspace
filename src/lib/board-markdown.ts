@@ -13,6 +13,28 @@ function statusName(statusId: string | null, statuses: StatusCatalog | undefined
   return statuses.statuses.find((status) => status.id === statusId)?.name ?? null;
 }
 
+const EXPORT_SECRET_PATTERN = new RegExp(
+  [
+    '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+    '\\bgithub_pat_[A-Za-z0-9_]{20,}',
+    '\\bgh[opsu]_[A-Za-z0-9]{20,}',
+    '\\bAKIA[0-9A-Z]{16}',
+    '\\bxai-[A-Za-z0-9_-]{20,}',
+    '\\bgsk_[A-Za-z0-9]{20,}',
+    '\\bpplx-[A-Za-z0-9]{20,}',
+    '\\bhf_[A-Za-z0-9]{20,}',
+    '\\bsk_live_[A-Za-z0-9]{16,}',
+    '\\bsk_test_[A-Za-z0-9]{16,}',
+    '\\bsk-ant-[A-Za-z0-9_-]{20,}',
+    '\\bsk-[A-Za-z0-9_-]{8,}',
+    '\\bAIza[0-9A-Za-z_-]{30,}',
+    '\\bxox[baprs]-[A-Za-z0-9-]{10,}',
+    '\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}',
+    '\\bBearer\\s+[A-Za-z0-9._-]{8,}',
+  ].join('|'),
+  'g',
+);
+
 /** A portable, deterministic reading view. No IDs, metadata, or AI calls. */
 export function buildBoardMarkdown(
   document: BoardDocument,
@@ -23,7 +45,7 @@ export function buildBoardMarkdown(
     .replace(/\bbranchspace:\/\/[^\s)]+/g, '')
     .replace(/\bn_[A-Za-z0-9_-]+\b/g, '')
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
-    .replace(/\b(?:sk-[A-Za-z0-9]{8,}|ghp_[A-Za-z0-9]{8,}|AKIA[0-9A-Z]{8,}|Bearer\s+[A-Za-z0-9._-]{8,})/g, '[redacted]')
+    .replace(EXPORT_SECRET_PATTERN, '[redacted]')
     .replace(/(?:\/Users\/[^\s'"]+|\/home\/[^\s'"]+|[A-Za-z]:\\[^\s'"]+)/g, '[local path]')
     .trim();
   const title = (text: string, fallback: string): string => clean(text).replace(/^#+\s*/, '').replace(/[\r\n]+/g, ' ').trim() || fallback;
