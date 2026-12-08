@@ -97,18 +97,22 @@ pub fn render_board_context_md_prioritized(
     let mut priority: Vec<usize> = (0..prepared.len()).collect();
     priority.sort_by_key(|pos| (prepared[*pos].hop, prepared[*pos].index));
     let mut kept: HashSet<usize> = HashSet::new();
+    let mut omitted_ids: Vec<&str> = Vec::new();
     // Reserve room for the <board> wrapper.
     let header_len = 64usize;
     let footer_len = "</board>\n".len();
     let mut used = header_len + footer_len;
-    for pos in priority {
+    let total_nodes = priority.len();
+    for (idx, pos) in priority.into_iter().enumerate() {
         let need = prepared[pos].rendered.len();
         if used + need <= TOTAL_BYTE_CAP || kept.is_empty() {
             // Always keep at least the single closest node even if oversized.
             kept.insert(pos);
             used += need;
         } else {
-            let remaining = TOTAL_BYTE_CAP.saturating_sub(used);
+            let has_more_nodes = idx + 1 < total_nodes;
+            let omitted_reserve = if has_more_nodes { 128usize } else { 0usize };
+            let remaining = TOTAL_BYTE_CAP.saturating_sub(used + omitted_reserve);
             if remaining >= 320 {
                 if let Some(fitted) = fit_prepared_node(
                     &prepared[pos].header,
@@ -119,8 +123,10 @@ pub fn render_board_context_md_prioritized(
                     prepared[pos].rendered = fitted;
                     used += prepared[pos].rendered.len();
                     kept.insert(pos);
+                    continue;
                 }
             }
+            omitted_ids.push(board.nodes[prepared[pos].index].id.as_str());
         }
     }
     let mut out = String::new();
@@ -132,6 +138,20 @@ pub fn render_board_context_md_prioritized(
     order.sort_unstable();
     for pos in order {
         out.push_str(&prepared[pos].rendered);
+    }
+    if !omitted_ids.is_empty() {
+        let listed = if omitted_ids.len() > 20 {
+            format!("{}, ...", omitted_ids[..20].join(","))
+        } else {
+            omitted_ids.join(",")
+        };
+        let mut omitted_tag = String::from("<omitted");
+        push_attr(&mut omitted_tag, "count", &omitted_ids.len().to_string());
+        push_attr(&mut omitted_tag, "ids", &listed);
+        omitted_tag.push_str(" />\n");
+        if out.len() + omitted_tag.len() + footer_len <= TOTAL_BYTE_CAP {
+            out.push_str(&omitted_tag);
+        }
     }
     out.push_str("</board>\n");
     out
@@ -637,5 +657,64 @@ mod tests {
         assert!(rendered.contains("hop=\"1\""));
         assert!(rendered.contains("name=\"A.pdf\""));
         assert!(!rendered.contains("name=\"C.pdf\""));
+    }
+
+    #[test]
+    fn omitted_nodes_are_summarized_within_total_budget() {
+        use crate::models::{DocumentMeta, DocumentNodeData};
+        let make_doc = |id: &str, name: &str, body: String| BoardNode {
+            id: id.to_owned(),
+            node_type: NodeType::Document,
+            position: NodePosition { x: 0.0, y: 0.0 },
+            width: None,
+            height: None,
+            parent_id: None,
+            style: None,
+            data: NodeData::Document(DocumentNodeData {
+                meta: DocumentMeta {
+                    display_name: name.to_owned(),
+                    mime: Some("text/plain".to_owned()),
+                    extension: Some("txt".to_owned()),
+                    storage_name: None,
+                    byte_len: None,
+                },
+                spreadsheet: None,
+                text: Some(body),
+                font_size: None,
+                extra: serde_json::Map::new(),
+            }),
+        };
+        let small = note_board("fits easily");
+        let small_rendered = render_board_context_md(&small, &HashMap::new());
+        assert!(!small_rendered.contains("<omitted"));
+
+        let board = BoardDocument {
+            id: "b_omit".to_owned(),
+            name: "Budget Test".to_owned(),
+            folder: None,
+            revision: 1,
+            view_mode: ViewMode::Canvas,
+            last_viewport: Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            last_active_node_id: None,
+            created_at: 1,
+            updated_at: 2,
+            nodes: vec![
+                make_doc("n_hop1", "One.txt", "1".repeat(60 * 1024)),
+                make_doc("n_hop2", "Two.txt", "2".repeat(70 * 1024)),
+                make_doc("n_hop3", "Three.txt", "3".repeat(70 * 1024)),
+            ],
+            edges: Vec::new(),
+        };
+        let mut hops = HashMap::new();
+        hops.insert("n_hop1".to_owned(), 1usize);
+        hops.insert("n_hop2".to_owned(), 2usize);
+        hops.insert("n_hop3".to_owned(), 3usize);
+        let rendered = render_board_context_md_prioritized(&board, &HashMap::new(), &hops);
+        assert!(rendered.len() <= TOTAL_BYTE_CAP);
+        assert!(rendered.contains("<omitted count=\"1\" ids=\"n_hop3\" />"));
     }
 }
