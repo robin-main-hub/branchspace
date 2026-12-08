@@ -538,6 +538,26 @@ export function ShareModal() {
                 >
                   .branchspace 번들 내보내기
                 </button>
+                <button
+                  type="button"
+                  className="rounded-lg px-3 py-1.5"
+                  style={{ border: '1px solid var(--bs-border)' }}
+                  onClick={() => {
+                    if (exportLock.current) return;
+                    exportLock.current = true;
+                    void api
+                      .shareExportJsonCanvas(document.id, choices)
+                      .then((saved) => {
+                        if (saved) setMarkdownFeedback(`Saved ${saved.fileName}`);
+                      })
+                      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : '내보내지 못했습니다.'))
+                      .finally(() => {
+                        exportLock.current = false;
+                      });
+                  }}
+                >
+                  .canvas 내보내기 (JSON Canvas)
+                </button>
               </div>
               {markdownFeedback ? <p role="status" className="mt-2" style={{ color: 'var(--bs-muted)' }}>{markdownFeedback}</p> : null}
               {summaryHint ? <p role="status" className="mt-2" style={{ color: 'var(--bs-muted)' }}>{summaryHint}</p> : null}

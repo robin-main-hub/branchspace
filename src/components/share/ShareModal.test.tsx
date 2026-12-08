@@ -80,3 +80,14 @@ it('summarizes visible nested cards, but never hidden container contents',async 
   await act(async () => hide.click());
   await click('마크다운 복사');expect(copied.mock.calls[0]?.[0]).not.toContain('Nested summary');
 });
+it('exports JSON Canvas (.canvas) with current share choices', async () => {
+  const spy = vi.spyOn(api, 'shareExportJsonCanvas').mockResolvedValue({
+    fileName: 'my-board.canvas',
+    byteLen: 128,
+    audit: { totalImages: 0, readyImages: 0, skippedImages: 0, redactedSecrets: 0, strippedPaths: 0 },
+  });
+  await click('.canvas 내보내기 (JSON Canvas)');
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(spy.mock.calls[0]?.[0]).toBe('b_test');
+  expect(host.textContent).toContain('Saved my-board.canvas');
+});

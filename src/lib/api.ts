@@ -2297,6 +2297,44 @@ export const shareExportBundle = (boardId: string, choices: ShareChoices): Promi
     return { fileName, byteLen, audit: staged.audit };
   });
 
+export const shareExportJsonCanvas = (boardId: string, choices: ShareChoices): Promise<ShareExportResult | null> =>
+  call('share_export_json_canvas', { boardId, choices }, () => {
+    const board = requireBoard(boardId);
+    const staged = stageShare(board, choices);
+    const fileName = `${fileStem(staged.choices.title)}.canvas`;
+    const body = JSON.stringify(
+      {
+        nodes: staged.document.nodes.map((node) => ({
+          id: node.id,
+          type: node.data.kind === 'group' ? 'group' : 'text',
+          x: Math.round(node.position.x),
+          y: Math.round(node.position.y),
+          width: Math.round(node.width ?? 360),
+          height: Math.round(node.height ?? 240),
+          ...(node.data.kind === 'group'
+            ? { label: node.data.title }
+            : { text: node.data.kind === 'note' ? node.data.markdown : node.id }),
+        })),
+        edges: staged.document.edges.map((edge) => ({
+          id: edge.id,
+          fromNode: edge.source,
+          toNode: edge.target,
+          toEnd: 'arrow',
+          ...(edge.label ? { label: edge.label } : {}),
+        })),
+      },
+      null,
+      2,
+    );
+    const byteLen = downloadText(fileName, 'application/json', body);
+    return { fileName, byteLen, audit: staged.audit };
+  });
+
+export const shareImportJsonCanvas = (rawJson: string, boardName: string): Promise<BoardDocument> =>
+  call('share_import_json_canvas', { rawJson, boardName }, () => {
+    throw new Error('JSON Canvas import requires the desktop runtime.');
+  });
+
 export const shareRemixFromUrl = (url: string): Promise<BoardDocument> =>
   call('share_remix_from_url', { url }, () => {
     const slug = slugFromShareUrl(url);
@@ -2427,6 +2465,8 @@ export const api = {
   shareStatus,
   shareExportHtml,
   shareExportBundle,
+  shareExportJsonCanvas,
+  shareImportJsonCanvas,
   shareRemixFromUrl,
   shareRemixFromFile,
   onSyncStatus,
